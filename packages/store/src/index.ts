@@ -18,9 +18,11 @@ export {
 export {
   activeFindings,
   cancelStaleRunning,
+  deleteReview,
   dismissFinding,
   type FindingRow,
   type FinishInput,
+  findByKey,
   findReusable,
   finishReview,
   isDismissed,

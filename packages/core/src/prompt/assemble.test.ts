@@ -152,10 +152,80 @@ describe('프리픽스 감사 (캐시 무효화 조기 탐지)', () => {
         pack: pack(),
         dimension: 'correctness',
       })
-      const issues = auditPrefix(a.prefix)
+      const issues = auditPrefix(a.auditable)
       expect(issues.map((i) => i.pattern)).toContain(name)
     })
   }
+
+  it('린터 진단은 감사한다 (Veriqo 가 툴을 돌려 만든 것이다)', () => {
+    const a = assemblePrompt({
+      systemPrompt: SYS,
+      pack: pack({
+        linterDiagnostics: [
+          {
+            file: '/tmp/build-xyz/src/a.ts',
+            line: 1,
+            rule: 'r',
+            message: 'm',
+            severity: 'error',
+          },
+        ],
+      }),
+      dimension: 'correctness',
+    })
+    expect(auditPrefix(a.auditable).map((i) => i.pattern)).toContain('임시 디렉터리 경로')
+  })
+})
+
+describe('감사 범위 — 리뷰 대상 코드는 감사하지 않는다', () => {
+  // 이 버그로 UUID 리터럴이나 /tmp 경로가 있는 파일을 리뷰할 수 없었다.
+  // 그런 내용은 **입력**이고, 같은 입력은 같은 바이트를 만들므로 캐시를 깨지 않는다.
+  const poisoned = parseUnifiedDiff(
+    [
+      'diff --git a/src/cfg.ts b/src/cfg.ts',
+      'index 111..222 100644',
+      '--- a/src/cfg.ts',
+      '+++ b/src/cfg.ts',
+      '@@ -1,2 +1,3 @@',
+      " const CACHE = '/tmp/myapp-cache'",
+      "+const TRACE = '550e8400-e29b-41d4-a716-446655440000'",
+      " const TS = '2026-09-13T12:00:00Z'",
+      '',
+    ].join('\n'),
+  )
+
+  it('diff 안의 UUID·임시경로·타임스탬프는 오탐을 만들지 않는다', () => {
+    const a = assemblePrompt({
+      systemPrompt: SYS,
+      pack: pack({ files: poisoned }),
+      dimension: 'correctness',
+    })
+    expect(auditPrefix(a.auditable)).toEqual([])
+    // 프리픽스에는 실제로 들어 있다 — 감사 범위만 좁힌 것이다.
+    expect(a.prefix).toContain('550e8400-e29b-41d4-a716-446655440000')
+  })
+
+  it('룰·참조문서의 내용도 감사하지 않는다 (리포 파일에서 그대로 온다)', () => {
+    const a = assemblePrompt({
+      systemPrompt: SYS,
+      pack: pack({
+        rules: [{ source: 'CLAUDE.md', text: 'id 예시: 550e8400-e29b-41d4-a716-446655440000' }],
+        referenceDocs: [{ path: 'docs/a.md', text: '배포 시각 2026-09-13T00:00:00Z' }],
+      }),
+      dimension: 'correctness',
+    })
+    expect(auditPrefix(a.auditable)).toEqual([])
+  })
+
+  it('그래도 프리픽스는 차원 간 바이트 동일하다', () => {
+    const p = pack({ files: poisoned })
+    const hashes = new Set(
+      DIMENSIONS.map(
+        (d) => assemblePrompt({ systemPrompt: SYS, pack: p, dimension: d }).prefixHash,
+      ),
+    )
+    expect(hashes.size).toBe(1)
+  })
 })
 
 describe('프롬프트 내용', () => {

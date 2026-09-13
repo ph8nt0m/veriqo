@@ -68,9 +68,19 @@ export type Dimension = (typeof DIMENSIONS)[number]
 
 const SEPARATOR = '\n\n---\n\n'
 
+/**
+ * 안정 구간 섹션의 출처.
+ *
+ * `generated` — Veriqo 가 만든 텍스트. 실행마다 달라질 수 있으므로 감사 대상이다.
+ * `verbatim`  — 리포·SCM 에서 그대로 가져온 내용. 같은 입력이면 같은 바이트이므로
+ *               감사하면 **오탐만 난다** (리뷰 대상 코드에 UUID 가 있으면 리뷰 불가).
+ */
+export type SectionOrigin = 'generated' | 'verbatim'
+type Section = { key: string; origin: SectionOrigin; text: string }
+
 /** 안정 구간 섹션을 만든다. 순서와 내용이 결정론적이어야 한다. */
-function stableSections(pack: ContextPack): string[] {
-  const out: string[] = []
+function stableSections(pack: ContextPack): Section[] {
+  const out: Section[] = []
 
   // ① 룰 — source 로 정렬해 파일 시스템 순회 순서에 의존하지 않게 한다
   if (pack.rules.length > 0) {
@@ -83,7 +93,11 @@ function stableSections(pack: ContextPack): string[] {
         return `### ${head}\n${r.text.trimEnd()}`
       })
       .join('\n\n')
-    out.push(`## 프로젝트 규약\n\n이 리포의 규약이다. 위반을 지적하라.\n\n${body}`)
+    out.push({
+      key: 'rules',
+      origin: 'verbatim',
+      text: `## 프로젝트 규약\n\n이 리포의 규약이다. 위반을 지적하라.\n\n${body}`,
+    })
   }
 
   // ② 참조 문서 — 경로로 정렬
@@ -92,13 +106,17 @@ function stableSections(pack: ContextPack): string[] {
       a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
     )
     const body = sorted.map((d) => `### ${d.path}\n${d.text.trimEnd()}`).join('\n\n')
-    out.push(`## 참조 문서\n\n아키텍처·스키마·API 스펙이다. 판단의 근거로 쓰라.\n\n${body}`)
+    out.push({
+      key: 'docs',
+      origin: 'verbatim',
+      text: `## 참조 문서\n\n아키텍처·스키마·API 스펙이다. 판단의 근거로 쓰라.\n\n${body}`,
+    })
   }
 
   // ③ 변경 — 파일 경로로 정렬
   const files = [...pack.files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
   const diffBody = files.map((f) => renderFileDiff(f, pack.fileContents?.get(f.path))).join('\n\n')
-  out.push(`## 변경\n\n${diffBody}`)
+  out.push({ key: 'diff', origin: 'verbatim', text: `## 변경\n\n${diffBody}` })
 
   // ④ 린터 진단 — 이미 잡힌 것을 다시 지적하지 않게 알려준다 (ADR-0014 §5 값싼 경로 우선)
   if (pack.linterDiagnostics.length > 0) {
@@ -111,9 +129,13 @@ function stableSections(pack: ContextPack): string[] {
     const body = sorted
       .map((d) => `- ${d.file}:${d.line} [${d.severity}] ${d.message} (${d.rule})`)
       .join('\n')
-    out.push(
-      `## 정적분석이 이미 보고한 것\n\n아래는 린터가 이미 잡았다. **다시 지적하지 마라.**\n\n${body}`,
-    )
+    // 린터 출력은 Veriqo 가 툴을 돌려 만든 것이다 — 절대 경로·임시 디렉터리가
+    // 섞이면 실행마다 프리픽스가 달라지므로 감사 대상이다.
+    out.push({
+      key: 'diagnostics',
+      origin: 'generated',
+      text: `## 정적분석이 이미 보고한 것\n\n아래는 린터가 이미 잡았다. **다시 지적하지 마라.**\n\n${body}`,
+    })
   }
 
   // ⑤ PR 메타 — 키 순서를 고정한다
@@ -140,7 +162,9 @@ function stableSections(pack: ContextPack): string[] {
         `### 기존 리뷰 코멘트\n이미 지적된 내용이다. **중복 제안을 하지 마라.**\n${comments}`,
       )
     }
-    if (parts.length > 0) out.push(`## PR 컨텍스트\n\n${parts.join('\n\n')}`)
+    if (parts.length > 0) {
+      out.push({ key: 'pr', origin: 'verbatim', text: `## PR 컨텍스트\n\n${parts.join('\n\n')}` })
+    }
   }
 
   return out
@@ -238,16 +262,30 @@ export type AssembledPrompt = {
   full: string
   /** 프리픽스 해시. 캐시 히트 가능성을 테스트로 검증하는 데 쓴다 */
   prefixHash: string
+  /**
+   * 프리픽스 중 **Veriqo 가 생성한** 부분만 이어붙인 것. `auditPrefix` 의 입력이다.
+   *
+   * 프리픽스 전체를 감사하면 리뷰 대상 코드에 UUID·`/tmp` 경로·타임스탬프가
+   * 하나라도 있으면 리뷰가 중단된다 — 흔한 코드일수록 리뷰가 불가능해진다.
+   * 그런 내용은 **입력**이고, 같은 입력은 같은 바이트를 만들므로 캐시를 깨지 않는다.
+   */
+  auditable: string
 }
 
 export function assemblePrompt(opts: AssembleOptions): AssembledPrompt {
-  const prefix = [opts.systemPrompt.trimEnd(), ...stableSections(opts.pack)].join(SEPARATOR)
+  const sections = stableSections(opts.pack)
+  const prefix = [opts.systemPrompt.trimEnd(), ...sections.map((s) => s.text)].join(SEPARATOR)
   const suffix = DIMENSION_INSTRUCTIONS[opts.dimension]
+  const auditable = [
+    opts.systemPrompt.trimEnd(),
+    ...sections.filter((s) => s.origin === 'generated').map((s) => s.text),
+  ].join(SEPARATOR)
   return {
     prefix,
     suffix,
     full: `${prefix}${SEPARATOR}${suffix}`,
     prefixHash: createHash('sha256').update(prefix, 'utf8').digest('hex').slice(0, 16),
+    auditable,
   }
 }
 
@@ -255,7 +293,10 @@ export function assemblePrompt(opts: AssembleOptions): AssembledPrompt {
  * 안정 구간에 비결정론적 내용이 들어갔는지 검사한다.
  *
  * 캐시 히트율 0 의 원인은 거의 항상 이것이다 — 타임스탬프 한 줄, 랜덤 id 하나.
- * 테스트와 개발 모드에서 이 검사를 돌려 조용한 무효화를 막는다.
+ *
+ * **`AssembledPrompt.auditable` 을 넘겨라, `prefix` 를 넘기지 마라.** 프리픽스에는
+ * 리뷰 대상 diff 가 들어 있어서, 그 코드에 UUID 리터럴이나 `/tmp` 경로가 있으면
+ * 오탐이 난다. 그런 내용은 입력이므로 실행마다 달라지지 않는다.
  */
 export type PrefixIssue = { pattern: string; sample: string }
 

@@ -140,6 +140,10 @@ export function formatError(e: unknown): string {
       '코드가 실행될 수 있으므로 진행하지 않는다.',
     ].join('\n')
   }
+  if (e instanceof ReviewError && e.usage !== undefined) {
+    // 실패해도 그때까지 쓴 돈은 알려준다.
+    return `${e.message}\n(실패 전 지출: $${e.usage.costUsd.toFixed(4)}, 출력 ${e.usage.outputTokens} 토큰)`
+  }
   if (e instanceof Error) return e.message
   return String(e)
 }

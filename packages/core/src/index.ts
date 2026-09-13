@@ -83,6 +83,7 @@ export {
   type PrMeta,
   type ReferenceDoc,
   type RuleEntry,
+  type SectionOrigin,
 } from './prompt/assemble.js'
 
 export {

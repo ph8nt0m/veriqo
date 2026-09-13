@@ -109,6 +109,22 @@ export function cancelStaleRunning(db: Db, olderThanSeconds: number): number {
   return res.changes
 }
 
+/** reviewKey 로 리뷰 행을 찾는다. 상태를 가리지 않는다 (findReusable 은 success 만 본다) */
+export function findByKey(db: Db, reviewKey: string): ReviewRow | undefined {
+  return db.select().from(reviews).where(eq(reviews.reviewKey, reviewKey)).get()
+}
+
+/**
+ * 리뷰 행을 지운다. findings·rejected_candidates 가 FK cascade 로 함께 사라진다.
+ *
+ * 재리뷰 전에 부른다. 같은 행에 덮어쓰면 **이번 리뷰가 더 이상 보고하지 않는
+ * 옛 finding 이 남아** 다음 캐시 조회에서 부활한다 — `saveFindings` 는 upsert 라
+ * 사라진 finding 을 지우지 않는다.
+ */
+export function deleteReview(db: Db, reviewId: number): void {
+  db.delete(reviews).where(eq(reviews.id, reviewId)).run()
+}
+
 export type NewFinding = Omit<FindingRow, 'createdAt' | 'schemaVersion'> & {
   schemaVersion?: number
 }

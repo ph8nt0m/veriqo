@@ -3,6 +3,8 @@ import { filterPaths, instructionsFor } from '@veriqo/config'
 import type { Db, NewFinding } from '@veriqo/store'
 import {
   activeFindings,
+  deleteReview,
+  findByKey,
   findReusable,
   finishReview,
   saveFindings,
@@ -53,6 +55,8 @@ export type ReviewRequest = {
   force?: boolean
   /** 진행 상황. CLI 가 렌더링한다 */
   onProgress?: (e: ProgressEvent) => void
+  /** `claude` 대신 쓸 실행 파일. 테스트에서 가짜로 바꿔 쿼터 없이 파이프라인을 검증한다 */
+  executable?: string
 }
 
 export type ProgressEvent =
@@ -86,6 +90,9 @@ export type ReviewResult = {
 }
 
 export class ReviewError extends Error {
+  /** 실패 시점까지 실제로 쓴 양. 실패해도 돈은 나갔다 */
+  usage?: ReviewUsage
+
   constructor(message: string) {
     super(message)
     this.name = 'ReviewError'
@@ -227,6 +234,20 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     }
   }
 
+  // 실제로 리뷰를 돌리기로 결정한 지점이다. 여기 왔다면 force 이거나 이전 행이
+  // success 가 아니다. 어느 쪽이든 **이전 행을 지우고 새로 시작한다** —
+  // 같은 행에 덮어쓰면 이번에 보고되지 않은 옛 finding 이 남아서 다음 캐시
+  // 조회에서 부활하고, 실패하면 멀쩡한 캐시 결과가 error 로 덮어씌워진다.
+  const prior = findByKey(db, key)
+  if (prior !== undefined) {
+    if (prior.status === 'running') {
+      throw new ReviewError(
+        `같은 리뷰가 이미 실행 중이다 (리뷰 #${prior.id}). 중단된 런이면 잠시 후 다시 시도하라`,
+      )
+    }
+    deleteReview(db, prior.id)
+  }
+
   const sha = await headSha(req.cwd).catch(() => undefined)
   const { review } = startReview(db, {
     reviewKey: key,
@@ -245,13 +266,17 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     costUsd: 0,
   }
   const collected: Finding[] = []
+  /** id 중복 제거용. 첫 번째를 남긴다 */
+  const byId = new Map<string, Finding>()
   let rejectedCount = 0
 
   try {
     for (const dimension of dimensions) {
       const assembled = assemblePrompt({ systemPrompt: SYSTEM_PROMPT, pack, dimension })
       // 프리픽스가 비결정론적이면 차원마다 캐시가 깨진다. 호출 전에 막는다.
-      const issues = auditPrefix(assembled.prefix)
+      // **auditable 만 본다** — 프리픽스 전체를 보면 리뷰 대상 코드의 UUID·/tmp
+      // 경로에 걸려 흔한 코드를 리뷰할 수 없게 된다.
+      const issues = auditPrefix(assembled.auditable)
       if (issues.length > 0) {
         const detail = issues.map((i) => `${i.pattern} — ${i.sample}`).join('; ')
         throw new ReviewError(`프롬프트 프리픽스에 비결정론적 내용이 있다: ${detail}`)
@@ -264,6 +289,7 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
         jsonSchema: REVIEW_OUTPUT_SCHEMA,
         ...(req.model !== undefined ? { model: req.model } : {}),
         ...(req.effort !== undefined ? { effort: req.effort } : {}),
+        ...(req.executable !== undefined ? { executable: req.executable } : {}),
       })
 
       let result: ResultEvent | undefined
@@ -272,6 +298,14 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
         if (ev.type === 'result') result = ev
       }
       if (result === undefined) throw new ReviewError(`${dimension}: result 이벤트 없이 끝났다`)
+
+      // **결과 판정보다 먼저 회계한다.** 오류로 끝난 호출도 돈은 나갔다.
+      // 판정 뒤에 두면 실패한 차원의 지출이 통째로 사라진다.
+      usage.inputTokens += result.usage?.inputTokens ?? 0
+      usage.outputTokens += result.usage?.outputTokens ?? 0
+      usage.cacheReadTokens += result.usage?.cacheReadInputTokens ?? 0
+      usage.costUsd += result.costUsd ?? 0
+
       if (result.isError) {
         throw new ReviewError(`${dimension}: claude 가 오류로 끝났다 (${result.subtype})`)
       }
@@ -282,11 +316,6 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
             ' 프롬프트가 거부되었거나 슬래시 커맨드로 해석되었다',
         )
       }
-
-      usage.inputTokens += result.usage?.inputTokens ?? 0
-      usage.outputTokens += result.usage?.outputTokens ?? 0
-      usage.cacheReadTokens += result.usage?.cacheReadInputTokens ?? 0
-      usage.costUsd += result.costUsd ?? 0
 
       const parsed = parseReviewOutput(result.structuredOutput)
       rejectedCount += parsed.rejected.length
@@ -303,13 +332,21 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
           })),
         )
       }
+      // id 는 라인 번호를 쓰지 않으므로(ADR-0007) 같은 파일의 동일 스니펫을 두 번
+      // 지적하거나 두 차원이 같은 category 로 같은 코드를 짚으면 id 가 겹친다.
+      // 여기서 접지 않으면 출력에는 2개, DB(upsert)에는 1개가 되어 개수가 갈린다.
+      let kept = 0
       for (const c of parsed.candidates) {
-        collected.push(toFinding(c, { patchId: pid, dimension }))
+        const f = toFinding(c, { patchId: pid, dimension })
+        if (byId.has(f.id)) continue
+        byId.set(f.id, f)
+        collected.push(f)
+        kept += 1
       }
       req.onProgress?.({
         kind: 'dimension_done',
         dimension,
-        findings: parsed.candidates.length,
+        findings: kept,
         rejected: parsed.rejected.length,
       })
     }
@@ -328,11 +365,19 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     })
   } catch (e) {
     // 실패한 리뷰는 `findReusable` 이 돌려주지 않으므로 재시도 대상으로 남는다.
+    // **실패해도 usage 는 기록한다** — 실패 전에 완료된 차원은 실제로 돈을 썼다.
+    // 비우면 DB 기반 비용 집계가 실제 지출을 0 으로 본다.
     finishReview(db, review.id, {
       status: 'error',
       statusDetail: e instanceof Error ? e.message : String(e),
+      costUsdMicros: Math.round(usage.costUsd * 1_000_000),
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      cacheReadTokens: usage.cacheReadTokens,
       durationMs: Date.now() - started,
     })
+    // 호출자도 지출을 알아야 한다. 예외에 usage 를 실어 보낸다.
+    if (e instanceof ReviewError) e.usage = { ...usage }
     throw e
   }
 
