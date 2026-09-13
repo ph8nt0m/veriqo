@@ -144,7 +144,7 @@ P0 리포 골격
 - `claude` CLI 서브프로세스 + `--output-format stream-json --include-partial-messages`
 - 이벤트 정규화: `system/init`(capabilities로 기능 감지) · `api_retry`(error 카테고리) · `finding` · `heartbeat` · `complete` · `error`
 - **취소 시맨틱**: `interrupt()`/SIGINT로 턴 종료 → 프로세스 정리 (SIGTERM 금지)
-- Opus + effort `xhigh` (`/effort` 인자)
+- Opus + effort `xhigh` (**`--effort` 플래그** — 프롬프트 슬래시 커맨드가 아니다)
 - ⭐ **프롬프트 조립기 — 캐시 프리픽스 규율** (ADR-0014 §5)
   안정 구간(시스템 프롬프트 → 룰 정렬 직렬화 → 참조문서 → 변경파일 → 린터진단 → PR메타) → **차원 지시문은 항상 마지막**
   타임스탬프·랜덤 ID 금지. JSON 키 정렬
@@ -153,6 +153,39 @@ P0 리포 골격
 1. 실제 리포에서 1회 리뷰가 완주
 2. ⭐ **회귀 테스트 단정: 같은 입력 2회 실행 시 2회차 `cache_read_input_tokens > 0`**
 3. 취소가 부분 결과를 남기지 않음
+
+### 실제 결과 (2026-09-13, 커밋 예정)
+`packages/core/src/prompt/assemble.ts` · `provider/{claude,events}.ts` · `scripts/smoke-cache.ts`, **60 테스트**
+
+| 판정 | 결과 |
+|---|---|
+| 1. 1회 리뷰 완주 | ✅ 턴 1, 출력 1,360 토큰, 활성 툴 `Glob, Grep, Read` |
+| 2. 2회차 캐시 히트 | ✅ **11,799 토큰** (캐시 생성 0, $0.1319 → $0.0472) |
+| 3. 취소가 부분 결과 없음 | ✅ SIGINT → `init` 만 관측, `result` 없음 |
+
+**발견한 버그 3개 (전부 조용히 실패하는 종류였다)**
+
+1. **`/effort low\n\n<프롬프트>` 가 프롬프트 전체를 삼켰다.** `num_turns: 0` · `$0` ·
+   `model: "<synthetic>"` 인데 **exit 0 · `is_error: false`** 로 통과한다. 처음엔 스모크
+   스크립트가 "프리픽스가 깨졌다"고 진단했지만 `input_tokens` 까지 0이었다는 게
+   단서였다 — 캐시 문제가 아니라 리뷰가 안 돈 것이다. → `--effort` 플래그로 교정,
+   `didNoWork()` 판정 추가 (ADR-0001).
+2. **읽기 전용 락이 실제로는 열려 있었다.** `allowedTools` 는 집합을 닫지 않는다.
+   `init.tools` 에 `Task`·`Workflow`·`CronCreate`·`SendMessage`·`RemoteTrigger`·
+   `ReadMcpResourceTool` 등 **26개**가 살아 있었다. `--tools` 로 집합을 닫고
+   `--strict-mcp-config` 로 MCP 를 막고, `init` 이벤트로 **실측 검증**한다
+   (`ToolLockError`). → ADR-0010 §2 교정.
+3. **SessionStart 훅이 캐시 프리픽스를 오염시켰다.** 훅이 `additionalContext` 로
+   "플러그인 업데이트 있음" 문구를 주입한다 — 실행 시점마다 바뀐다. `--safe-mode` 가
+   훅·플러그인·MCP·CLAUDE.md 를 모두 끈다. → ADR-0014 §5 교정.
+
+**부수 성과**: `--safe-mode --restricted --strict-mcp-config` 로 **OAuth 를 유지하면서**
+훅·MCP·설정 파일 격리가 된다는 것을 실측했다(훅 발화 0개). ADR-0010 이 "구독 경로는
+격리 불가, 신뢰 목록이 유일한 방어"라고 본 전제가 뒤집혔다 — 신뢰 판정은 유지하되
+다중 방어의 한 겹으로 내려간다.
+
+**P5 로 넘긴 것**: 테스트에서 플레이키했던 취소 테스트를 고정 `sleep(200)` 대신
+이벤트 도착 대기로 바꿨다. 느린 머신에서 `init` 을 읽기 전에 취소가 스트림을 닫았다.
 
 ---
 
@@ -168,13 +201,13 @@ P0 리포 골격
 - `--json-schema`로 구조화 출력 강제. **`failureScenario` 필수** — 못 쓰면 finding이 생성되지 않는다
 - 안정적 `id` 해시 (patchId + 파일 + 정규화 스니펫 + category. **라인 번호 제외**)
 - `correctness` 차원 프롬프트
-- 읽기 전용 권한 락: `allowedTools: [Read, Grep, Glob]` · `disallowedTools`에 bare 이름 · `permissionMode: dontAsk` · `PreToolUse` 훅
+- ~~읽기 전용 권한 락~~ → **P4 에서 완료** (`REVIEW_TOOL_POLICY`: `--tools` 로 집합 폐쇄 + `--strict-mcp-config` + `--safe-mode` + `--restricted` + `dontAsk` + `init` 실측 검증). P5 는 이 정책을 쓰기만 한다
 - CLI 렌더러: 텍스트 + `--json` + `--dry-run`
 
 **완료 판정**
 1. 실제 리포에서 `failureScenario`를 갖춘 finding이 나온다
 2. 재실행 시 `reviewKey` 캐시 히트로 재분석하지 않는다
-3. `Write`/`Edit` 호출이 훅에서 거부된다
+3. `Write`/`Edit` 가 **툴 목록에 아예 없다** (`init.tools` 로 확인 — P4 의 `ToolLockError` 가 회귀를 잡는다)
 
 > **여기서 멈춰도 쓸 수 있다** — 로컬 CLI 리뷰가 동작한다.
 

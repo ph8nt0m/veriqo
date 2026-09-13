@@ -1,0 +1,417 @@
+import { chmod, mkdtemp, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import {
+  buildArgs,
+  collectResult,
+  REVIEW_TOOL_POLICY,
+  runClaude,
+  ToolLockError,
+  toolLockViolation,
+} from './claude.js'
+import { didNoWork, needsUserAction, type ProviderEvent, parseEventLine } from './events.js'
+
+/** init 이벤트 픽스처. 툴 락 검증용 */
+const initEvent = (
+  tools: string[],
+  mcpServers: Array<{ name: string; status: string }> = [],
+): Extract<ProviderEvent, { type: 'init' }> => ({
+  type: 'init',
+  sessionId: 's1',
+  tools,
+  capabilities: [],
+  mcpServers,
+  mcpServerErrors: [],
+  pluginErrors: [],
+})
+
+describe('툴 락 검증 (설정을 믿지 않고 실측한다 — ADR-0010)', () => {
+  it('허용 목록과 정확히 같으면 통과한다', () => {
+    expect(
+      toolLockViolation(initEvent(['Read', 'Grep', 'Glob']), REVIEW_TOOL_POLICY),
+    ).toBeUndefined()
+  })
+
+  it('허용 목록보다 적어도 통과한다 (닫힌 집합이면 된다)', () => {
+    expect(toolLockViolation(initEvent(['Read']), REVIEW_TOOL_POLICY)).toBeUndefined()
+  })
+
+  it('목록 밖 툴이 살아 있으면 위반이다', () => {
+    // 실측된 누출: --allowedTools 만 주면 이런 툴들이 그대로 남아 있었다.
+    const v = toolLockViolation(initEvent(['Read', 'Task', 'CronCreate']), REVIEW_TOOL_POLICY)
+    expect(v).toBeInstanceOf(ToolLockError)
+    expect(v?.unexpectedTools).toEqual(['Task', 'CronCreate'])
+  })
+
+  it('MCP 툴 누출을 잡는다 (--tools 는 내장 툴만 닫는다)', () => {
+    const v = toolLockViolation(initEvent(['Read', 'mcp__aside__repl']), REVIEW_TOOL_POLICY)
+    expect(v?.unexpectedTools).toEqual(['mcp__aside__repl'])
+  })
+
+  it('strict-mcp-config 인데 서버가 떠 있으면 위반이다', () => {
+    const v = toolLockViolation(
+      initEvent(['Read'], [{ name: 'aside', status: 'connected' }]),
+      REVIEW_TOOL_POLICY,
+    )
+    expect(v?.mcpServers).toEqual(['aside'])
+  })
+
+  it('tools 를 지정하지 않으면 툴 검사를 하지 않는다 (락은 명시적 선택이다)', () => {
+    expect(toolLockViolation(initEvent(['Bash']), {})).toBeUndefined()
+  })
+})
+
+describe('무작업 결과 탐지', () => {
+  const result = (over: Record<string, unknown>): Extract<ProviderEvent, { type: 'result' }> =>
+    ({ type: 'result', subtype: 'success', isError: false, ...over }) as Extract<
+      ProviderEvent,
+      { type: 'result' }
+    >
+
+  it('토큰이 전부 0 이면 무작업이다', () => {
+    // 프롬프트가 슬래시 커맨드에 삼켜지면 exit 0 · is_error false 로 조용히 끝난다.
+    expect(didNoWork(result({ numTurns: 0, costUsd: 0 }))).toBe(true)
+  })
+
+  it('num_turns 0 이면 무작업이다', () => {
+    expect(didNoWork(result({ numTurns: 0, usage: { inputTokens: 5 } }))).toBe(true)
+  })
+
+  it('캐시 읽기만 있어도 작업한 것이다', () => {
+    expect(didNoWork(result({ numTurns: 1, usage: { cacheReadInputTokens: 9000 } }))).toBe(false)
+  })
+})
+
+describe('이벤트 파싱', () => {
+  it('system/init 에서 capabilities 를 뽑는다 (버전 비교 대신 기능 감지)', () => {
+    const ev = parseEventLine(
+      JSON.stringify({
+        type: 'system',
+        subtype: 'init',
+        session_id: 's1',
+        model: 'claude-opus-5',
+        tools: ['Read', 'Grep'],
+        capabilities: ['interrupt_receipt_v1'],
+      }),
+    )
+    expect(ev).toEqual({
+      type: 'init',
+      sessionId: 's1',
+      model: 'claude-opus-5',
+      tools: ['Read', 'Grep'],
+      capabilities: ['interrupt_receipt_v1'],
+      mcpServers: [],
+      mcpServerErrors: [],
+      pluginErrors: [],
+    })
+  })
+
+  it('capabilities 가 없는 구버전도 다룬다', () => {
+    const ev = parseEventLine(JSON.stringify({ type: 'system', subtype: 'init', session_id: 's' }))
+    expect(ev).toMatchObject({ type: 'init', capabilities: [], tools: [] })
+  })
+
+  it('MCP 서버 오류를 수집한다 (CI 게이트용)', () => {
+    const ev = parseEventLine(
+      JSON.stringify({
+        type: 'system',
+        subtype: 'init',
+        session_id: 's',
+        mcp_server_errors: [{ name: 'bad', type: 'url_missing_type', message: 'no type' }],
+      }),
+    )
+    expect(ev).toMatchObject({
+      mcpServerErrors: [{ name: 'bad', type: 'url_missing_type', message: 'no type' }],
+    })
+  })
+
+  it('api_retry 의 error 카테고리를 정규화한다', () => {
+    const ev = parseEventLine(
+      JSON.stringify({
+        type: 'system',
+        subtype: 'api_retry',
+        attempt: 2,
+        max_retries: 5,
+        retry_delay_ms: 1500,
+        error: 'rate_limit',
+        error_status: 429,
+      }),
+    )
+    expect(ev).toEqual({
+      type: 'retry',
+      attempt: 2,
+      maxRetries: 5,
+      delayMs: 1500,
+      category: 'rate_limit',
+      httpStatus: 429,
+    })
+  })
+
+  it('알 수 없는 error 카테고리는 unknown 으로 떨어진다', () => {
+    const ev = parseEventLine(
+      JSON.stringify({ type: 'system', subtype: 'api_retry', error: 'something_new' }),
+    )
+    expect(ev).toMatchObject({ type: 'retry', category: 'unknown' })
+  })
+
+  it('assistant 텍스트·thinking·tool_use 를 구분한다', () => {
+    const mk = (block: unknown) =>
+      parseEventLine(JSON.stringify({ type: 'assistant', message: { content: [block] } }))
+    expect(mk({ type: 'text', text: 'hi' })).toEqual({ type: 'text', text: 'hi' })
+    expect(mk({ type: 'thinking', thinking: 'hmm' })).toEqual({ type: 'thinking', text: 'hmm' })
+    expect(mk({ type: 'tool_use', name: 'Read' })).toEqual({ type: 'tool_use', name: 'Read' })
+  })
+
+  it('parent_tool_use_id 를 유지한다 (서브에이전트 트랜스크립트 재구성용)', () => {
+    const ev = parseEventLine(
+      JSON.stringify({
+        type: 'assistant',
+        parent_tool_use_id: 'tool_123',
+        message: { content: [{ type: 'text', text: 'x' }] },
+      }),
+    )
+    expect(ev).toMatchObject({ parentToolUseId: 'tool_123' })
+  })
+
+  it('result 에서 비용·토큰·캐시 히트를 뽑는다', () => {
+    const ev = parseEventLine(
+      JSON.stringify({
+        type: 'result',
+        subtype: 'success',
+        result: '완료',
+        total_cost_usd: 0.07,
+        duration_ms: 180_000,
+        usage: {
+          input_tokens: 45_000,
+          output_tokens: 3_000,
+          cache_read_input_tokens: 22_000,
+        },
+      }),
+    )
+    expect(ev).toMatchObject({
+      type: 'result',
+      subtype: 'success',
+      costUsd: 0.07,
+      usage: { inputTokens: 45_000, outputTokens: 3_000, cacheReadInputTokens: 22_000 },
+      isError: false,
+    })
+  })
+
+  it('modelUsage 하위의 토큰도 찾는다', () => {
+    const ev = parseEventLine(
+      JSON.stringify({
+        type: 'result',
+        subtype: 'success',
+        modelUsage: { 'claude-opus-5': { input_tokens: 100, cache_read_input_tokens: 40 } },
+      }),
+    )
+    expect(ev).toMatchObject({ usage: { inputTokens: 100, cacheReadInputTokens: 40 } })
+  })
+
+  it('structured_output 을 보존한다 (--json-schema 결과)', () => {
+    const ev = parseEventLine(
+      JSON.stringify({
+        type: 'result',
+        subtype: 'success',
+        structured_output: { findings: [{ file: 'a.ts' }] },
+      }),
+    )
+    expect(ev).toMatchObject({ structuredOutput: { findings: [{ file: 'a.ts' }] } })
+  })
+
+  it('오류 결과를 표시한다', () => {
+    const ev = parseEventLine(JSON.stringify({ type: 'result', subtype: 'error', is_error: true }))
+    expect(ev).toMatchObject({ type: 'result', isError: true })
+  })
+
+  it('알 수 없는 타입은 unknown 으로 보존한다 (업스트림 추가에 깨지지 않게)', () => {
+    const ev = parseEventLine(JSON.stringify({ type: 'brand_new_event', data: 1 }))
+    expect(ev?.type).toBe('unknown')
+  })
+
+  it('깨진 JSON·빈 줄은 무시한다', () => {
+    expect(parseEventLine('not json')).toBeUndefined()
+    expect(parseEventLine('')).toBeUndefined()
+    expect(parseEventLine('   ')).toBeUndefined()
+  })
+
+  it('사용자 개입이 필요한 카테고리를 구분한다', () => {
+    expect(needsUserAction('authentication_failed')).toBe(true)
+    expect(needsUserAction('billing_error')).toBe(true)
+    expect(needsUserAction('oauth_org_not_allowed')).toBe(true)
+    // 기다리면 풀리는 것들
+    expect(needsUserAction('rate_limit')).toBe(false)
+    expect(needsUserAction('overloaded')).toBe(false)
+    expect(needsUserAction('server_error')).toBe(false)
+  })
+})
+
+describe('CLI 인자 구성', () => {
+  it('stream-json 에 필요한 플래그를 모두 넣는다', () => {
+    const args = buildArgs('리뷰하라', { cwd: '/repo' })
+    expect(args.slice(0, 6)).toEqual([
+      '-p',
+      '리뷰하라',
+      '--output-format',
+      'stream-json',
+      '--include-partial-messages',
+      '--verbose',
+    ])
+  })
+
+  it('읽기 전용 정책을 인자로 옮긴다', () => {
+    const args = buildArgs('x', { cwd: '/repo', ...REVIEW_TOOL_POLICY })
+    expect(args[args.indexOf('--allowedTools') + 1]).toBe('Read,Grep,Glob')
+    expect(args[args.indexOf('--disallowedTools') + 1]).toContain('Write')
+    expect(args[args.indexOf('--disallowedTools') + 1]).toContain('mcp__*')
+    expect(args[args.indexOf('--permission-mode') + 1]).toBe('dontAsk')
+  })
+
+  it('--tools 로 내장 툴 집합을 닫는다 (allowedTools 는 집합을 닫지 못한다)', () => {
+    const args = buildArgs('x', { cwd: '/repo', ...REVIEW_TOOL_POLICY })
+    expect(args[args.indexOf('--tools') + 1]).toBe('Read,Grep,Glob')
+  })
+
+  it('MCP·훅·설정 파일을 차단하는 플래그를 켠다', () => {
+    const args = buildArgs('x', { cwd: '/repo', ...REVIEW_TOOL_POLICY })
+    // --tools 는 내장 툴만 닫는다. MCP 툴은 이 플래그 없이는 그대로 남는다.
+    expect(args).toContain('--strict-mcp-config')
+    // 리뷰 대상 리포의 훅이 실행되면 안 되고, 훅의 additionalContext 주입이
+    // 프리픽스를 오염시키면 캐시가 매번 깨진다.
+    expect(args).toContain('--safe-mode')
+    expect(args).toContain('--restricted')
+  })
+
+  it('외부 전송·영속 스케줄 툴을 모두 deny 한다', () => {
+    const denied = [...REVIEW_TOOL_POLICY.disallowedTools]
+    // 쓰기·실행
+    expect(denied).toContain('Bash')
+    expect(denied).toContain('Write')
+    // 유출 경로
+    expect(denied).toContain('SendMessage')
+    expect(denied).toContain('RemoteTrigger')
+    // `mcp__*` 로 잡히지 않는 bare 이름 MCP 툴
+    expect(denied).toContain('ReadMcpResourceTool')
+    // 리뷰가 끝난 뒤에도 남는 것
+    expect(denied).toContain('CronCreate')
+    // 별도 정책을 가질 수 있는 간접 실행
+    expect(denied).toContain('Task')
+  })
+
+  it('bypassPermissions 는 정책에 없다 (allowedTools 가 제약하지 못한다)', () => {
+    expect(REVIEW_TOOL_POLICY.permissionMode).not.toBe('bypassPermissions')
+  })
+
+  it('effort 는 CLI 플래그다 — 프롬프트를 건드리지 않는다', () => {
+    const args = buildArgs('리뷰하라', { cwd: '/r', effort: 'xhigh' })
+    expect(args[args.indexOf('--effort') + 1]).toBe('xhigh')
+    // 회귀: `/effort xhigh\n\n리뷰하라` 로 보내면 슬래시 커맨드가 프롬프트를
+    // 삼켜서 num_turns 0 · $0 으로 끝난다. 프롬프트는 원문 그대로여야 한다.
+    expect(args[args.indexOf('-p') + 1]).toBe('리뷰하라')
+    expect(buildArgs('리뷰하라', { cwd: '/r' })).not.toContain('--effort')
+  })
+
+  it('add-dir 를 여러 개 넣는다', () => {
+    const args = buildArgs('x', { cwd: '/r', addDirs: ['/a', '/b'] })
+    expect(args.filter((a) => a === '--add-dir')).toHaveLength(2)
+  })
+
+  it('세션 재개를 지원한다 (증분 리뷰용)', () => {
+    const args = buildArgs('x', { cwd: '/r', resumeSessionId: 'sess-1' })
+    expect(args[args.indexOf('--resume') + 1]).toBe('sess-1')
+  })
+})
+
+/** 가짜 claude 스크립트. 실제 쿼터를 쓰지 않고 이벤트 파이프라인을 검증한다. */
+async function fakeClaude(body: string): Promise<{ dir: string; exe: string }> {
+  const dir = await mkdtemp(join(tmpdir(), 'veriqo-fake-'))
+  const exe = join(dir, 'fake-claude')
+  await writeFile(exe, `#!/bin/sh\n${body}\n`)
+  await chmod(exe, 0o755)
+  return { dir, exe }
+}
+
+describe('프로세스 실행', () => {
+  it('이벤트를 순서대로 스트리밍한다', async () => {
+    const { dir, exe } = await fakeClaude(
+      [
+        `echo '{"type":"system","subtype":"init","session_id":"s1","capabilities":["x"]}'`,
+        `echo '{"type":"assistant","message":{"content":[{"type":"text","text":"보고 있다"}]}}'`,
+        `echo '{"type":"result","subtype":"success","result":"끝","total_cost_usd":0.01,"usage":{"cache_read_input_tokens":5}}'`,
+      ].join('\n'),
+    )
+    const handle = runClaude('x', { cwd: dir, executable: exe })
+    const types: string[] = []
+    for await (const ev of handle.events) types.push(ev.type)
+
+    expect(types).toEqual(['init', 'text', 'result'])
+    expect(await handle.exitCode).toBe(0)
+  })
+
+  it('결과 이벤트만 추출한다', async () => {
+    const { dir, exe } = await fakeClaude(
+      [
+        `echo '{"type":"assistant","message":{"content":[{"type":"text","text":"a"}]}}'`,
+        `echo '{"type":"result","subtype":"success","total_cost_usd":0.05,"usage":{"cache_read_input_tokens":100}}'`,
+      ].join('\n'),
+    )
+    const result = await collectResult(runClaude('x', { cwd: dir, executable: exe }))
+    expect(result?.costUsd).toBe(0.05)
+    expect(result?.usage?.cacheReadInputTokens).toBe(100)
+  })
+
+  it('claude 가 없으면 설치·로그인을 안내한다 (대리 인증을 시도하지 않는다)', async () => {
+    const handle = runClaude('x', { cwd: '/tmp', executable: '/nonexistent/claude-xyz' })
+    await expect(handle.exitCode).rejects.toThrow(/설치하고 로그인/)
+  })
+
+  it('비정상 종료를 오류로 올린다', async () => {
+    const { dir, exe } = await fakeClaude('echo "뭔가 실패" >&2\nexit 3')
+    const handle = runClaude('x', { cwd: dir, executable: exe })
+    await expect(
+      (async () => {
+        for await (const _ of handle.events) {
+          // 이벤트를 다 읽어야 종료 코드가 확인된다
+        }
+      })(),
+    ).rejects.toThrow(/exit 3/)
+  })
+
+  it('취소는 SIGINT 로 턴을 종료하고 부분 결과를 남기지 않는다', async () => {
+    // init 만 내고 오래 버티는 프로세스
+    const { dir, exe } = await fakeClaude(
+      [`echo '{"type":"system","subtype":"init","session_id":"s"}'`, 'sleep 30'].join('\n'),
+    )
+    const handle = runClaude('x', { cwd: dir, executable: exe })
+
+    const seen: string[] = []
+    // 고정 sleep 으로 기다리면 느린 머신에서 init 을 읽기 전에 취소가 스트림을
+    // 닫아 플레이키해진다. 이벤트 도착을 직접 기다린다.
+    let initArrived: () => void = () => {}
+    const gotInit = new Promise<void>((r) => {
+      initArrived = r
+    })
+    const reading = (async () => {
+      for await (const ev of handle.events) {
+        seen.push(ev.type)
+        if (ev.type === 'init') initArrived()
+      }
+    })()
+
+    await gotInit
+    await handle.cancel()
+    await reading
+
+    expect(seen).toEqual(['init'])
+    // 취소는 오류가 아니다 — result 없이 끝나는 것이 정상이다
+    expect(seen).not.toContain('result')
+  })
+
+  it('이미 종료된 프로세스에 취소를 호출해도 안전하다', async () => {
+    const { dir, exe } = await fakeClaude(`echo '{"type":"result","subtype":"success"}'`)
+    const handle = runClaude('x', { cwd: dir, executable: exe })
+    await collectResult(handle)
+    await expect(handle.cancel()).resolves.toBeUndefined()
+  })
+})

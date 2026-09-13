@@ -67,4 +67,42 @@ export {
   repoRoot,
 } from './git/run.js'
 
+export {
+  type AssembledPrompt,
+  type AssembleOptions,
+  assemblePrompt,
+  auditPrefix,
+  type ContextPack,
+  DIMENSION_INSTRUCTIONS,
+  DIMENSIONS,
+  type Dimension,
+  type LinterDiagnostic,
+  type PrefixIssue,
+  type PrMeta,
+  type ReferenceDoc,
+  type RuleEntry,
+} from './prompt/assemble.js'
+
+export {
+  buildArgs,
+  type ClaudeOptions,
+  collectResult,
+  ProviderError,
+  REVIEW_TOOL_POLICY,
+  type RunHandle,
+  runClaude,
+  ToolLockError,
+  type ToolLockPolicy,
+  toolLockViolation,
+} from './provider/claude.js'
+
+export {
+  didNoWork,
+  needsUserAction,
+  type ProviderEvent,
+  parseEventLine,
+  RETRY_CATEGORIES,
+  type RetryCategory,
+} from './provider/events.js'
+
 export const PACKAGE_NAME = '@veriqo/core' as const

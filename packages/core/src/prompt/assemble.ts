@@ -1,0 +1,277 @@
+import { createHash } from 'node:crypto'
+import type { FileDiff } from '../diff/parse.js'
+
+/**
+ * 프롬프트 조립 — 캐시 프리픽스 규율 (ADR-0014 §5).
+ *
+ * 프롬프트 캐시는 **세션 동일성이 아니라 요청 프리픽스의 내용**으로 키가 잡힌다.
+ * 따라서 차원별 지시문을 앞이나 중간에 넣으면 캐시가 전부 깨진다.
+ *
+ *   [안정 구간 — 모든 차원 리뷰어에게 바이트 동일]
+ *     시스템 프롬프트 → 룰(정렬 직렬화) → 참조문서 → 변경파일 → 린터진단 → PR메타
+ *   [← 캐시 프리픽스]
+ *   [가변 구간 — 항상 마지막]
+ *     차원별 지시문
+ *
+ * 안정 구간에 타임스탬프·랜덤 ID 가 하나라도 들어가면 히트율이 0 이 된다.
+ */
+
+export type RuleEntry = {
+  /** `.veriqo/rules.md`, `CLAUDE.md:12`, 룰 id 등 */
+  source: string
+  text: string
+  /** 이 룰이 적용되는 글로브. 없으면 전역 */
+  scope?: string
+}
+
+export type ReferenceDoc = { path: string; text: string }
+
+export type LinterDiagnostic = {
+  file: string
+  line: number
+  /** `eslint:no-floating-promises` */
+  rule: string
+  message: string
+  severity: 'error' | 'warning' | 'info'
+}
+
+export type PrMeta = {
+  title?: string
+  description?: string
+  /** 링크된 이슈 본문. intent-gap 차원이 쓴다 */
+  linkedIssues?: Array<{ ref: string; title: string; body: string }>
+  /** 기존 리뷰 코멘트. 중복 제안을 막는다 (ADR-0009) */
+  existingComments?: Array<{ path?: string; line?: number; body: string }>
+}
+
+export type ContextPack = {
+  /** 변경 파일의 diff */
+  files: readonly FileDiff[]
+  /** 변경 파일의 전문. 예산 내에 들어갈 때만 */
+  fileContents?: ReadonlyMap<string, string>
+  rules: readonly RuleEntry[]
+  referenceDocs: readonly ReferenceDoc[]
+  linterDiagnostics: readonly LinterDiagnostic[]
+  pr?: PrMeta
+}
+
+/** 리뷰 차원 (ADR-0004). 기본 6개 전부 활성이다. */
+export const DIMENSIONS = [
+  'correctness',
+  'security',
+  'data-integrity',
+  'blast-radius',
+  'project-rules',
+  'intent-gap',
+] as const
+export type Dimension = (typeof DIMENSIONS)[number]
+
+const SEPARATOR = '\n\n---\n\n'
+
+/** 안정 구간 섹션을 만든다. 순서와 내용이 결정론적이어야 한다. */
+function stableSections(pack: ContextPack): string[] {
+  const out: string[] = []
+
+  // ① 룰 — source 로 정렬해 파일 시스템 순회 순서에 의존하지 않게 한다
+  if (pack.rules.length > 0) {
+    const sorted = [...pack.rules].sort((a, b) =>
+      a.source < b.source ? -1 : a.source > b.source ? 1 : 0,
+    )
+    const body = sorted
+      .map((r) => {
+        const head = r.scope !== undefined ? `${r.source} (범위: ${r.scope})` : r.source
+        return `### ${head}\n${r.text.trimEnd()}`
+      })
+      .join('\n\n')
+    out.push(`## 프로젝트 규약\n\n이 리포의 규약이다. 위반을 지적하라.\n\n${body}`)
+  }
+
+  // ② 참조 문서 — 경로로 정렬
+  if (pack.referenceDocs.length > 0) {
+    const sorted = [...pack.referenceDocs].sort((a, b) =>
+      a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
+    )
+    const body = sorted.map((d) => `### ${d.path}\n${d.text.trimEnd()}`).join('\n\n')
+    out.push(`## 참조 문서\n\n아키텍처·스키마·API 스펙이다. 판단의 근거로 쓰라.\n\n${body}`)
+  }
+
+  // ③ 변경 — 파일 경로로 정렬
+  const files = [...pack.files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+  const diffBody = files.map((f) => renderFileDiff(f, pack.fileContents?.get(f.path))).join('\n\n')
+  out.push(`## 변경\n\n${diffBody}`)
+
+  // ④ 린터 진단 — 이미 잡힌 것을 다시 지적하지 않게 알려준다 (ADR-0014 §5 값싼 경로 우선)
+  if (pack.linterDiagnostics.length > 0) {
+    const sorted = [...pack.linterDiagnostics].sort(
+      (a, b) =>
+        (a.file < b.file ? -1 : a.file > b.file ? 1 : 0) ||
+        a.line - b.line ||
+        (a.rule < b.rule ? -1 : a.rule > b.rule ? 1 : 0),
+    )
+    const body = sorted
+      .map((d) => `- ${d.file}:${d.line} [${d.severity}] ${d.message} (${d.rule})`)
+      .join('\n')
+    out.push(
+      `## 정적분석이 이미 보고한 것\n\n아래는 린터가 이미 잡았다. **다시 지적하지 마라.**\n\n${body}`,
+    )
+  }
+
+  // ⑤ PR 메타 — 키 순서를 고정한다
+  if (pack.pr !== undefined) {
+    const parts: string[] = []
+    if (pack.pr.title !== undefined) parts.push(`### 제목\n${pack.pr.title}`)
+    if (pack.pr.description !== undefined) parts.push(`### 설명\n${pack.pr.description}`)
+    if (pack.pr.linkedIssues !== undefined && pack.pr.linkedIssues.length > 0) {
+      const issues = [...pack.pr.linkedIssues]
+        .sort((a, b) => (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0))
+        .map((i) => `#### ${i.ref} ${i.title}\n${i.body.trimEnd()}`)
+        .join('\n\n')
+      parts.push(`### 링크된 이슈\n${issues}`)
+    }
+    if (pack.pr.existingComments !== undefined && pack.pr.existingComments.length > 0) {
+      const comments = pack.pr.existingComments
+        .map((c) => {
+          const loc =
+            c.path !== undefined ? `${c.path}${c.line !== undefined ? `:${c.line}` : ''} ` : ''
+          return `- ${loc}${c.body.replace(/\s+/g, ' ').trim()}`
+        })
+        .join('\n')
+      parts.push(
+        `### 기존 리뷰 코멘트\n이미 지적된 내용이다. **중복 제안을 하지 마라.**\n${comments}`,
+      )
+    }
+    if (parts.length > 0) out.push(`## PR 컨텍스트\n\n${parts.join('\n\n')}`)
+  }
+
+  return out
+}
+
+function renderFileDiff(f: FileDiff, fullContent: string | undefined): string {
+  const head = `### ${f.path}${f.oldPath !== undefined && f.oldPath !== f.path ? ` (이전: ${f.oldPath})` : ''} — ${f.kind}`
+  if (f.binary) return `${head}\n\n(바이너리 파일)`
+
+  const hunks = f.hunks
+    .map((h) => {
+      const lines = h.lines
+        .map((l) => {
+          const marker = l.kind === 'add' ? '+' : l.kind === 'del' ? '-' : ' '
+          // 라인 번호를 붙여야 리뷰어가 정확한 위치를 지목할 수 있다.
+          // patchId 와 달리 프롬프트에서는 라인 번호가 필요하다.
+          const n = l.newLine ?? l.oldLine
+          return `${String(n ?? '').padStart(5)} ${marker}${l.text}`
+        })
+        .join('\n')
+      return `\`\`\`diff\n@@ ${h.heading}\n${lines}\n\`\`\``
+    })
+    .join('\n\n')
+
+  const full =
+    fullContent !== undefined
+      ? `\n\n<details>\n<summary>파일 전문</summary>\n\n\`\`\`\n${fullContent.trimEnd()}\n\`\`\`\n\n</details>`
+      : ''
+  return `${head}\n\n${hunks}${full}`
+}
+
+/**
+ * 차원별 지시문. **프롬프트의 마지막에만 붙는다.**
+ * 여기 내용이 달라도 앞의 프리픽스는 바이트 동일하므로 캐시가 유지된다.
+ */
+export const DIMENSION_INSTRUCTIONS: Record<Dimension, string> = {
+  correctness: [
+    '## 이번 패스의 관점: functional correctness',
+    '',
+    '로직 오류만 본다. off-by-one, null·경계 처리 누락, 잘못된 조건, 알고리즘 실수,',
+    '미처리 엣지케이스, 에러 처리 누락, 경쟁 조건.',
+    '스타일·네이밍·구조는 이 패스의 대상이 아니다.',
+  ].join('\n'),
+  security: [
+    '## 이번 패스의 관점: security and privacy',
+    '',
+    '악용을 가능하게 하거나 민감 데이터를 노출하는 것만 본다.',
+    '인증·인가 우회, 인젝션, XSS, SSRF, open redirect, 안전하지 않은 역직렬화,',
+    'path traversal, 시크릿 노출, 약한 암호, 신뢰 경계 위반.',
+  ].join('\n'),
+  'data-integrity': [
+    '## 이번 패스의 관점: data integrity and integration',
+    '',
+    '데이터를 오염시키거나 API·스키마 계약을 깨는 것만 본다.',
+    '트랜잭션 경계, 스키마 불일치, 되돌릴 수 없는 마이그레이션, 정합성 파괴,',
+    '직렬화 경계에서의 타입 불일치.',
+  ].join('\n'),
+  'blast-radius': [
+    '## 이번 패스의 관점: 변경이 깨는 호출자',
+    '',
+    '이 변경이 **다른 코드를 깨뜨리는지**만 본다.',
+    '공개 시그니처·계약 변경, 제거된 export, 동작이 바뀐 공용 함수.',
+    '',
+    '**호출자를 실제로 찾아보지 않고 판정하지 마라.** grep 으로 확인하라.',
+    '확인하지 못했으면 그 finding 을 만들지 마라.',
+  ].join('\n'),
+  'project-rules': [
+    '## 이번 패스의 관점: 프로젝트 규약 위반',
+    '',
+    '위 "프로젝트 규약" 섹션에 적힌 것의 위반만 본다.',
+    '일반적인 베스트프랙티스가 아니라 **이 리포가 명시한 규약**이다.',
+    'finding 마다 어느 규약의 어느 줄을 위반했는지 provenance.ruleSource 에 적으라.',
+  ].join('\n'),
+  'intent-gap': [
+    '## 이번 패스의 관점: 의도와 구현의 불일치',
+    '',
+    'PR 설명·링크된 이슈가 말하는 것과 실제 변경이 다른 부분만 본다.',
+    '요구사항 누락, 범위를 벗어난 변경, 설명과 반대로 동작하는 코드.',
+    'PR 컨텍스트가 없으면 finding 을 만들지 마라.',
+  ].join('\n'),
+}
+
+export type AssembleOptions = {
+  systemPrompt: string
+  pack: ContextPack
+  dimension: Dimension
+}
+
+export type AssembledPrompt = {
+  /** 캐시 프리픽스. 모든 차원에서 바이트 동일해야 한다 */
+  prefix: string
+  /** 차원별 지시문. 프리픽스 뒤에만 온다 */
+  suffix: string
+  /** 실제로 모델에 보낼 전체 */
+  full: string
+  /** 프리픽스 해시. 캐시 히트 가능성을 테스트로 검증하는 데 쓴다 */
+  prefixHash: string
+}
+
+export function assemblePrompt(opts: AssembleOptions): AssembledPrompt {
+  const prefix = [opts.systemPrompt.trimEnd(), ...stableSections(opts.pack)].join(SEPARATOR)
+  const suffix = DIMENSION_INSTRUCTIONS[opts.dimension]
+  return {
+    prefix,
+    suffix,
+    full: `${prefix}${SEPARATOR}${suffix}`,
+    prefixHash: createHash('sha256').update(prefix, 'utf8').digest('hex').slice(0, 16),
+  }
+}
+
+/**
+ * 안정 구간에 비결정론적 내용이 들어갔는지 검사한다.
+ *
+ * 캐시 히트율 0 의 원인은 거의 항상 이것이다 — 타임스탬프 한 줄, 랜덤 id 하나.
+ * 테스트와 개발 모드에서 이 검사를 돌려 조용한 무효화를 막는다.
+ */
+export type PrefixIssue = { pattern: string; sample: string }
+
+const NONDETERMINISTIC: Array<{ name: string; re: RegExp }> = [
+  { name: 'ISO 타임스탬프', re: /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/ },
+  { name: 'UUID', re: /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i },
+  { name: '에포크 밀리초', re: /\b1[6-9]\d{11}\b/ },
+  { name: '프로세스 id', re: /\bpid[=:\s]+\d+/i },
+  { name: '임시 디렉터리 경로', re: /\/(?:tmp|var\/folders)\/[\w.-]+/ },
+]
+
+export function auditPrefix(prefix: string): PrefixIssue[] {
+  const issues: PrefixIssue[] = []
+  for (const { name, re } of NONDETERMINISTIC) {
+    const m = re.exec(prefix)
+    if (m !== null) issues.push({ pattern: name, sample: m[0] })
+  }
+  return issues
+}

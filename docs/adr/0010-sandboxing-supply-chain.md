@@ -50,23 +50,86 @@ claude --bare -p ...
 ```
 리뷰 대상 레포의 `.claude/settings.json` 훅, `.mcp.json` 서버, 플러그인, 자동 메모리는 **로드되지 않는다**. Veriqo가 필요한 컨텍스트만 명시적으로 주입한다.
 
-**ADR-0001 딜레마 처리**: `--bare`는 OAuth를 못 읽는다. 따라서
+**ADR-0001 딜레마 처리**: `--bare`는 OAuth를 못 읽는다.
+
+> **[P4 실측 교정 · 2026-09-13]** 원안은 "구독 경로에서는 격리가 불가능하므로 신뢰
+> 목록으로 막는다"였다. 실측 결과 **`--safe-mode` + `--restricted` + `--strict-mcp-config`
+> 로 OAuth 를 유지하면서 격리가 된다.** `--bare` 없이도:
+> - `--safe-mode` → CLAUDE.md·스킬·플러그인·**훅**·MCP·커스텀 커맨드/에이전트 전부 비활성
+> - `--restricted` → user/project/local 설정 파일 무시, 파일 툴을 작업 디렉터리로 제한,
+>   코드 실행 툴 제거, `bypassPermissions` 거부
+> - `--strict-mcp-config` → MCP 서버 미기동
+>
+> 검증: 이 세 플래그로 실행한 세션에서 `hook_started` 이벤트가 **0개**였고
+> (플래그 없이는 SessionStart 훅 3개가 발화했다) `mcp_servers: []` 였으며,
+> 구독 자격증명으로 실제 API 호출이 정상 수행되었다($0.13/리뷰). CLI 도움말도
+> "Auth, model selection, built-in tools, and permissions work normally"라고 명시한다.
+
+따라서
 - `anthropic-api` / `bedrock` / `vertex` 프로바이더 → **항상 `--bare`**. 이게 안전 기본값이며 CI·팀·상용 경로다.
-- `local-claude-code`(구독) 프로바이더 → `--bare` 불가. 대신 **대상 레포의 신뢰 여부를 Veriqo가 직접 판정**한다: 신뢰 목록에 없는 레포에서 구독 프로바이더 사용 시 `.claude/settings.json`·`.mcp.json` 존재를 검사하고, 있으면 **실행을 거부하고 사용자에게 명시적 승인을 요구**한다. 첫 실행 시 `veriqo trust <path>`로 등록.
-- 이 비대칭은 문서에 명시한다. 신뢰하지 않는 레포를 리뷰할 때는 API 키 프로바이더를 쓰라고 안내한다.
+- `local-claude-code`(구독) 프로바이더 → `--bare` 대신 **`--safe-mode --restricted --strict-mcp-config`**. 리뷰 대상 레포의 `.claude/settings.json` 훅과 `.mcp.json` 서버는 이것으로 실행되지 않는다.
+- **신뢰 판정은 유지한다 — 이제 유일한 방어선이 아니라 다중 방어의 한 겹이다.** 신뢰 목록에 없는 레포에서 `.claude/settings.json`·`.mcp.json` 존재를 검사해 사용자에게 알린다. 플래그가 상위 버전에서 의미가 바뀌는 경우를 대비한 것이고, §2-1의 `init` 실측 검증이 그 회귀를 잡는다.
+- 남는 비대칭: `--safe-mode` 는 **관리자(policy) 설정**은 끄지 못한다. 조직 관리 설정이 있는 환경에서는 API 키 프로바이더를 쓰라고 안내한다.
 
 ### 2. 권한 — 읽기 전용 하드 락
+
+> **[P4 실측 교정 · 2026-09-13 · claude 2.1.270]** 이 절의 원안은 **틀렸다.**
+> `allowedTools: ['Read','Grep','Glob']` + bare 이름 deny 만으로 실행한 세션의
+> `init` 이벤트를 읽어 보니 **26개 툴이 그대로 활성**이었다:
+> `Task, Workflow, Skill, CronCreate, CronDelete, CronList, SendMessage,
+> RemoteTrigger, PushNotification, ScheduleWakeup, Monitor, EnterWorktree,
+> ExitWorktree, DesignSync, ListMcpResourcesTool, ReadMcpResourceTool,
+> ReadMcpResourceDirTool, LSP, ToolSearch, …`
+>
+> 원인: **`allowedTools` 는 "승인 없이 쓸 수 있는 툴"을 지정할 뿐 집합을 닫지 않는다.**
+> 나머지 툴은 여전히 모델에게 보이고, `dontAsk` 하에서도 자동 승인 대상이 아닐 뿐
+> 호출 자체가 불가능해지는 것은 아니다. 즉 **원안은 페일클로즈드가 아니었다** —
+> 프롬프트 인젝션이 `SendMessage`/`RemoteTrigger` 로 유출하고 `CronCreate` 로
+> 리뷰가 끝난 뒤에도 남는 스케줄을 심을 수 있는 상태였다.
+
+집합을 닫는 수단은 **`--tools`** 다. 네 겹으로 막는다:
+
 ```ts
 {
+  // 1. 내장 툴 집합 자체를 이 목록으로 고정한다. 목록 밖은 모델에게 존재하지 않는다.
+  tools: ['Read', 'Grep', 'Glob'],
+  // 2. 그 셋은 승인 없이 쓴다.
   allowedTools: ['Read', 'Grep', 'Glob'],
-  disallowedTools: ['Write', 'Edit', 'NotebookEdit', 'WebFetch', 'WebSearch', 'mcp__*'],
+  // 3. --tools 가 조용히 무시되는 경우를 대비한 중복 방어 (bare 이름 deny)
+  disallowedTools: ['Write', 'Edit', 'NotebookEdit', 'Bash', 'WebFetch', 'WebSearch',
+                    'mcp__*', 'ListMcpResourcesTool', 'ReadMcpResourceTool',
+                    'ReadMcpResourceDirTool', 'SendMessage', 'RemoteTrigger',
+                    'PushNotification', 'CronCreate', 'CronDelete', 'CronList',
+                    'ScheduleWakeup', 'Monitor', 'Task', 'Workflow', 'Skill',
+                    'EnterWorktree', 'ExitWorktree', 'DesignSync'],
+  // 4. --tools 는 **내장 툴만** 닫는다. MCP 툴은 이것으로만 막힌다.
+  strictMcpConfig: true,
+  safeMode: true,
+  restricted: true,
   permissionMode: 'dontAsk',   // 프롬프트 대신 하드 deny
 }
 ```
+
+- `--tools Read,Grep,Glob` 만으로 실행하면 `init.tools` 가 정확히
+  `["Glob","Grep","Read"]` + **내 개인 MCP 툴 40여 개**로 나왔다.
+  `--tools` 는 내장 툴 집합만 닫으므로 `mcp__aside__repl`(임의 코드 REPL)까지
+  살아 있었다. `--strict-mcp-config` 를 더해야 `mcp_servers: []` 가 된다.
+- `mcp__*` 패턴 deny 로는 **`ReadMcpResourceTool` 류를 잡지 못한다** — bare 이름이라
+  패턴에 걸리지 않는다. 그래서 deny 목록에 개별 이름을 넣는다.
 - `dontAsk`는 프롬프트가 필요한 모든 호출을 **거부**한다. 무인 실행에서 `canUseTool` 부재에 의존하지 않고 명시적 deny를 택한다.
 - `disallowedTools`에 **bare 이름**을 쓴다 — 문서상 bare 이름 deny는 **툴 정의를 요청에서 제거**하므로 모델이 툴을 보지도 못한다(스코프 룰은 정의를 남긴다).
-- `bypassPermissions`는 어떤 경로에서도 쓰지 않는다. `allowedTools`가 이 모드를 제약하지 못한다고 문서가 명시한다.
-- **서브에이전트 상속 주의**: 서브에이전트는 부모 세션의 권한 모드를 상속한다. 부모가 `bypassPermissions`면 서브에이전트도 그렇다 → 부모를 절대 그 모드로 두지 않는 것이 서브에이전트 안전의 전제다.
+- `bypassPermissions`는 어떤 경로에서도 쓰지 않는다. `allowedTools`가 이 모드를 제약하지 못한다고 문서가 명시한다. `--restricted` 는 이 모드를 **거부**하므로 설정 실수에 대한 안전망이 된다.
+- **서브에이전트 상속 주의**: 서브에이전트는 부모 세션의 권한 모드를 상속한다. 부모가 `bypassPermissions`면 서브에이전트도 그렇다 → 부모를 절대 그 모드로 두지 않는 것이 서브에이전트 안전의 전제다. 리뷰 세션은 `Task`·`Workflow` 자체를 제거하므로 서브에이전트가 생기지 않는다(차원 팬아웃은 Veriqo 오케스트레이터가 **별개 프로세스**로 띄운다 — ADR-0004).
+
+### 2-1. 설정을 믿지 않는다 — `init` 이벤트로 실측 검증
+
+원안의 실패는 "플래그를 줬으니 적용되었을 것"이라고 가정한 데서 나왔다. 플래그 이름이
+바뀌거나 조용히 무시되면 설정만 봐서는 알 수 없다. 따라서 **런타임에 검증한다**:
+
+`init` 이벤트의 `tools` 가 허용 목록의 부분집합이 아니거나, `--strict-mcp-config`
+인데 `mcp_servers` 가 비어 있지 않으면 → **`ToolLockError` 로 리뷰를 즉시 중단**한다.
+`init` 은 모델이 아직 아무 일도 하지 않은 시점이므로 이 중단은 안전하다.
+(`toolLockViolation()` · `packages/core/src/provider/claude.ts`)
 
 ### 3. Bash 정책 — 2단계
 리뷰에는 `git diff`, 린터 실행이 필요해 Bash를 완전히 뺄 수 없다. 그래서 Bash는 **리뷰어 서브에이전트에게 주지 않고**, Veriqo 오케스트레이터가 대신 실행한 결과를 컨텍스트로 주입한다(ADR-0005의 컨텍스트 팩).
