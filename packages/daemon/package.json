@@ -1,0 +1,29 @@
+{
+  "name": "@veriqo/daemon",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Hono API · SSE · watch 폴링 · 스케줄러",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@veriqo/core": "workspace:*",
+    "@veriqo/config": "workspace:*",
+    "@veriqo/store": "workspace:*",
+    "@veriqo/commands": "workspace:*",
+    "@veriqo/checks": "workspace:*",
+    "@veriqo/touches": "workspace:*",
+    "@veriqo/issues": "workspace:*",
+    "@veriqo/security": "workspace:*",
+    "@veriqo/tools": "workspace:*"
+  }
+}

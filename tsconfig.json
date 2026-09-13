@@ -1,0 +1,18 @@
+{
+  "files": [],
+  "references": [
+    { "path": "packages/config" },
+    { "path": "packages/store" },
+    { "path": "packages/core" },
+    { "path": "packages/tools" },
+    { "path": "packages/commands" },
+    { "path": "packages/checks" },
+    { "path": "packages/touches" },
+    { "path": "packages/issues" },
+    { "path": "packages/security" },
+    { "path": "packages/daemon" },
+    { "path": "packages/cli" },
+    { "path": "packages/dashboard" },
+    { "path": "packages/plugin" }
+  ]
+}

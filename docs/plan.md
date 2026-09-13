@@ -1,0 +1,335 @@
+# Veriqo 실행 계획 — Phase 분할
+
+[roadmap.md](roadmap.md)는 **범위**(무엇을 만드나)를, 이 문서는 **실행 순서**(어떤 순서로, 무엇을 검증하며)를 다룬다.
+결정 근거는 [adr/](adr/README.md), 패리티 사실은 [research/04](research/04-full-doc-read-findings.md).
+
+## 의존성 그래프
+
+```
+P0 리포 골격
+ ├─→ P1 설정(config) ──────────────┐
+ ├─→ P2 diff 정규화 + patchId ─────┤
+ └─→ P3 저장소(store) ─────────────┤
+                                   ├─→ P4 프로바이더 + 프롬프트 조립
+                                   │    └─→ P5 Finding + 단일 차원  ◀━ 첫 수직 슬라이스
+                                   │         └─→ P6 차분 하네스     ◀━ 측정 도구
+                                   │              ├─→ P7 6차원 + 검증
+                                   │              ├─→ P8 정적분석 계층
+                                   │              └─→ P9 SCM 게시
+                                   │                   ├─→ P10 Walkthrough 전체
+                                   │                   ├─→ P11 데몬 + watch + 대시보드 A  ◀━ 매일 쓰는 상태
+                                   │                   └─→ P12 명령어 표면
+                                   │                        ├─→ P13 게이팅
+                                   │                        ├─→ P14 Finishing Touches
+                                   │                        └─→ P15 Learnings
+                                   │                             ├─→ P16 Change Stack B/C/D
+                                   │                             └─→ P17 Issues + Security
+```
+
+**멈춰도 유용한 지점 3개**: **P5**(CLI로 로컬 리뷰) · **P11**(매일 쓰는 상태) · **P14**(수정까지 자동)
+
+## 크기 표기
+`S` 반나절 이하 · `M` 1~3일 · `L` 1주 내외 · `XL` 2주 이상
+
+---
+
+# Track A — 코어 (P0~P6): 작동하는 최소
+
+## P0 · 리포 골격 `S`
+**목표**: `pnpm build && pnpm test`가 통과하는 빈 모노레포.
+
+- `git init` · pnpm workspace · tsconfig base · tsup · vitest · biome
+- 13 패키지 스텁: `core`(프로바이더 포함 — ADR-0012) `config` `store` `tools` `commands` `checks` `touches` `issues` `security` `daemon` `cli` `dashboard` `plugin`
+- GitHub Actions: typecheck + test + build
+- `.veriqo/` 자체 설정(Veriqo가 Veriqo를 리뷰하게 될 것)
+
+**완료 판정**: CI 녹색. 패키지 간 import 경로가 동작.
+
+**실제 결과 (2026-09-13)**: ✅ 완료
+- 스택: Node 24 · pnpm 11.22 · TypeScript 5.9 · **tsc -b(project references) 증분 빌드** · vitest 3.2 · biome 2.5
+- **ADR-0012의 tsup에서 벗어남** — 13 패키지 라이브러리 빌드는 composite `tsc -b`가 증분·d.ts·의존 순서를 모두 해결한다. tsup은 `cli`/`daemon` 단일 바이너리를 만들 P11에서 도입한다
+- 크로스 패키지 import를 실제로 검증하는 스모크 테스트 (`core`가 `config`·`store`를 import)
+- vitest는 **dist가 아니라 소스를 alias** — 빌드 없이 테스트해도 stale하지 않다
+- `.coderabbit.yaml` 자체 설정 작성 (Veriqo가 Veriqo를 리뷰할 때 쓸 것. `config`·`diff` 패키지에 path_instructions)
+- `pnpm check` = lint → build → test 통과
+
+---
+
+## P1 · 설정 (`config`) `M` — **가장 먼저 해야 한다**
+**목표**: 실제 CodeRabbit 사용자의 `.coderabbit.yaml`이 수정 없이 파싱된다.
+**왜 먼저인가**: 모든 패키지가 설정을 읽는다. 나중에 바꾸면 전부 고쳐야 한다.
+
+- ⭐ `reference/coderabbit-schema.v2.json`(329 경로)에서 **빌드 타임에 TS 타입 생성** — 손 전사 금지
+- Ajv 런타임 검증 + **오류에 라인·설정 경로·기대값 표시**(`cr config validate` 동형)
+- **8단계 계층 병합 엔진** (ADR-0006): global overrides → 리포 YAML → central → UI → 기본값
+- **타입별 머지 규칙**: Objects deep merge / Arrays **child-first + `path`·`label`·`name`·`id`·`key` dedup** / Scalars child 승
+- **출처 추적** — 각 값이 어느 레이어에서 왔는지 (`configuration` 명령의 주석용)
+- `inheritance` 체인 (기본 false, false/미설정 레벨에서 중단)
+- **설정은 feature 브랜치에서 읽는다** (fork PR만 target 브랜치)
+- `path_filters` 기본 무시 ~100 패턴 + minimatch
+- **Code guidelines 11종 감지 + 디렉터리 스코핑 + `applyTo` 객체형**
+- 룰 길이 제약 (`path_instructions` ≤20,000자 등 키별)
+
+**완료 판정**
+1. `docs/` 조사의 샘플 설정(Django·Expo·Mintlify) 3개가 오류 없이 파싱
+2. `veriqo config show`가 출처 라벨과 함께 해석된 YAML을 출력
+3. 스키마 위반 설정이 라인 번호와 함께 거부됨
+4. 골든 테스트: 계층 3단 머지 결과가 ADR-0006의 예시와 일치
+
+---
+
+## P2 · diff 정규화 + patchId (`core`) `M` — **유일한 진짜 난제**
+**목표**: 같은 변경이 언제나 같은 `patchId`를 낸다.
+**왜 독립인가**: 설정·저장소와 무관하게 순수 함수로 만들 수 있다. 병렬 진행 가능.
+
+- diff 수집: 추적 변경 / `--committed` / `--uncommitted` / `--include-untracked` / `--base` / `--base-commit` / `--dir`
+- 스코프 플래그 충돌을 **실행 전에 거부** (`--committed` + `--uncommitted` 등)
+- 정규화 → `patchId = sha256(normalizedUnifiedDiff)`
+- `reviewKey = repo:patchId:configHash:rulesHash:engineVersion`
+- ⭐ **리뷰 이벤트 회계** (ADR-0003): 푸시 단위. force-push·rebase·amend가 같은 diff면 **재리뷰하지 않는다** (CodeRabbit 대비 우위)
+
+**완료 판정** — 골든 케이스 7종에서 patchId가 의도대로 동작
+`rebase`(불변) · `amend`(내용 같으면 불변) · `force-push`(불변) · **공백만 변경**(설정에 따라) · 파일 이동 · 이름 변경 · 모드 변경
+
+---
+
+## P3 · 저장소 (`store`) `S`
+**목표**: 리뷰 이력과 findings가 영속된다.
+
+- SQLite + Drizzle + **WAL** + 마이그레이션
+- 테이블: `repos` `reviews`(**`reviewKey` UNIQUE**) `findings`(`id` UNIQUE) `rejected_candidates` `feedback` `rule_proposals` `dismissals` `security_learnings` `agent_transcripts`
+- 대용량은 `blobs/` 파일 + DB에 경로·해시
+- 보존 정책 + `veriqo prune`
+
+**완료 판정**: 마이그레이션 up/down. 데몬+CLI 동시 접근 테스트. 같은 `reviewKey` 삽입이 거부됨.
+
+---
+
+## P4 · 프로바이더 + 프롬프트 조립 (`providers`) `M`
+**목표**: Claude가 실제로 호출되고, 캐시가 히트한다.
+
+- `claude` CLI 서브프로세스 + `--output-format stream-json --include-partial-messages`
+- 이벤트 정규화: `system/init`(capabilities로 기능 감지) · `api_retry`(error 카테고리) · `finding` · `heartbeat` · `complete` · `error`
+- **취소 시맨틱**: `interrupt()`/SIGINT로 턴 종료 → 프로세스 정리 (SIGTERM 금지)
+- Opus + effort `xhigh` (`/effort` 인자)
+- ⭐ **프롬프트 조립기 — 캐시 프리픽스 규율** (ADR-0014 §5)
+  안정 구간(시스템 프롬프트 → 룰 정렬 직렬화 → 참조문서 → 변경파일 → 린터진단 → PR메타) → **차원 지시문은 항상 마지막**
+  타임스탬프·랜덤 ID 금지. JSON 키 정렬
+
+**완료 판정**
+1. 실제 리포에서 1회 리뷰가 완주
+2. ⭐ **회귀 테스트 단정: 같은 입력 2회 실행 시 2회차 `cache_read_input_tokens > 0`**
+3. 취소가 부분 결과를 남기지 않음
+
+---
+
+## P5 · Finding 스키마 + 단일 차원 `M` ◀━ **첫 수직 슬라이스**
+**목표**: `veriqo review`가 실제 finding을 낸다.
+
+- ⭐ `Finding` 타입 — **정확한 enum** (ADR-0007 2차 개정)
+  `type`: Nitpick / Potential issue / Refactor suggestion
+  `severity`: critical / major / minor / trivial / info / none
+  `category`: 6개 고정 vocabulary
+  `effort`: effort×reward 2×2
+  `codegenInstructions` · `estimatedReviewMinutes` · `provenance`
+- `--json-schema`로 구조화 출력 강제. **`failureScenario` 필수** — 못 쓰면 finding이 생성되지 않는다
+- 안정적 `id` 해시 (patchId + 파일 + 정규화 스니펫 + category. **라인 번호 제외**)
+- `correctness` 차원 프롬프트
+- 읽기 전용 권한 락: `allowedTools: [Read, Grep, Glob]` · `disallowedTools`에 bare 이름 · `permissionMode: dontAsk` · `PreToolUse` 훅
+- CLI 렌더러: 텍스트 + `--json` + `--dry-run`
+
+**완료 판정**
+1. 실제 리포에서 `failureScenario`를 갖춘 finding이 나온다
+2. 재실행 시 `reviewKey` 캐시 히트로 재분석하지 않는다
+3. `Write`/`Edit` 호출이 훅에서 거부된다
+
+> **여기서 멈춰도 쓸 수 있다** — 로컬 CLI 리뷰가 동작한다.
+
+---
+
+## P6 · 차분 하네스 `M` ◀━ **이후 모든 품질 작업의 기준**
+**목표**: CodeRabbit과 비교할 수치가 생긴다.
+**왜 지금인가**: 품질 작업(P7 이후)을 측정 없이 하면 회귀가 조용하다.
+
+- ⭐ `cr review --show-prompts`로 **CodeRabbit 프롬프트 수집** → `benchmarks/reference-prompts/`
+- 같은 PR에 Veriqo + CodeRabbit 나란히 실행 → 출력 대조 리포트 (finding 수·category 분포·겹침·고유)
+- 시드 버그 스위트 15~30 케이스 (실제 겪은 버그 유형 위주)
+- 지표: 탐지율 · PR당 코멘트 수 · REJECTED 비율 · 캐시 히트율 · 지연
+- `docs/benchmarks/`에 결과 커밋
+
+**완료 판정**: 기준선 수치 1세트 확보. **프롬프트 변경 전후를 비교할 수 있다.**
+
+---
+
+# Track B — 패리티 산출물 (P7~P11)
+
+## P7 · 6차원 팬아웃 + 적대적 검증 `L`
+- 차원 6개: correctness · security · data-integrity · blast-radius · project-rules · intent-gap
+- Stage 2 적대적 검증 — **모든 finding** 대상, Opus + xhigh
+- Stage 1→2 파이프라이닝 (차원 완료 즉시 검증 시작)
+- `rejected_candidates` + 반증 근거 저장
+- `--effort max`(검증 2회)
+
+**완료 판정**: P6 하네스로 탐지율 상승 + **REJECTED 비율 5% 이상**(검증이 실제로 일함)
+
+---
+
+## P8 · 정적분석 2계층 (`tools`) `L`
+- 프로젝트 툴체인 감지 → 있으면 **그대로(as-is)** 실행
+- 없으면 **profile 기반 설정 생성** (⭐ 툴별 chill/assertive 룰 매핑 — research/04 §tools)
+- ⭐ **"이미 CI에서 돌면 스킵"** — GitHub Actions/GitLab CI/CircleCI/Azure Pipelines 설정 파싱
+- ⭐ **툴별 allow-list + fail-closed 스킵** (ESLint 플러그인 allow-list, RuboCop `inherit_gem`, Pylint `init-hook`, golangci-lint 버전 unsafe 등)
+- **툴이 이해하는 확장자의 변경 파일이 있을 때만 호출**
+- 변경 라인 진단만 필터링 + **린터가 이미 잡은 것은 리뷰어 프롬프트에서 제외**
+- 프로비저닝: 버전 고정 매니페스트 → `~/.local/share/veriqo/tools/`
+- 1차 15종 → 60+ 전체는 P16
+
+**완료 판정**: 프로젝트 설정이 있는 리포에서 프로젝트 룰이 적용되고, CI에서 이미 도는 툴이 스킵된다.
+
+---
+
+## P9 · SCM 게시 (`scm` in core) `M`
+- `gh` CLI 연동: diff · PR메타 · **기존 코멘트**(중복 억제)
+- Walkthrough **upsert** (`reviewKey` 마커) — 새로 달지 않는다
+- 인라인 코멘트 (`finding.id` 마커, 해결 시 스레드 resolve)
+- ⭐ **이모지 배지 렌더링** — 코멘트는 category 배지로 시작 (🔒🩺🗄️🎯🚀📐 + 🔴🟠🟡🔵⚪)
+- ⭐ **Prompt for AI Agents 블록** (`enable_prompt_for_ai_agents` 기본 true) — Autofix의 전제
+- `suggestedPatch` → suggestion 블록 (**`git apply --check` 게이트**, new 쪽 라인 앵커 필수)
+- 상태 체크 3상태 + ⭐ **레이트리밋 시 "통과하는" 체크**
+- ⭐ **`merge_group` 웹훅 처리** (합성 커밋에 체크 게시, 리뷰 재실행 없음)
+- 게시 실패 시 재시도 큐 (findings는 이미 SQLite에 있다)
+
+**완료 판정**: 내 PR에 CodeRabbit과 나란히 붙여 **구조가 동형**인지 P6 하네스로 대조.
+
+---
+
+## P10 · Walkthrough 전체 + PR 설명 `M`
+- ⭐ **PR 설명에 요약 직접 쓰기** + `summary` 플레이스홀더 치환 + 제목 자동생성
+- Walkthrough 11 섹션: changed_files_summary(관련 변경 행 통합) · sequence_diagrams · **effort 1~5 + 분 추정** · related_issues · assess_linked_issues · related_prs · suggested_labels(+auto_apply, instructions, mutually_exclusive_groups) · suggested_reviewers(⭐ 근거 6단계) · review_status · review_details/progress
+- **poem(기본 false)** + **in_progress_fortune** + collapse_walkthrough
+- `profile` 3단계 정확한 의미 — **quiet은 버리지 않고 접힌 섹션으로 재배치**
+- `tone_instructions`(≤250자) · `language`(ko) · `slop_detection`(첫 전체 리뷰만)
+- ⭐ `fileChangeLimit` 300 (path filter 제외 후)
+
+**완료 판정**: 11 섹션이 전부 렌더되고 토글이 동작. quiet/chill/assertive 차이가 육안으로 구분된다.
+
+---
+
+## P11 · 데몬 + watch + 대시보드 A `L` ◀━ **매일 쓰는 상태**
+- 데몬: Hono · `127.0.0.1` · SSE 진행률 · 포트 자동 할당
+- CLI → 데몬 위임 (없으면 단발 실행)
+- ⭐ `veriqo watch` 폴링 60초 → PR 자동 리뷰 + **superseded 처리**(head 변경 시 취소·재시작, 5분 내 3회 클러스터 경고)
+- `veriqo install-hook` (pre-push, 기본 비차단)
+- 트리거 게이팅 전체 (라벨/작성자/브랜치/draft/`autoPauseAfterReviewedCommits`)
+- 대시보드 티어 A: findings **4축 분류** · **Needs your attention 4섹션**(triage 순서) · **merge readiness**(밴드4 + confidence3 + drivers) · **severity 단일 필터** + resolved/outdated/봇 숨김
+- ⭐ **런 결과 5상태** 표시 (success만 findings — 조용한 화면을 좋은 소식으로 읽지 않게)
+- 노이즈 게이트 (`minConfidence` `strictness` severity임계 무시목록) + 스킵 규칙(문서만/락파일만/봇 PR)
+- `veriqo trust` · 시크릿 마스킹 · `rate_limit` 장애 처리
+
+**완료 판정 (게이트)**: 2주간 매일 pre-push + PR 자동 리뷰를 켜 두고 **코멘트가 거슬리지 않는다.** 통과 못 하면 P12로 가지 않고 게이트를 조인다(차원·모델은 내리지 않는다).
+
+> **여기서 멈춰도 충분히 쓸 수 있다** — CodeRabbit 대체가 성립한다.
+
+---
+
+# Track C — 상호작용 (P12~P13)
+
+## P12 · 명령어 표면 `M`
+- 명령 라우터: 선언적 테이블 · **위치 제약 강제** · 별칭 · `comment_id` 멱등성
+- 25개 + 별칭 (ADR-0016). ⭐ `plan` · ⭐ `skip post-merge actions [--name]` 포함
+- `configuration`(출처 주석 8라벨) · `generate configuration` · `emit path instructions`(7일 제안 병합, 경로 dedup)
+- `configuration override` — **허용 키 2개 외 전체 거부**
+- `rate limit` → Claude 구독 한도 조회 (**리뷰 미소모**)
+- 명령 감지 짧은 주기(15초) 또는 터널 · CLI 동형(`veriqo pr <n> <cmd>`)
+
+**완료 판정**: 25개 전부 동작. 위치 제약 위반 시 안내 반환. 같은 코멘트 2회 처리 안 됨.
+
+---
+
+## P13 · 게이팅 `L`
+- 내장 pre-merge check 4종 (docstrings threshold 80 + **indeterminate 비차단**, title, description, issue_assessment)
+- 커스텀 체크 (ast-grep + ripgrep + 샌드박스 셸, **CodeRabbit 제약 의도적 복제**, `allow_build` 옵트인만)
+- 3모드(off/warning/**error**) + 2테이블 + 4상태 + per-check `Full details`
+- Ignore 체크박스 + `[IGNORED]` + `override_requested_reviewers_only`
+- **Request Changes Workflow** (승인 요건 5 + HEAD 레이스 재확인 + 보류 조건 전부)
+- ⭐ `post_merge_actions` (최대 5, `🚀` 섹션, 출력 모드 3, `🔧 CodeRabbit Post-Merge Recipe:` 접두어, **재귀 불가**, 기본 브랜치만)
+
+**완료 판정**: Veriqo를 브랜치 보호의 required reviewer로 걸고 실제 차단·언블록이 동작.
+
+---
+
+# Track D — 에이전틱 (P14~P15)
+
+## P14 · Finishing Touches `XL` ◀━ **수정까지 자동**
+- 공통 파이프라인: 스코프 판정 → 충돌 선검사 → **지시문 수집** → 수정 → **빌드 검증** → 전달
+- **쓰기 세션 분리** (리뷰는 읽기 전용 유지, 명시적 트리거만, 신뢰 목록, `PreToolUse` 게이팅)
+- 7종: Autofix · Fix CI · docstrings · resolve merge conflict · unit tests · simplify(**기본 false**) · custom recipes
+- 각 종의 세부는 ADR-0018 개정 참조 (⭐ fix-ci의 인프라 파일 제외, resolve-conflict의 거부 조건과 부모 둘 머지 커밋, docstrings 포맷 자동 감지 등)
+- Walkthrough ✨ 섹션 + GitHub 체크박스 트리거 · `local commit`
+
+**완료 판정**: Autofix가 미해결 finding을 실제로 고치고 빌드 검증을 통과. 거부 조건이 작동(보안 critical 충돌에서 중단).
+
+---
+
+## P15 · Learnings & Knowledge Base `L`
+- 채팅 학습 생성 + **"Learnings Added" 접이식 섹션**
+- ⭐ **수락 판정 알고리즘** — 수락 4·비수락 6. **`resolve`를 수락으로 세지 않는다**
+- 자격증명 **타입 마커 마스킹** (URI는 비밀번호만)
+- 벡터 유사도 검색 + 임베딩 스토어 (P17 유사 이슈와 공유)
+- 사용 카운터 · KPI 카드 4 · 필터 · `scope` · `approval_delay`(기본 0)
+- **소스 PR 스코핑** · 파일명 패턴 정규화 · **path instructions 우선**
+- `add a learning using <file>` / CSV · `opt_out`
+- `linked_repositories`(로컬 경로) + ⭐ **자동 same-branch 매칭**
+- 미탐지 학습 · 시간 감쇠 (CodeRabbit에 없는 축)
+
+**완료 판정**: 리뷰 코멘트에 반박하면 학습이 생기고 승인 후 다음 리뷰에 반영된다. 자격증명이 마커로 치환된다.
+
+---
+
+# Track E — 확장 (P16~P17)
+
+## P16 · Change Stack B/C/D + 정적분석 완성 `XL`
+- ⭐ 구조 3계층 **레이어 > 파일 > range** · **레이어 선정 로직** · **primary view 4**(Architecture Impact 포함)
+- ⭐ **다이어그램 종류 선택** (class/sequence/flowchart/state/ER, 없으면 빈 탭)
+- 티어 B: 시맨틱 diff(tree-sitter) · split/unified · 확장 20라인 · 공백 필터 · blame · Code Peek · rich diff
+- 티어 C: 커맨드 팔레트 + 키보드 단축키 전수 · 검색 5소스(60/200 상한) · 읽은 것 추적 · 타임라인
+- 티어 D: 스냅샷 모델(`patchId`=스냅샷 ID, 25개 상한) · **생성 경로 3**(Synthetic 포함) · ⭐ **summary-only update**
+- ⭐ **설정 에디터 라이브 Preview 패널** + `Cmd+K` 설정 검색
+- 정적분석 60+ 전체 + ast-grep 커스텀 룰 + ⭐ **CI/CD Pipeline Analysis**
+- Claude Code 플러그인 (`/veriqo:review`)
+
+---
+
+## P17 · Issues + Security `XL`
+- ⭐ Issue Enrichment **정확한 마크다운** + 편집 시 재분석 → 라벨 변경 시 auto-planning
+- ⭐ **Plan 6섹션** + 5~10분 + **버전 전체 보존** + Agent Handoff(Veriqo 우위)
+- ⭐ Security 1단계: reachability 3 + exploitability 4 + **severity 조정 알고리즘**
+- ⭐ Security 2단계: Security Learnings(**스코프 3**, 동작+스코프 모두 일치, learning 생성이 dismiss 아님) + Fix with AI
+- ⭐ Security 3단계: AI Deep Scan **Map→Investigate→Verify** + 반복 스케줄 + **SARIF·CSV·JSON·PDF**
+- ⭐ `For agents` 공유 (자기완결적 Markdown)
+- 보안 도구 프로비저닝
+
+**미완으로 남는 것**: Security 4단계(Attack Surface 5 lane / Blast Radius 그래프) — **별도 프로젝트급이며 ADR-0005를 뒤집어야 한다.** 이것 없이 "100% 패리티"를 주장할 수 없다.
+
+---
+
+## Phase별 상대 규모
+
+| Track | Phase | 크기 |
+|---|---|---|
+| A 코어 | P0 `S` · P1 `M` · P2 `M` · P3 `S` · P4 `M` · P5 `M` · P6 `M` | 합 **~3주** |
+| B 패리티 산출물 | P7 `L` · P8 `L` · P9 `M` · P10 `M` · P11 `L` | 합 **~5주** |
+| C 상호작용 | P12 `M` · P13 `L` | 합 **~2주** |
+| D 에이전틱 | P14 `XL` · P15 `L` | 합 **~4주** |
+| E 확장 | P16 `XL` · P17 `XL` | 합 **~8주+** |
+
+전업이 아니므로 실제 기간은 이보다 길다. **P5(~3주 지점)와 P11(~8주 지점)이 의미 있는 중간 산출물**이다.
+
+## 병렬 가능한 조합
+- **P1 · P2 · P3**은 서로 독립 — 어느 것부터든 시작 가능
+- **P8**(정적분석)은 P7과 독립 — 리뷰 파이프라인과 무관하게 진행 가능
+- **P12**(명령어)는 P9 이후 언제든 — P10·P11과 병렬 가능
+- **P16 대시보드**와 **P17 Issues/Security**는 완전 독립
+
+## 지금 시작할 것
+**P0 → P1.** P1이 전체의 기초이고, 공식 스키마가 있으므로 난이도가 예상보다 낮다.

@@ -1,0 +1,23 @@
+{
+  "name": "@veriqo/commands",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "veriqo 명령 라우터 (위치 제약 · 별칭 · 멱등성)",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@veriqo/core": "workspace:*",
+    "@veriqo/config": "workspace:*",
+    "@veriqo/store": "workspace:*"
+  }
+}

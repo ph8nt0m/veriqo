@@ -1,0 +1,18 @@
+{
+  "name": "@veriqo/dashboard",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Change Stack UI (React + Vite)",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ]
+}

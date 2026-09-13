@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# Veriqo 자체 리뷰 설정. 스키마는 CodeRabbit과 동일 (ADR-0006).
+language: ko-KR
+reviews:
+  profile: chill
+  path_filters:
+    - '!docs/reference/**'
+  path_instructions:
+    - path: 'packages/config/**'
+      instructions: |
+        이 패키지는 CodeRabbit 공식 JSON Schema를 정본으로 소비한다 (ADR-0006).
+        스키마 값을 손으로 전사한 코드가 있으면 지적하라.
+        계층 병합은 Objects deep merge / Arrays child-first + path·label·name·id·key dedup / Scalars child 승이다.
+    - path: 'packages/core/src/diff/**'
+      instructions: |
+        patchId 정규화는 멱등성의 전부다 (ADR-0003).
+        rebase·amend·force-push·공백만 변경·파일이동·이름변경·모드변경에서
+        의도한 대로 동작하지 않을 가능성을 최우선으로 지적하라.

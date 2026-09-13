@@ -1,0 +1,21 @@
+{
+  "name": "@veriqo/tools",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "정적분석 프로비저닝 · CI 중복 감지 · allow-list fail-closed",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@veriqo/config": "workspace:*"
+  }
+}

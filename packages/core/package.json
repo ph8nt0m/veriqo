@@ -1,0 +1,22 @@
+{
+  "name": "@veriqo/core",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "리뷰 엔진 · 프로바이더 어댑터 · diff 정규화 · Finding 스키마",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@veriqo/config": "workspace:*",
+    "@veriqo/store": "workspace:*"
+  }
+}

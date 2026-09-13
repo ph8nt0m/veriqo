@@ -1,0 +1,24 @@
+{
+  "name": "@veriqo/cli",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "veriqo 커맨드 (데몬 위임 또는 단발 실행)",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@veriqo/core": "workspace:*",
+    "@veriqo/config": "workspace:*",
+    "@veriqo/store": "workspace:*",
+    "@veriqo/commands": "workspace:*"
+  }
+}

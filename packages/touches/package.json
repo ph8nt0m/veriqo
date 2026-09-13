@@ -1,0 +1,23 @@
+{
+  "name": "@veriqo/touches",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "finishing touches 7종 (쓰기 세션 분리)",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@veriqo/core": "workspace:*",
+    "@veriqo/config": "workspace:*",
+    "@veriqo/store": "workspace:*"
+  }
+}

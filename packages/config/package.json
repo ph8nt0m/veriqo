@@ -1,0 +1,18 @@
+{
+  "name": "@veriqo/config",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": ".coderabbit.yaml 스키마 소비 · 8단계 계층 병합 · 출처 추적",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ]
+}
