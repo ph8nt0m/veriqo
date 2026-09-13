@@ -3,6 +3,7 @@ import { filterPaths, instructionsFor } from '@veriqo/config'
 import type { Db, NewFinding } from '@veriqo/store'
 import {
   activeFindings,
+  cancelStaleRunning,
   deleteReview,
   findByKey,
   findReusable,
@@ -24,18 +25,48 @@ import type {
 } from '../finding.js'
 import { headSha } from '../git/run.js'
 import {
+  type AssembledPrompt,
   assemblePrompt,
   auditPrefix,
   type ContextPack,
+  DIMENSIONS,
   type Dimension,
   type RuleEntry,
 } from '../prompt/assemble.js'
 import { REVIEW_TOOL_POLICY, runClaude } from '../provider/claude.js'
 import { didNoWork, type ProviderEvent } from '../provider/events.js'
+import { languageInstruction } from './language.js'
+import { Semaphore } from './pool.js'
 import { parseReviewOutput, REVIEW_OUTPUT_SCHEMA, toFinding } from './schema.js'
+import {
+  applyVerdict,
+  assembleVerifyPrompt,
+  parseVerifyOutput,
+  VERIFY_OUTPUT_SCHEMA,
+  type VerifyResult,
+} from './verify.js'
 
 /** 엔진 동작이 바뀌면 올린다. reviewKey 에 들어가 캐시를 무효화한다 (ADR-0003) */
-export const ENGINE_VERSION = 'p5'
+export const ENGINE_VERSION = 'p7'
+
+/** 동시에 띄우는 `claude` 프로세스 수. 하나가 Opus 세션 하나다 */
+export const DEFAULT_CONCURRENCY = 4
+
+/**
+ * 이 시간보다 오래 `running` 인 행은 죽은 프로세스가 남긴 것으로 본다.
+ * 큰 diff 의 6차원 리뷰가 수 분대이므로 넉넉히 잡는다 (ADR-0014).
+ */
+export const STALE_RUNNING_SECONDS = 60 * 60
+
+/**
+ * 리뷰 기본 모델·effort (ADR-0014).
+ *
+ * **명시하지 않으면 `claude` CLI 기본값으로 돌아간다** — ADR 은 "모든 리뷰는
+ * Opus + xhigh" 라고 정했는데 그것을 보장하는 코드가 없었다. 기본값을 코드에
+ * 박아 두지 않으면 문서만 그렇다고 말하는 상태가 된다.
+ */
+export const REVIEW_MODEL = 'claude-opus-5'
+export const REVIEW_EFFORT = 'xhigh' as const
 
 type ResultEvent = Extract<ProviderEvent, { type: 'result' }>
 
@@ -57,6 +88,15 @@ export type ReviewRequest = {
   onProgress?: (e: ProgressEvent) => void
   /** `claude` 대신 쓸 실행 파일. 테스트에서 가짜로 바꿔 쿼터 없이 파이프라인을 검증한다 */
   executable?: string
+  /**
+   * 적대적 검증을 돌릴지 (ADR-0004 Stage 2). 기본 true.
+   *
+   * 끄면 모든 finding 이 PLAUSIBLE 로 남는다. 정밀도가 떨어지는 것을 감수하는
+   * 선택이므로 기본값이 아니다.
+   */
+  verify?: boolean
+  /** 동시 `claude` 프로세스 수. 기본 4 */
+  concurrency?: number
 }
 
 export type ProgressEvent =
@@ -65,6 +105,13 @@ export type ProgressEvent =
   | { kind: 'dimension_start'; dimension: Dimension; prefixHash: string }
   | { kind: 'tool'; dimension: Dimension; name: string }
   | { kind: 'dimension_done'; dimension: Dimension; findings: number; rejected: number }
+  | { kind: 'verify_start'; findingId: string; file: string }
+  | {
+      kind: 'verify_done'
+      findingId: string
+      verdict: VerifyResult['verdict'] | 'SCHEMA_ERROR'
+      rebuttal: string
+    }
 
 export type ReviewUsage = {
   inputTokens: number
@@ -82,8 +129,12 @@ export type ReviewResult = {
   files: string[]
   excluded: Array<{ path: string; pattern: string }>
   findings: Finding[]
-  /** 스키마를 어겨 버린 후보 수 */
+  /** 버려진 후보 수 — 스키마 위반 + 검증에서 REJECTED */
   rejectedCount: number
+  /** 적대적 검증이 기각한 수. 5% 미만이면 검증이 일하지 않는다는 신호다 (ADR-0004) */
+  verifyRejectedCount: number
+  /** 검증을 통과한 finding 중 CONFIRMED 수 */
+  confirmedCount: number
   usage: ReviewUsage
   /** dryRun 이면 조립된 프롬프트 */
   prompts?: Array<{ dimension: Dimension; prefixHash: string; full: string }>
@@ -128,7 +179,19 @@ export function configHash(config: CodeRabbitConfig): string {
   })
 }
 
-const SYSTEM_PROMPT = [
+/** 설정을 반영한 시스템 프롬프트. 언어·톤이 캐시 프리픽스의 일부가 된다 */
+export function systemPrompt(config: CodeRabbitConfig): string {
+  const lines = [...BASE_SYSTEM_PROMPT]
+  const lang = languageInstruction(config.language)
+  if (lang !== undefined) lines.push(lang)
+  const tone = config.tone_instructions
+  if (typeof tone === 'string' && tone.trim() !== '') {
+    lines.push('', '어조 지시:', tone.trim())
+  }
+  return lines.join('\n')
+}
+
+const BASE_SYSTEM_PROMPT = [
   '너는 코드 리뷰어다. 변경된 diff 에서 실제 결함을 찾는다.',
   '',
   '규칙:',
@@ -139,7 +202,7 @@ const SYSTEM_PROMPT = [
   '- 변경된 줄과 그 변경이 깨뜨리는 것만 본다. 기존 코드의 일반적 개선은 대상이 아니다.',
   '- 결함이 없으면 빈 배열을 반환한다. 채우려고 억지로 만들지 마라.',
   '- 판단에 파일을 더 봐야 하면 Read·Grep·Glob 으로 읽어라. 추측하지 마라.',
-].join('\n')
+]
 
 /**
  * 리뷰를 1회 실행한다 (ADR-0003 · 0004).
@@ -153,7 +216,8 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
   if (db === undefined && req.dryRun !== true) {
     throw new ReviewError('dryRun 이 아니면 DB 핸들이 필요하다')
   }
-  const dimensions = req.dimensions ?? (['correctness'] as const)
+  // 기본은 6차원 전부다. effort 로 차원을 끄지 않는다 (ADR-0004 · 0014).
+  const dimensions = req.dimensions ?? DIMENSIONS
   const all = await collectDiff(req.cwd, req.scope ?? {})
   if (all.length === 0) throw new ReviewError('변경된 파일이 없다')
 
@@ -187,6 +251,7 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
   })
 
   const pack: ContextPack = { files, rules, referenceDocs: [], linterDiagnostics: [] }
+  const sysPrompt = systemPrompt(req.config)
 
   // dryRun 은 DB 를 건드리지 않는다 — 프롬프트만 보여주는 모드다.
   if (req.dryRun === true) {
@@ -199,9 +264,11 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
       excluded,
       findings: [],
       rejectedCount: 0,
+      verifyRejectedCount: 0,
+      confirmedCount: 0,
       usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0 },
       prompts: dimensions.map((d) => {
-        const a = assemblePrompt({ systemPrompt: SYSTEM_PROMPT, pack, dimension: d })
+        const a = assemblePrompt({ systemPrompt: sysPrompt, pack, dimension: d })
         return { dimension: d, prefixHash: a.prefixHash, full: a.full }
       }),
     }
@@ -224,6 +291,8 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
         excluded,
         findings: rows.map(rowToFinding),
         rejectedCount: 0,
+        verifyRejectedCount: 0,
+        confirmedCount: rows.filter((r) => r.verdict === 'CONFIRMED').length,
         usage: {
           inputTokens: reusable.inputTokens ?? 0,
           outputTokens: reusable.outputTokens ?? 0,
@@ -233,6 +302,18 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
       }
     }
   }
+
+  // 차원 팬아웃과 검증이 **같은 세마포어**를 쓴다. 따로 제한하면 최악의 경우
+  // 두 배가 동시에 떠서 레이트 리밋에 닿는다.
+  //
+  // **DB 를 건드리기 전에 만든다.** 한도가 잘못되면 여기서 던지는데, startReview
+  // 뒤에 두면 리뷰 행이 status='running' 으로 남고 아래 가드가 그 키를 영구히
+  // 막는다 (force 로도 안 풀린다).
+  const sem = new Semaphore(req.concurrency ?? DEFAULT_CONCURRENCY)
+
+  // 프로세스가 죽어 running 으로 남은 행을 먼저 정리한다. 이걸 아무도 부르지
+  // 않으면 크래시 한 번이 그 reviewKey 를 영구히 잠근다.
+  cancelStaleRunning(db, STALE_RUNNING_SECONDS)
 
   // 실제로 리뷰를 돌리기로 결정한 지점이다. 여기 왔다면 force 이거나 이전 행이
   // success 가 아니다. 어느 쪽이든 **이전 행을 지우고 새로 시작한다** —
@@ -265,95 +346,226 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     cacheReadTokens: 0,
     costUsd: 0,
   }
-  const collected: Finding[] = []
   /** id 중복 제거용. 첫 번째를 남긴다 */
   const byId = new Map<string, Finding>()
-  let rejectedCount = 0
+  let schemaRejected = 0
+  let verifyRejected = 0
+
+  /**
+   * `claude` 를 한 번 호출한다. 회계와 실패 판정을 한 곳에 모은다 —
+   * 팬아웃과 검증에서 따로 하면 한쪽만 고쳐진다.
+   */
+  const callClaude = async (
+    label: string,
+    prompt: AssembledPrompt,
+    jsonSchema: unknown,
+    onTool?: (name: string) => void,
+  ): Promise<ResultEvent> => {
+    // 프리픽스가 비결정론적이면 호출마다 캐시가 깨진다. 호출 전에 막는다.
+    // **auditable 만 본다** — 프리픽스 전체를 보면 리뷰 대상 코드의 UUID·/tmp
+    // 경로에 걸려 흔한 코드를 리뷰할 수 없게 된다.
+    const issues = auditPrefix(prompt.auditable)
+    if (issues.length > 0) {
+      const detail = issues.map((i) => `${i.pattern} — ${i.sample}`).join('; ')
+      throw new ReviewError(`프롬프트 프리픽스에 비결정론적 내용이 있다: ${detail}`)
+    }
+
+    const handle = runClaude(prompt.full, {
+      cwd: req.cwd,
+      ...REVIEW_TOOL_POLICY,
+      jsonSchema,
+      // effort 로 차원이나 모델을 낮추지 않는다 (ADR-0014).
+      model: req.model ?? REVIEW_MODEL,
+      effort: req.effort ?? REVIEW_EFFORT,
+      ...(req.executable !== undefined ? { executable: req.executable } : {}),
+    })
+
+    let result: ResultEvent | undefined
+    for await (const ev of handle.events) {
+      if (ev.type === 'tool_use') onTool?.(ev.name)
+      if (ev.type === 'result') result = ev
+    }
+    if (result === undefined) throw new ReviewError(`${label}: result 이벤트 없이 끝났다`)
+
+    // **결과 판정보다 먼저 회계한다.** 오류로 끝난 호출도 돈은 나갔다.
+    usage.inputTokens += result.usage?.inputTokens ?? 0
+    usage.outputTokens += result.usage?.outputTokens ?? 0
+    usage.cacheReadTokens += result.usage?.cacheReadInputTokens ?? 0
+    usage.costUsd += result.costUsd ?? 0
+
+    if (result.isError) {
+      throw new ReviewError(`${label}: claude 가 오류로 끝났다 (${result.subtype})`)
+    }
+    // exit 0 · is_error false 인데도 아무 작업이 없는 경우가 있다 (ADR-0001).
+    if (didNoWork(result)) {
+      throw new ReviewError(
+        `${label}: claude 가 아무 작업도 하지 않았다 (턴 ${result.numTurns ?? '?'}).` +
+          ' 프롬프트가 거부되었거나 슬래시 커맨드로 해석되었다',
+      )
+    }
+    return result
+  }
+
+  /** 두 검증 결과 중 더 엄격한 쪽. REJECTED > PLAUSIBLE > CONFIRMED */
+  const stricter = (a: VerifyResult | undefined, b: VerifyResult): VerifyResult => {
+    if (a === undefined) return b
+    if (a.verdict === 'REJECTED' || b.verdict === 'REJECTED') {
+      return a.verdict === 'REJECTED' ? a : b
+    }
+    if (a.verdict === 'PLAUSIBLE' || b.verdict === 'PLAUSIBLE') {
+      return a.verdict === 'PLAUSIBLE' ? a : b
+    }
+    return a
+  }
+
+  const verifyEnabled = req.verify !== false
+  const survivors: Finding[] = []
+  const verifyTasks: Array<Promise<void>> = []
+  /** 집계 결과. try 안에서 채우고 아래 return 에서 쓴다 */
+  let finalFindings: Finding[] = []
+  let rejectedTotal = 0
+  let confirmed = 0
+
+  /**
+   * finding 하나를 적대적으로 검증한다 (ADR-0004 Stage 2).
+   *
+   * `--effort max` 면 **2회** 돌린다. 한 번이라도 기각하면 기각이다 —
+   * 독립적인 두 반증 시도를 통과해야 살아남는다.
+   */
+  const verifyOne = async (f: Finding): Promise<void> => {
+    req.onProgress?.({ kind: 'verify_start', findingId: f.id, file: f.file })
+    const attempts = (req.effort ?? REVIEW_EFFORT) === 'max' ? 2 : 1
+    let worst: VerifyResult | undefined
+
+    for (let i = 0; i < attempts; i += 1) {
+      const result = await callClaude(
+        `검증 ${f.id.slice(0, 8)}`,
+        assembleVerifyPrompt(pack, f, req.config),
+        VERIFY_OUTPUT_SCHEMA,
+      )
+      const parsed = parseVerifyOutput(result.structuredOutput)
+      if ('error' in parsed) {
+        // 판정을 신뢰할 수 없다. **버리지 않는다** — 파싱 실패로 진짜 결함을
+        // 조용히 잃는 것이 오탐보다 나쁘다. PLAUSIBLE 로 남긴다.
+        req.onProgress?.({
+          kind: 'verify_done',
+          findingId: f.id,
+          verdict: 'SCHEMA_ERROR',
+          rebuttal: parsed.error,
+        })
+        continue
+      }
+      worst = stricter(worst, parsed)
+      req.onProgress?.({
+        kind: 'verify_done',
+        findingId: f.id,
+        verdict: parsed.verdict,
+        rebuttal: parsed.rebuttal,
+      })
+      if (parsed.verdict === 'REJECTED') break
+    }
+
+    if (worst === undefined) {
+      // 전부 스키마 위반이었다. 검증 없이 통과시킨다 (PLAUSIBLE 유지).
+      survivors.push(f)
+      return
+    }
+
+    const kept = applyVerdict(f, worst)
+    if (kept === undefined) {
+      // REJECTED — 게시하지 않고 반증 근거만 남긴다 (ADR-0004).
+      verifyRejected += 1
+      saveRejected(db, review.id, [
+        {
+          file: f.file,
+          dimension: f.provenance.dimension,
+          summary: f.summary.slice(0, 500),
+          rebuttal: worst.rebuttal.slice(0, 2000),
+        },
+      ])
+      return
+    }
+    survivors.push(kept)
+  }
+
+  const runDimension = async (dimension: Dimension): Promise<void> => {
+    const assembled = assemblePrompt({ systemPrompt: sysPrompt, pack, dimension })
+    req.onProgress?.({ kind: 'dimension_start', dimension, prefixHash: assembled.prefixHash })
+
+    const result = await callClaude(dimension, assembled, REVIEW_OUTPUT_SCHEMA, (name) =>
+      req.onProgress?.({ kind: 'tool', dimension, name }),
+    )
+
+    const parsed = parseReviewOutput(result.structuredOutput)
+    schemaRejected += parsed.rejected.length
+    if (parsed.rejected.length > 0) {
+      // 버리지 않고 기록한다 — 스키마 위반율이 프롬프트 품질의 지표다 (ADR-0009).
+      saveRejected(
+        db,
+        review.id,
+        parsed.rejected.map((r) => ({
+          file: '(스키마 위반)',
+          dimension,
+          summary: JSON.stringify(r.raw).slice(0, 500),
+          rebuttal: r.reason,
+        })),
+      )
+    }
+
+    // id 는 라인 번호를 쓰지 않으므로(ADR-0007) 같은 파일의 동일 스니펫을 두 번
+    // 지적하거나 두 차원이 같은 category 로 같은 코드를 짚으면 id 가 겹친다.
+    // 여기서 접지 않으면 출력에는 2개, DB(upsert)에는 1개가 되어 개수가 갈린다.
+    const fresh: Finding[] = []
+    for (const c of parsed.candidates) {
+      const f = toFinding(c, { patchId: pid, dimension })
+      if (byId.has(f.id)) continue
+      byId.set(f.id, f)
+      fresh.push(f)
+    }
+    req.onProgress?.({
+      kind: 'dimension_done',
+      dimension,
+      findings: fresh.length,
+      rejected: parsed.rejected.length,
+    })
+
+    // **파이프라이닝**: 이 차원이 끝나는 즉시 검증을 건다. 다른 차원이 아직
+    // 돌고 있어도 세마포어에 빈 자리가 생기면 검증이 시작된다 (ADR-0004).
+    if (verifyEnabled) {
+      for (const f of fresh) verifyTasks.push(sem.run(async () => await verifyOne(f)))
+    } else {
+      survivors.push(...fresh)
+    }
+  }
 
   try {
-    for (const dimension of dimensions) {
-      const assembled = assemblePrompt({ systemPrompt: SYSTEM_PROMPT, pack, dimension })
-      // 프리픽스가 비결정론적이면 차원마다 캐시가 깨진다. 호출 전에 막는다.
-      // **auditable 만 본다** — 프리픽스 전체를 보면 리뷰 대상 코드의 UUID·/tmp
-      // 경로에 걸려 흔한 코드를 리뷰할 수 없게 된다.
-      const issues = auditPrefix(assembled.auditable)
-      if (issues.length > 0) {
-        const detail = issues.map((i) => `${i.pattern} — ${i.sample}`).join('; ')
-        throw new ReviewError(`프롬프트 프리픽스에 비결정론적 내용이 있다: ${detail}`)
-      }
-      req.onProgress?.({ kind: 'dimension_start', dimension, prefixHash: assembled.prefixHash })
+    // 차원을 병렬로 돌린다. 하나가 실패해도 나머지를 기다린 뒤 던진다 —
+    // 즉시 던지면 아직 도는 claude 프로세스가 고아로 남는다.
+    const dimSettled = await Promise.allSettled(
+      dimensions.map((d) => sem.run(async () => await runDimension(d))),
+    )
+    // 검증은 차원 실행 중에 이미 시작되었다. 여기서 마무리만 기다린다.
+    const verifySettled = await Promise.allSettled(verifyTasks)
 
-      const handle = runClaude(assembled.full, {
-        cwd: req.cwd,
-        ...REVIEW_TOOL_POLICY,
-        jsonSchema: REVIEW_OUTPUT_SCHEMA,
-        ...(req.model !== undefined ? { model: req.model } : {}),
-        ...(req.effort !== undefined ? { effort: req.effort } : {}),
-        ...(req.executable !== undefined ? { executable: req.executable } : {}),
-      })
+    const firstError = [...dimSettled, ...verifySettled].find(
+      (r): r is PromiseRejectedResult => r.status === 'rejected',
+    )
+    if (firstError !== undefined) throw firstError.reason
 
-      let result: ResultEvent | undefined
-      for await (const ev of handle.events) {
-        if (ev.type === 'tool_use') req.onProgress?.({ kind: 'tool', dimension, name: ev.name })
-        if (ev.type === 'result') result = ev
-      }
-      if (result === undefined) throw new ReviewError(`${dimension}: result 이벤트 없이 끝났다`)
-
-      // **결과 판정보다 먼저 회계한다.** 오류로 끝난 호출도 돈은 나갔다.
-      // 판정 뒤에 두면 실패한 차원의 지출이 통째로 사라진다.
-      usage.inputTokens += result.usage?.inputTokens ?? 0
-      usage.outputTokens += result.usage?.outputTokens ?? 0
-      usage.cacheReadTokens += result.usage?.cacheReadInputTokens ?? 0
-      usage.costUsd += result.costUsd ?? 0
-
-      if (result.isError) {
-        throw new ReviewError(`${dimension}: claude 가 오류로 끝났다 (${result.subtype})`)
-      }
-      // exit 0 · is_error false 인데도 아무 작업이 없는 경우가 있다 (ADR-0001).
-      if (didNoWork(result)) {
-        throw new ReviewError(
-          `${dimension}: claude 가 아무 작업도 하지 않았다 (턴 ${result.numTurns ?? '?'}).` +
-            ' 프롬프트가 거부되었거나 슬래시 커맨드로 해석되었다',
-        )
-      }
-
-      const parsed = parseReviewOutput(result.structuredOutput)
-      rejectedCount += parsed.rejected.length
-      if (parsed.rejected.length > 0) {
-        // 버리지 않고 기록한다 — 스키마 위반율이 프롬프트 품질의 지표다 (ADR-0009).
-        saveRejected(
-          db,
-          review.id,
-          parsed.rejected.map((r) => ({
-            file: '(스키마 위반)',
-            dimension,
-            summary: JSON.stringify(r.raw).slice(0, 500),
-            rebuttal: r.reason,
-          })),
-        )
-      }
-      // id 는 라인 번호를 쓰지 않으므로(ADR-0007) 같은 파일의 동일 스니펫을 두 번
-      // 지적하거나 두 차원이 같은 category 로 같은 코드를 짚으면 id 가 겹친다.
-      // 여기서 접지 않으면 출력에는 2개, DB(upsert)에는 1개가 되어 개수가 갈린다.
-      let kept = 0
-      for (const c of parsed.candidates) {
-        const f = toFinding(c, { patchId: pid, dimension })
-        if (byId.has(f.id)) continue
-        byId.set(f.id, f)
-        collected.push(f)
-        kept += 1
-      }
-      req.onProgress?.({
-        kind: 'dimension_done',
-        dimension,
-        findings: kept,
-        rejected: parsed.rejected.length,
-      })
-    }
+    // 병렬 실행이라 완료 순서가 매번 다르다. 출력을 결정론적으로 만든다.
+    const collected = [...survivors].sort(
+      (a, b) =>
+        (a.file < b.file ? -1 : a.file > b.file ? 1 : 0) ||
+        a.lineStart - b.lineStart ||
+        (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+    )
+    rejectedTotal = schemaRejected + verifyRejected
+    confirmed = collected.filter((f) => f.verdict === 'CONFIRMED').length
+    finalFindings = collected
 
     saveFindings(
       db,
-      collected.map((f) => findingToRow(f, review.id)),
+      finalFindings.map((f) => findingToRow(f, review.id)),
     )
     finishReview(db, review.id, {
       status: 'success',
@@ -388,8 +600,10 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     fromCache: false,
     files: files.map((f) => f.path),
     excluded,
-    findings: collected,
-    rejectedCount,
+    findings: finalFindings,
+    rejectedCount: rejectedTotal,
+    verifyRejectedCount: verifyRejected,
+    confirmedCount: confirmed,
     usage,
   }
 }

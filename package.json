@@ -15,8 +15,10 @@
     "test:watch": "vitest",
     "lint": "biome check .",
     "format": "biome check --write .",
-    "check": "pnpm lint && pnpm build && pnpm test",
-    "smoke:cache": "pnpm build && node --experimental-strip-types scripts/smoke-cache.ts"
+    "check": "pnpm lint && pnpm build && pnpm typecheck:tools && pnpm test",
+    "smoke:cache": "pnpm build && node --experimental-strip-types scripts/smoke-cache.ts",
+    "bench": "pnpm build && node --experimental-strip-types benchmarks/run.ts",
+    "typecheck:tools": "tsc -p tsconfig.tools.json"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.4.0",

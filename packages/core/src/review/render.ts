@@ -143,7 +143,19 @@ export function renderText(result: ReviewResult, opts: RenderOptions = {}): stri
     ),
   )
   if (result.rejectedCount > 0) {
-    out.push(paint(`스키마 위반으로 버린 후보 ${result.rejectedCount}개`, ANSI.dim))
+    // 기각률이 낮으면 검증이 일하지 않는다는 신호다 (ADR-0004).
+    const total = sorted.length + result.rejectedCount
+    const rate = total === 0 ? 0 : Math.round((result.rejectedCount / total) * 100)
+    out.push(
+      paint(
+        `버린 후보 ${result.rejectedCount}개 (검증 기각 ${result.verifyRejectedCount}) · 기각률 ${rate}%`,
+        ANSI.dim,
+      ),
+    )
+  }
+  if (sorted.length > 0) {
+    const plausible = sorted.length - result.confirmedCount
+    out.push(paint(`CONFIRMED ${result.confirmedCount} · PLAUSIBLE ${plausible}`, ANSI.dim))
   }
   return out.join('\n')
 }
@@ -160,6 +172,8 @@ export function renderJson(result: ReviewResult): string {
       excluded: result.excluded,
       findings: sortFindings(result.findings),
       rejectedCount: result.rejectedCount,
+      verifyRejectedCount: result.verifyRejectedCount,
+      confirmedCount: result.confirmedCount,
       usage: result.usage,
       ...(result.prompts !== undefined ? { prompts: result.prompts } : {}),
     },

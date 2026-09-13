@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { CATEGORIES, FINDING_TYPES, type Finding, SEVERITIES } from '../finding.js'
+import { languageInstruction } from './language.js'
 import { renderJson, renderText, severityCounts, sortFindings } from './render.js'
 import type { ReviewResult } from './run.js'
-import { configHash, findingToRow, rowToFinding } from './run.js'
+import { configHash, findingToRow, rowToFinding, systemPrompt } from './run.js'
 import {
   type CandidateFinding,
   parseReviewOutput,
@@ -199,6 +200,42 @@ describe('configHash', () => {
   })
 })
 
+describe('설정을 프롬프트에 반영한다', () => {
+  it('language 를 출력 언어 지시로 바꾼다', () => {
+    // 설정에 있고 configHash 에도 들어가는데 프롬프트에 없으면 설정이 거짓말이 된다.
+    expect(languageInstruction('ko-KR')).toContain('한국어')
+    expect(languageInstruction('ko')).toContain('한국어')
+    expect(languageInstruction('en-GB')).toContain('English')
+    expect(languageInstruction('ja')).toContain('日本語')
+  })
+
+  it('이름을 모르는 코드는 그대로 넘긴다', () => {
+    expect(languageInstruction('is-IS')).toContain('is-IS')
+  })
+
+  it('language 가 없으면 지시하지 않는다', () => {
+    expect(languageInstruction(undefined)).toBeUndefined()
+    expect(languageInstruction('')).toBeUndefined()
+  })
+
+  it('시스템 프롬프트에 언어와 어조가 들어간다', () => {
+    const p = systemPrompt({ language: 'ko-KR', tone_instructions: '간결하게 말해라' })
+    expect(p).toContain('한국어')
+    expect(p).toContain('간결하게 말해라')
+  })
+
+  it('설정이 비면 기본 프롬프트만 쓴다', () => {
+    const p = systemPrompt({})
+    expect(p).not.toContain('어조 지시')
+    expect(p).toContain('실패 시나리오')
+  })
+
+  it('언어가 프롬프트를 바꾸므로 configHash 도 바뀐다', () => {
+    // 언어가 캐시 키에 없으면 한국어 결과가 영어 요청에 재사용된다.
+    expect(configHash({ language: 'ko-KR' })).not.toBe(configHash({ language: 'en-US' }))
+  })
+})
+
 const finding = (over: Partial<Finding> = {}): Finding => ({
   ...toFinding(candidate(), { patchId: 'p', dimension: 'correctness' }),
   ...over,
@@ -213,6 +250,8 @@ const result = (over: Partial<ReviewResult> = {}): ReviewResult => ({
   excluded: [],
   findings: [],
   rejectedCount: 0,
+  verifyRejectedCount: 0,
+  confirmedCount: 0,
   usage: { inputTokens: 10, outputTokens: 20, cacheReadTokens: 30, costUsd: 0.5 },
   ...over,
 })

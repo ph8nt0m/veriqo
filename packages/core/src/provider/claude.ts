@@ -1,4 +1,6 @@
 import { type ChildProcess, spawn } from 'node:child_process'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { type ProviderEvent, parseEventLine } from './events.js'
 
@@ -205,6 +207,33 @@ export function runClaude(prompt: string, opts: ClaudeOptions): RunHandle {
     stderr += d
   })
 
+  /**
+   * `VERIQO_DEBUG_DIR` 이 설정되면 이 호출의 원시 stdout·stderr 를 남긴다.
+   *
+   * 프로바이더 문제는 "exit 1, stderr 없음" 처럼 단서가 없는 형태로 나타난다.
+   * 그때 볼 것이 없으면 추측만 하게 된다 (ADR-0012 관측성).
+   */
+  const debugDir = process.env.VERIQO_DEBUG_DIR
+  let debugLog: string[] | undefined
+  if (debugDir !== undefined && debugDir !== '') {
+    debugLog = [`$ ${opts.executable ?? 'claude'} ${args.map((a) => JSON.stringify(a)).join(' ')}`]
+    const flush = (): void => {
+      if (debugLog === undefined) return
+      try {
+        mkdirSync(debugDir, { recursive: true })
+        const name = `claude-${Date.now()}-${child.pid ?? 'nopid'}.log`
+        writeFileSync(join(debugDir, name), `${debugLog.join('\n')}\n`)
+      } catch {
+        // 디버그 기록 실패가 리뷰를 막아서는 안 된다
+      }
+    }
+    child.stderr?.on('data', (d: string) => debugLog?.push(`[stderr] ${d.trimEnd()}`))
+    child.on('exit', (code, signal) => {
+      debugLog?.push(`[exit] code=${code} signal=${signal ?? 'none'}`)
+      flush()
+    })
+  }
+
   const exitCode = new Promise<number | null>((resolvePromise, reject) => {
     child.on('error', (e) => {
       const err = e as NodeJS.ErrnoException
@@ -272,8 +301,12 @@ export function runClaude(prompt: string, opts: ClaudeOptions): RunHandle {
     if (child.stdout === null) return
     const rl = createInterface({ input: child.stdout, crlfDelay: Number.POSITIVE_INFINITY })
     for await (const line of rl) {
+      debugLog?.push(line)
       const ev = parseEventLine(line)
-      if (ev === undefined) continue
+      if (ev === undefined) {
+        // 파싱 불가한 줄은 무시하지만 디버그 로그에는 남아 있다.
+        continue
+      }
       if (ev.type === 'init') {
         // 첫 이벤트에서 정책을 검증한다. 모델이 아직 아무것도 하지 않은 시점이다.
         const violation = toolLockViolation(ev, opts)

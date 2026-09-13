@@ -29,8 +29,11 @@ const USAGE = `veriqo — 로컬 코드 리뷰
 
 실행:
   --force                캐시를 무시하고 다시 리뷰한다
-  --effort <수준>        low | medium | high | xhigh | max
+  --effort <수준>        low | medium | high | xhigh | max (max 는 검증을 2회 돌린다)
   --model <이름>         기본은 Claude Code 세션 기본 모델
+  --dimension <이름>     차원을 골라 돌린다. 여러 번 쓸 수 있다 (기본: 6차원 전부)
+  --no-verify            적대적 검증을 끈다. 빠르지만 오탐이 늘어난다
+  --concurrency <n>      동시에 띄우는 claude 프로세스 수 (기본 4)
 `
 
 async function main(argv: string[]): Promise<number> {
@@ -42,6 +45,11 @@ async function main(argv: string[]): Promise<number> {
   if (command !== 'review') {
     process.stderr.write(`알 수 없는 커맨드: ${command}\n\n${USAGE}`)
     return 1
+  }
+  // `veriqo review --help` 도 동작해야 한다. parseArgs 는 --help 를 모르므로 먼저 처리한다.
+  if (argv.includes('--help') || argv.includes('-h')) {
+    process.stdout.write(USAGE)
+    return 0
   }
 
   let parsed: ReturnType<typeof parseArgs>
@@ -62,6 +70,9 @@ async function main(argv: string[]): Promise<number> {
         effort: { type: 'string' },
         model: { type: 'string' },
         color: { type: 'boolean' },
+        dimension: { type: 'string', multiple: true },
+        'no-verify': { type: 'boolean' },
+        concurrency: { type: 'string' },
       },
     })
   } catch (e) {
@@ -82,6 +93,19 @@ async function main(argv: string[]): Promise<number> {
   if (v.force === true) flags.force = true
   if (typeof v.effort === 'string') flags.effort = v.effort
   if (typeof v.model === 'string') flags.model = v.model
+  if (Array.isArray(v.dimension)) {
+    // parseArgs 의 multiple 값은 (string|boolean)[] 로 타입이 잡힌다.
+    flags.dimensions = v.dimension.filter((d): d is string => typeof d === 'string')
+  }
+  if (v['no-verify'] === true) flags.noVerify = true
+  if (typeof v.concurrency === 'string') {
+    const n = Number.parseInt(v.concurrency, 10)
+    if (!Number.isInteger(n) || n < 1) {
+      process.stderr.write(`--concurrency 는 1 이상의 정수여야 한다: ${v.concurrency}\n`)
+      return 2
+    }
+    flags.concurrency = n
+  }
   // 색은 명시 요청 또는 TTY 일 때만. 파이프로 넘기면 끈다.
   flags.color = v.color === true || (v.color === undefined && process.stdout.isTTY === true)
 

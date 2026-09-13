@@ -74,6 +74,8 @@ export {
   type AssembleOptions,
   assemblePrompt,
   auditPrefix,
+  type BuiltPrefix,
+  buildPrefix,
   type ContextPack,
   DIMENSION_INSTRUCTIONS,
   DIMENSIONS,
@@ -84,6 +86,7 @@ export {
   type ReferenceDoc,
   type RuleEntry,
   type SectionOrigin,
+  withSuffix,
 } from './prompt/assemble.js'
 
 export {
@@ -108,6 +111,8 @@ export {
   type RetryCategory,
 } from './provider/events.js'
 
+export { languageInstruction } from './review/language.js'
+export { mapPool, Semaphore } from './review/pool.js'
 export {
   type RenderOptions,
   renderJson,
@@ -117,16 +122,21 @@ export {
 } from './review/render.js'
 export {
   configHash,
+  DEFAULT_CONCURRENCY,
   ENGINE_VERSION,
   type FindingRowLike,
   findingToRow,
   type ProgressEvent,
+  REVIEW_EFFORT,
+  REVIEW_MODEL,
   ReviewError,
   type ReviewRequest,
   type ReviewResult,
   type ReviewUsage,
   rowToFinding,
   runReview,
+  STALE_RUNNING_SECONDS,
+  systemPrompt,
 } from './review/run.js'
 export {
   type CandidateFinding,
@@ -138,5 +148,16 @@ export {
   type ReviewOutput,
   toFinding,
 } from './review/schema.js'
+export {
+  applyVerdict,
+  assembleVerifyPrompt,
+  parseVerifyOutput,
+  VERIFY_OUTPUT_SCHEMA,
+  VERIFY_SYSTEM_PROMPT,
+  VERIFY_VERDICTS,
+  type VerifyResult,
+  type VerifyVerdict,
+  verifySuffix,
+} from './review/verify.js'
 
 export const PACKAGE_NAME = '@veriqo/core' as const

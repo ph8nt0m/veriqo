@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { activeFindings, type Db, openDb } from '@veriqo/store'
@@ -30,8 +30,19 @@ const CANDIDATE: CandidateFinding = {
   agentPrompt: '조건을 i < xs.length 로 되돌려라',
 }
 
-/** 가짜 claude. init + result 를 내고 끝난다 */
-async function fakeClaude(findings: CandidateFinding[]): Promise<string> {
+/**
+ * 가짜 claude. 리뷰 요청과 검증 요청을 구분해 각각 맞는 출력을 낸다.
+ *
+ * 구분 방법: 검증 스키마에만 `verdict` 가 있으므로 `--json-schema` 인자를 본다.
+ * 이렇게 해야 Stage 2 경로까지 쿼터 없이 검증된다.
+ */
+async function fakeClaude(
+  findings: CandidateFinding[],
+  verify: { verdict: string; rebuttal: string } | 'invalid' = {
+    verdict: 'CONFIRMED',
+    rebuttal: '반증하지 못했다',
+  },
+): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), 'veriqo-fake-claude-'))
   const exe = join(dir, 'claude')
   const init = JSON.stringify({
@@ -41,17 +52,43 @@ async function fakeClaude(findings: CandidateFinding[]): Promise<string> {
     tools: ['Read', 'Grep', 'Glob', 'StructuredOutput'],
     mcp_servers: [],
   })
-  const result = JSON.stringify({
-    type: 'result',
-    subtype: 'success',
-    is_error: false,
-    num_turns: 1,
-    total_cost_usd: 0.01,
-    usage: { input_tokens: 5, output_tokens: 50, cache_read_input_tokens: 100 },
-    structured_output: { findings },
-  })
-  // 단일 인용부호가 섞이지 않도록 heredoc 을 쓴다.
-  await writeFile(exe, `#!/bin/sh\ncat <<'JSON'\n${init}\n${result}\nJSON\n`)
+  const envelope = (structured: unknown): string =>
+    JSON.stringify({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      num_turns: 1,
+      total_cost_usd: 0.01,
+      usage: { input_tokens: 5, output_tokens: 50, cache_read_input_tokens: 100 },
+      structured_output: structured,
+    })
+
+  const reviewResult = envelope({ findings })
+  // 'invalid' 면 검증 스키마를 어긴 출력을 낸다 (rebuttal 없음).
+  const verifyResult = envelope(verify === 'invalid' ? { verdict: 'CONFIRMED' } : verify)
+
+  await writeFile(
+    exe,
+    [
+      '#!/bin/sh',
+      // 검증 스키마에는 verdict 가 있고 리뷰 스키마에는 없다.
+      'case "$*" in',
+      '  *verdict*)',
+      "    cat <<'VERIFY'",
+      init,
+      verifyResult,
+      'VERIFY',
+      '    ;;',
+      '  *)',
+      "    cat <<'REVIEW'",
+      init,
+      reviewResult,
+      'REVIEW',
+      '    ;;',
+      'esac',
+      '',
+    ].join('\n'),
+  )
   await chmod(exe, 0o755)
   return exe
 }
@@ -78,12 +115,15 @@ describe('리뷰 파이프라인', () => {
     db.$client.close()
   })
 
+  // 기본은 6차원이지만 테스트는 호출 수를 세므로 1차원으로 고정한다.
+  // 팬아웃 자체는 전용 테스트에서 본다.
   const run = async (exe: string, cwd: string, over: Record<string, unknown> = {}) =>
     await runReview(db, {
       cwd,
       repoId: 'test/repo',
       scope: { uncommitted: true },
       config: {},
+      dimensions: ['correctness'],
       executable: exe,
       ...over,
     })
@@ -95,7 +135,8 @@ describe('리뷰 파이프라인', () => {
     expect(r.findings).toHaveLength(1)
     expect(r.findings[0]?.failureScenario).toContain('NaN')
     expect(activeFindings(db, r.reviewId)).toHaveLength(1)
-    expect(r.usage.costUsd).toBeCloseTo(0.01)
+    // 리뷰 1회 + 검증 1회 = 2회 호출
+    expect(r.usage.costUsd).toBeCloseTo(0.02)
   })
 
   it('두 번째 실행은 캐시를 쓴다 (reviewKey 멱등성)', async () => {
@@ -162,6 +203,7 @@ describe('리뷰 파이프라인', () => {
       repoId: 'test/repo',
       scope: { uncommitted: true },
       config: {},
+      dimensions: ['correctness'],
       dryRun: true,
     })
     expect(r.prompts).toHaveLength(1)
@@ -258,6 +300,197 @@ describe('리뷰 파이프라인', () => {
     expect(row.status).toBe('error')
     expect(row.cost_usd_micros).toBe(420_000)
     expect(row.output_tokens).toBe(900)
+  })
+
+  it('REJECTED 된 finding 은 게시되지 않고 반증 근거가 남는다', async () => {
+    const exe = await fakeClaude([CANDIDATE], {
+      verdict: 'REJECTED',
+      rebuttal: 'src/a.ts:2 의 가드가 이미 막는다',
+    })
+    const cwd = await repoWithChange()
+    const r = await run(exe, cwd)
+    expect(r.findings).toHaveLength(0)
+    expect(r.verifyRejectedCount).toBe(1)
+    // 정밀도 계측을 위해 반증 근거를 남긴다 (ADR-0004).
+    const row = db.$client
+      .prepare('select dimension, rebuttal from rejected_candidates order by id desc limit 1')
+      .get() as { dimension: string; rebuttal: string }
+    expect(row.rebuttal).toContain('이미 막는다')
+    expect(row.dimension).toBe('correctness')
+  })
+
+  it('CONFIRMED 를 finding 에 반영한다', async () => {
+    const exe = await fakeClaude([CANDIDATE], {
+      verdict: 'CONFIRMED',
+      rebuttal: '반증 실패',
+    })
+    const r = await run(exe, await repoWithChange())
+    expect(r.findings[0]?.verdict).toBe('CONFIRMED')
+    expect(r.confirmedCount).toBe(1)
+    expect(r.findings[0]?.provenance.verifiedBy).toBe('adversarial')
+  })
+
+  it('PLAUSIBLE 은 유지한다', async () => {
+    const exe = await fakeClaude([CANDIDATE], { verdict: 'PLAUSIBLE', rebuttal: '경로 미확정' })
+    const r = await run(exe, await repoWithChange())
+    expect(r.findings[0]?.verdict).toBe('PLAUSIBLE')
+    expect(r.confirmedCount).toBe(0)
+  })
+
+  it('검증 출력이 스키마를 어기면 finding 을 버리지 않는다', async () => {
+    // 파싱 실패로 진짜 결함을 조용히 잃는 것이 오탐보다 나쁘다.
+    const exe = await fakeClaude([CANDIDATE], 'invalid')
+    const r = await run(exe, await repoWithChange())
+    expect(r.findings).toHaveLength(1)
+    expect(r.findings[0]?.verdict).toBe('PLAUSIBLE')
+    expect(r.verifyRejectedCount).toBe(0)
+  })
+
+  it('verify:false 면 검증을 돌리지 않는다', async () => {
+    const exe = await fakeClaude([CANDIDATE], { verdict: 'REJECTED', rebuttal: '기각' })
+    const r = await run(exe, await repoWithChange(), { verify: false })
+    // 검증을 껐으므로 REJECTED 가 적용되지 않는다.
+    expect(r.findings).toHaveLength(1)
+    expect(r.verifyRejectedCount).toBe(0)
+    // 호출이 1회뿐이다 (리뷰만)
+    expect(r.usage.costUsd).toBeCloseTo(0.01)
+  })
+
+  it('차원을 병렬로 돌리고 결과를 결정론적으로 정렬한다', async () => {
+    const exe = await fakeClaude([
+      { ...CANDIDATE, file: 'src/z.ts', snippet: 'z' },
+      { ...CANDIDATE, file: 'src/a.ts', snippet: 'a' },
+    ])
+    const r = await run(exe, await repoWithChange(), {
+      dimensions: ['correctness', 'security'],
+    })
+    // 두 차원이 같은 후보를 내므로 id 중복 제거로 2개만 남는다.
+    expect(r.findings).toHaveLength(2)
+    // 완료 순서가 매번 달라도 출력 순서는 같아야 한다.
+    expect(r.findings.map((f) => f.file)).toEqual(['src/a.ts', 'src/z.ts'])
+  })
+
+  it('effort max 는 검증을 2회 돌린다', async () => {
+    const exe = await fakeClaude([CANDIDATE], { verdict: 'CONFIRMED', rebuttal: '반증 실패' })
+    const r = await run(exe, await repoWithChange(), { effort: 'max' })
+    // 리뷰 1 + 검증 2 = 3회
+    expect(r.usage.costUsd).toBeCloseTo(0.03)
+    expect(r.findings[0]?.verdict).toBe('CONFIRMED')
+  })
+
+  it('effort max 에서 한 번이라도 기각되면 기각이다', async () => {
+    // 두 독립 반증 시도를 모두 통과해야 살아남는다.
+    const exe = await fakeClaude([CANDIDATE], { verdict: 'REJECTED', rebuttal: '이미 막힘' })
+    const r = await run(exe, await repoWithChange(), { effort: 'max' })
+    expect(r.findings).toHaveLength(0)
+    // 첫 기각에서 멈추므로 검증은 1회만 돈다 (리뷰 1 + 검증 1)
+    expect(r.usage.costUsd).toBeCloseTo(0.02)
+  })
+
+  it('동시 실행 한도를 지킨다', async () => {
+    // 6차원을 한도 2로 돌린다. 프로세스가 한꺼번에 뜨면 레이트 리밋에 닿는다.
+    const exe = await fakeClaude([])
+    const r = await run(exe, await repoWithChange(), { concurrency: 2 })
+    expect(r.findings).toHaveLength(0)
+  })
+
+  it('기본은 6차원 전부를 돌린다 (effort 로 차원을 끄지 않는다)', async () => {
+    const exe = await fakeClaude([])
+    const cwd = await repoWithChange()
+    const seen: string[] = []
+    await runReview(db, {
+      cwd,
+      repoId: 'test/repo',
+      scope: { uncommitted: true },
+      config: {},
+      executable: exe,
+      onProgress: (e) => {
+        if (e.kind === 'dimension_start') seen.push(e.dimension)
+      },
+    })
+    expect(seen.sort()).toEqual([
+      'blast-radius',
+      'correctness',
+      'data-integrity',
+      'intent-gap',
+      'project-rules',
+      'security',
+    ])
+  })
+
+  it('차원 집합이 캐시 키에 들어간다', async () => {
+    // 차원이 다르면 결과도 다르다. 같은 키를 쓰면 1차원 결과가 6차원 요청에 재사용된다.
+    const exe = await fakeClaude([CANDIDATE])
+    const cwd = await repoWithChange()
+    const one = await run(exe, cwd, { dimensions: ['correctness'] })
+    const two = await run(exe, cwd, { dimensions: ['correctness', 'security'] })
+    expect(two.reviewKey).not.toBe(one.reviewKey)
+    expect(two.fromCache).toBe(false)
+  })
+
+  it('잘못된 concurrency 는 DB 를 건드리기 전에 거부된다', async () => {
+    // startReview 뒤에 던지면 리뷰 행이 running 으로 남아 그 키가 영구히 잠긴다.
+    const exe = await fakeClaude([])
+    const cwd = await repoWithChange()
+    await expect(run(exe, cwd, { concurrency: 0 })).rejects.toThrow(/1 이상/)
+    const rows = db.$client.prepare('select count(*) as n from reviews').get() as { n: number }
+    expect(rows.n).toBe(0)
+  })
+
+  it('좌초된 running 행이 리뷰를 영구히 막지 않는다', async () => {
+    const exe = await fakeClaude([CANDIDATE])
+    const cwd = await repoWithChange()
+    // 크래시한 프로세스가 남긴 오래된 running 행을 만든다.
+    const first = await run(exe, cwd)
+    const old = Math.floor(Date.now() / 1000) - 7200
+    db.$client
+      .prepare("update reviews set status='running', started_at=? where id=?")
+      .run(old, first.reviewId)
+
+    // cancelStaleRunning 이 정리하므로 다시 리뷰할 수 있어야 한다.
+    const again = await run(exe, cwd)
+    expect(again.findings).toHaveLength(1)
+  })
+
+  it('최근 running 행은 동시 실행으로 보고 거부한다', async () => {
+    const exe = await fakeClaude([CANDIDATE])
+    const cwd = await repoWithChange()
+    const first = await run(exe, cwd)
+    db.$client.prepare("update reviews set status='running' where id=?").run(first.reviewId)
+    await expect(run(exe, cwd)).rejects.toThrow(/이미 실행 중/)
+  })
+
+  it('명시하지 않으면 Opus + xhigh 로 돌린다 (ADR-0014)', async () => {
+    // 기본값을 코드에 박아 두지 않으면 claude CLI 기본 등급으로 조용히 내려간다.
+    const dir = await mkdtemp(join(tmpdir(), 'veriqo-args-'))
+    const exe = join(dir, 'claude')
+    const argsFile = join(dir, 'args.txt')
+    const init = JSON.stringify({
+      type: 'system',
+      subtype: 'init',
+      session_id: 's',
+      tools: ['Read', 'Grep', 'Glob', 'StructuredOutput'],
+      mcp_servers: [],
+    })
+    const result = JSON.stringify({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      num_turns: 1,
+      total_cost_usd: 0.01,
+      usage: { input_tokens: 1, output_tokens: 1 },
+      structured_output: { findings: [] },
+    })
+    await writeFile(
+      exe,
+      `#!/bin/sh\necho "$@" >> ${argsFile}\ncat <<'JSON'\n${init}\n${result}\nJSON\n`,
+    )
+    await chmod(exe, 0o755)
+
+    await run(exe, await repoWithChange())
+    const args = await readFile(argsFile, 'utf8')
+    expect(args).toContain('--model claude-opus-5')
+    expect(args).toContain('--effort xhigh')
   })
 
   it('툴 락이 깨지면 리뷰를 중단한다', async () => {

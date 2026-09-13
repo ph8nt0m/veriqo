@@ -1,0 +1,151 @@
+import { describe, expect, it } from 'vitest'
+import { mapPool, Semaphore } from './pool.js'
+
+const tick = (ms = 0): Promise<void> => new Promise((r) => setTimeout(r, ms))
+
+describe('세마포어', () => {
+  it('한도를 넘겨 실행하지 않는다', async () => {
+    const sem = new Semaphore(2)
+    let peak = 0
+    let running = 0
+    const task = async () => {
+      running += 1
+      peak = Math.max(peak, running)
+      await tick(5)
+      running -= 1
+    }
+    await Promise.all(Array.from({ length: 10 }, () => sem.run(task)))
+    expect(peak).toBe(2)
+  })
+
+  it('작업이 던져도 슬롯을 돌려준다', async () => {
+    // 슬롯이 새면 팬아웃이 영구 정지한다.
+    const sem = new Semaphore(1)
+    await expect(
+      sem.run(async () => {
+        throw new Error('실패')
+      }),
+    ).rejects.toThrow('실패')
+    expect(sem.inFlight).toBe(0)
+    await expect(sem.run(async () => 'ok')).resolves.toBe('ok')
+  })
+
+  it('대기·실행 수를 관측할 수 있다', async () => {
+    const sem = new Semaphore(1)
+    let release: () => void = () => {}
+    const blocked = new Promise<void>((r) => {
+      release = r
+    })
+    const first = sem.run(async () => {
+      await blocked
+    })
+    await tick()
+    const second = sem.run(async () => {})
+    await tick()
+    expect(sem.inFlight).toBe(1)
+    expect(sem.queued).toBe(1)
+    release()
+    await Promise.all([first, second])
+    expect(sem.inFlight).toBe(0)
+    expect(sem.queued).toBe(0)
+  })
+
+  it('작업이 끝난 직후 새 작업이 들어와도 한도를 넘지 않는다', async () => {
+    // 슬롯 반납과 대기자 재개 사이의 틈을 노린다. 한 번에 다 넣고 기다리는
+    // 테스트로는 이 틈이 드러나지 않는다.
+    const sem = new Semaphore(2)
+    let running = 0
+    let peak = 0
+    const gates: Array<() => void> = []
+    const spawn = () =>
+      sem.run(async () => {
+        running += 1
+        peak = Math.max(peak, running)
+        await new Promise<void>((r) => gates.push(r))
+        running -= 1
+      })
+
+    const started = [spawn(), spawn()]
+    await tick()
+    const waiter = spawn() // 대기열에 들어간다
+    await tick()
+    expect(sem.queued).toBe(1)
+
+    // 하나를 끝내고 **즉시** 새 작업을 넣는다.
+    const release = gates.shift()
+    release?.()
+    const latecomer = spawn()
+    await tick(5)
+
+    expect(peak).toBeLessThanOrEqual(2)
+
+    for (const g of [...gates]) g()
+    await tick(5)
+    for (const g of [...gates]) g()
+    await Promise.all([...started, waiter, latecomer])
+    expect(sem.inFlight).toBe(0)
+  })
+
+  it('잘못된 한도를 거부한다', () => {
+    expect(() => new Semaphore(0)).toThrow(/1 이상/)
+    expect(() => new Semaphore(-1)).toThrow(/1 이상/)
+    expect(() => new Semaphore(1.5)).toThrow(/정수/)
+  })
+})
+
+describe('mapPool', () => {
+  it('입력 순서대로 결과를 돌려준다', async () => {
+    // 늦게 끝나는 것이 앞에 있어도 순서가 유지되어야 한다.
+    const out = await mapPool([30, 5, 15], 3, async (ms) => {
+      await tick(ms)
+      return ms
+    })
+    expect(out).toEqual([30, 5, 15])
+  })
+
+  it('한도를 지킨다', async () => {
+    let peak = 0
+    let running = 0
+    await mapPool(
+      Array.from({ length: 12 }, (_, i) => i),
+      3,
+      async () => {
+        running += 1
+        peak = Math.max(peak, running)
+        await tick(3)
+        running -= 1
+      },
+    )
+    expect(peak).toBe(3)
+  })
+
+  it('실패하면 나머지를 기다린 뒤 던진다', async () => {
+    // 즉시 던지면 아직 도는 claude 프로세스가 고아로 남는다.
+    let finished = 0
+    await expect(
+      mapPool([1, 2, 3], 3, async (n) => {
+        if (n === 1) throw new Error('첫째 실패')
+        await tick(10)
+        finished += 1
+        return n
+      }),
+    ).rejects.toThrow('첫째 실패')
+    expect(finished).toBe(2)
+  })
+
+  it('첫 실패를 던진다', async () => {
+    await expect(
+      mapPool([1, 2], 1, async (n) => {
+        throw new Error(`실패 ${n}`)
+      }),
+    ).rejects.toThrow('실패 1')
+  })
+
+  it('빈 입력은 빈 결과다', async () => {
+    expect(await mapPool([], 2, async () => 1)).toEqual([])
+  })
+
+  it('인덱스를 넘긴다', async () => {
+    expect(await mapPool(['a', 'b'], 2, async (_, i) => i)).toEqual([0, 1])
+  })
+})

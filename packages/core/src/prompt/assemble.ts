@@ -272,21 +272,48 @@ export type AssembledPrompt = {
   auditable: string
 }
 
-export function assemblePrompt(opts: AssembleOptions): AssembledPrompt {
-  const sections = stableSections(opts.pack)
-  const prefix = [opts.systemPrompt.trimEnd(), ...sections.map((s) => s.text)].join(SEPARATOR)
-  const suffix = DIMENSION_INSTRUCTIONS[opts.dimension]
+export type BuiltPrefix = {
+  prefix: string
+  auditable: string
+  prefixHash: string
+}
+
+/**
+ * 안정 구간을 만든다. 리뷰어와 검증자가 **같은 빌더**를 쓴다 —
+ * 섹션 조립이 두 곳으로 갈리면 한쪽만 고쳐지고 캐시 규율이 조용히 깨진다.
+ *
+ * 붙일 가변 구간(차원 지시문 / 검증할 finding)은 호출자가 마지막에 이어붙인다.
+ */
+export function buildPrefix(systemPrompt: string, pack: ContextPack): BuiltPrefix {
+  const sections = stableSections(pack)
+  const prefix = [systemPrompt.trimEnd(), ...sections.map((s) => s.text)].join(SEPARATOR)
   const auditable = [
-    opts.systemPrompt.trimEnd(),
+    systemPrompt.trimEnd(),
     ...sections.filter((s) => s.origin === 'generated').map((s) => s.text),
   ].join(SEPARATOR)
   return {
     prefix,
-    suffix,
-    full: `${prefix}${SEPARATOR}${suffix}`,
-    prefixHash: createHash('sha256').update(prefix, 'utf8').digest('hex').slice(0, 16),
     auditable,
+    prefixHash: createHash('sha256').update(prefix, 'utf8').digest('hex').slice(0, 16),
   }
+}
+
+/** 가변 구간을 프리픽스 뒤에 붙인다. 순서를 한 곳에서만 정한다 */
+export function withSuffix(built: BuiltPrefix, suffix: string): AssembledPrompt {
+  return {
+    prefix: built.prefix,
+    suffix,
+    full: `${built.prefix}${SEPARATOR}${suffix}`,
+    prefixHash: built.prefixHash,
+    auditable: built.auditable,
+  }
+}
+
+export function assemblePrompt(opts: AssembleOptions): AssembledPrompt {
+  return withSuffix(
+    buildPrefix(opts.systemPrompt, opts.pack),
+    DIMENSION_INSTRUCTIONS[opts.dimension],
+  )
 }
 
 /**

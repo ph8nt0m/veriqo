@@ -1,5 +1,7 @@
 import { formatIssue, loadConfig } from '@veriqo/config'
 import {
+  DIMENSIONS,
+  type Dimension,
   type ProgressEvent,
   ReviewError,
   renderJson,
@@ -34,6 +36,22 @@ export type ReviewFlags = {
   model?: string
   color?: boolean
   cwd?: string
+  /** 적대적 검증을 끈다. 정밀도를 포기하는 선택이다 */
+  noVerify?: boolean
+  concurrency?: number
+  dimensions?: string[]
+}
+
+/** 차원 이름을 검증한다. 오타를 조용히 무시하면 그 차원이 안 돈 줄 모른다 */
+function parseDimensions(raw: readonly string[]): Dimension[] {
+  const out: Dimension[] = []
+  for (const name of raw) {
+    if (!(DIMENSIONS as readonly string[]).includes(name)) {
+      throw new ReviewError(`알 수 없는 차원: ${name} (${DIMENSIONS.join(' | ')})`)
+    }
+    out.push(name as Dimension)
+  }
+  return out
 }
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
@@ -58,6 +76,10 @@ function progressLine(e: ProgressEvent): string | undefined {
       return undefined // 툴 호출은 너무 잦다. 카운트만 마지막에 낸다
     case 'dimension_done':
       return `${e.dimension} 완료 — finding ${e.findings}개${e.rejected > 0 ? `, 스키마 위반 ${e.rejected}개` : ''}`
+    case 'verify_start':
+      return undefined // 시작만으로는 정보가 없다. 결과에서 한 줄 낸다
+    case 'verify_done':
+      return `검증 ${e.findingId.slice(0, 8)} → ${e.verdict}${e.verdict === 'REJECTED' ? `: ${e.rebuttal.slice(0, 120)}` : ''}`
     default:
       return undefined
   }
@@ -101,6 +123,9 @@ export async function reviewCommand(flags: ReviewFlags, io: CommandIo): Promise<
       config: config.config,
       ...(flags.dryRun === true ? { dryRun: true } : {}),
       ...(flags.force === true ? { force: true } : {}),
+      ...(flags.noVerify === true ? { verify: false } : {}),
+      ...(flags.concurrency !== undefined ? { concurrency: flags.concurrency } : {}),
+      ...(flags.dimensions !== undefined ? { dimensions: parseDimensions(flags.dimensions) } : {}),
       ...(flags.model !== undefined ? { model: flags.model } : {}),
       ...(parseEffort(flags.effort) !== undefined
         ? { effort: parseEffort(flags.effort) as Effort }

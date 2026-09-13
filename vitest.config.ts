@@ -16,7 +16,8 @@ const alias = Object.fromEntries(
 export default defineConfig({
   resolve: { alias },
   test: {
-    include: ['packages/*/src/**/*.test.ts'],
+    // 벤치마크 채점 로직도 테스트한다 — 기준선 수치 전부가 그 판정에 기댄다.
+    include: ['packages/*/src/**/*.test.ts', 'benchmarks/**/*.test.ts'],
     environment: 'node',
     coverage: {
       provider: 'v8',
