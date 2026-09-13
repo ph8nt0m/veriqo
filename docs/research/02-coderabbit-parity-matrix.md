@@ -8,7 +8,7 @@
 > - [research/03](03-coderabbit-config-defaults.md) — 설정 기본값·enum·길이 제약
 > - [research/04](04-full-doc-read-findings.md) — 전수 정독 발견 사항 (18,200 단어)
 > - [research/05](05-doc-coverage-report.md) — 커버리지 보고 + 오류 21건 목록
-> - [reference/coderabbit-schema.v2.json](../reference/coderabbit-schema.v2.json) — **설정의 기계 판독 정본**
+> - [reference/coderabbit-schema.v2.json](../../packages/config/schema/coderabbit-schema.v2.json) — **설정의 기계 판독 정본**
 >
 > 본 표에서 이미 정정된 항목은 ⚠️로 표시했다.
 

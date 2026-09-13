@@ -18,6 +18,22 @@
 
 추가 확인: `auto_enrich.enabled`는 **`false`**(이슈 enrichment 기본 꺼짐)인데 `planning.enabled`와 `auto_planning.enabled`는 **`true`**다. `enable_prompt_for_ai_agents`는 **`true`**(Autofix 전제가 기본 활성). `chat.allow_non_org_members`는 **`true`**. `ast-grep.essential_rules`는 **`true`**.
 
+## ⚠️ P1 구현 중 스키마로 잡힌 추가 오류 4건 (2026-09-13)
+
+문서 본문에서 추출한 표에 없거나 틀린 것이 스키마 정독으로 확인됐다. **스키마가 권위다.**
+
+| # | 내가 기록한 것 | 스키마 실제 |
+|---|---|---|
+| 1 | `labeling_instructions[].instructions` ≤20,000자 | **≤3,000자** (issue_enrichment 쪽) |
+| 2 | `finishing_touches.custom` 개수 제한 미기록 | **maxItems 20** |
+| 3 | `pre_merge_checks.custom_checks` 개수 제한 미기록 | **maxItems 50** |
+| 4 | `linked_repositories` 개수 제한 미기록 | **maxItems 20** |
+
+추가 확인: `pre_merge_checks.docstrings.threshold` 는 **0~100** 범위, `auto_pause_after_reviewed_commits` 는 최소 0.
+그리고 **`path_filters` 기본 무시 목록은 ~100개가 아니라 정확히 137개**다 — `packages/config/src/generated/default-path-filters.ts` 에 전수 생성했다.
+
+> 이 4건은 `@veriqo/config` 가 스키마를 **직접 소비**하므로 코드에는 영향이 없다. 손 전사를 하지 않기로 한 ADR-0006 결정이 실제로 오류를 막았다.
+
 ## 문자열 길이 제약 (전수)
 
 | 키 | 제약 |

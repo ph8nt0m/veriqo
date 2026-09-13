@@ -4,7 +4,7 @@
 
 > **⚠️ 3차 개정 (전수 정독) — 정본은 공개 JSON Schema다**
 >
-> **⭐ `https://www.coderabbit.ai/integrations/schema.v2.json`** (draft 2020-12, 329 경로/300 property). `cr config validate`가 이 URL에서 받아 검증한다. **손으로 전사하지 말고 이 스키마를 직접 소비한다.** 리포에 `docs/reference/coderabbit-schema.v2.json`로 스냅샷 보관.
+> **⭐ `https://www.coderabbit.ai/integrations/schema.v2.json`** (draft 2020-12, 329 경로/300 property). `cr config validate`가 이 URL에서 받아 검증한다. **손으로 전사하지 말고 이 스키마를 직접 소비한다.** 리포에 `packages/config/schema/coderabbit-schema.v2.json`로 스냅샷 보관.
 >
 > **설정 계층은 8단계다** (내가 3단계로 썼다):
 > `0` Workspace global overrides → `1` Organization global overrides → `2` 리포 `.coderabbit.yaml` → `3` **Central YAML(`coderabbit` 리포)** → `4` Repository UI → `5` Organization UI → `6` Workspace settings → `7` 스키마 기본값

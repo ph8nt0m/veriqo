@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "en-US"
+reviews:
+  profile: "chill"
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  review_status: true
+  finishing_touches:
+    docstrings:
+      enabled: false
+  path_filters:
+    - "!**/node_modules/**"
+    - "!**/.github/**"
+    - "!**/.vscode/**"
+    - "!**/pnpm-lock.yaml"
+    - "!**/package-lock.json"
+    - "!**/images/**"
+    - "!**/*.svg"
+    - "!**/*.png"
+    - "!openapi.json"
+  path_instructions:
+    - path: "**/*.mdx"
+      instructions: |
+        - When reviewing MDX files, check for duplicated content across documentation pages. If rate limits, feature descriptions, or other factual information is updated in one file, verify if similar or duplicated content exists in other MDX files that may also need updating. Raise a warning if potentially related content is found in other files but not updated.
+        - CodeRabbit can be configured via web interface or via `.coderabbit.yaml` configuration file. In the documentation, both ways should be explained using the Mintlify Tabs component. Good Example: 
+          

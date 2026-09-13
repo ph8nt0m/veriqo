@@ -88,7 +88,7 @@ Veriqo = 로컬에서 실행되는 개인용 AI 코드리뷰 엔진 + 웹 대시
 | [research/03](../research/03-coderabbit-config-defaults.md) | 설정 기본값·enum·길이 제약 |
 | **[research/04](../research/04-full-doc-read-findings.md)** | **전수 정독 발견 사항 (18,200 단어)** |
 | **[research/05](../research/05-doc-coverage-report.md)** | **커버리지 보고 + 설계 오류 21건** |
-| [reference/coderabbit-schema.v2.json](../reference/coderabbit-schema.v2.json) | **공식 JSON Schema 정본** (329 경로) |
+| [reference/coderabbit-schema.v2.json](../../packages/config/schema/coderabbit-schema.v2.json) | **공식 JSON Schema 정본** (329 경로) |
 
 ### 2026-09-13 (5차 개정): CodeRabbit 100% 패리티
 

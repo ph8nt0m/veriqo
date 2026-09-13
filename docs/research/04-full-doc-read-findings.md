@@ -426,7 +426,7 @@ Security Architecture findings가 그래프 컴포넌트와 일치하면 툴바�
 ## ⭐ 결정적 발견 1 — 공식 JSON Schema가 공개 URL에 있다
 `https://www.coderabbit.ai/integrations/schema.v2.json` (draft 2020-12, 61.5KB, **329 경로 / 300 property**)
 `cr config validate`가 이 URL에서 스키마를 받아 검증한다. **R16(기본값 불일치)이 손으로 250키를 옮겨 쓰는 문제에서 스키마 파일을 그대로 소비하는 문제로 바뀐다.**
-→ `docs/reference/coderabbit-schema.v2.json`에 저장했다. Veriqo의 설정 파서는 이 스키마를 **정본으로 직접 참조**해야 한다(손 전사 금지).
+→ `packages/config/schema/coderabbit-schema.v2.json`에 저장했다. Veriqo의 설정 파서는 이 스키마를 **정본으로 직접 참조**해야 한다(손 전사 금지).
 문서 ParamField 추출 대비 누락 키: **`inheritance`**(최상위) — 설정 계층 머지 토글. 나머지는 섹션 객체뿐.
 
 ## ⭐ 결정적 발견 2 — `cr review --show-prompts`가 프롬프트를 노출한다

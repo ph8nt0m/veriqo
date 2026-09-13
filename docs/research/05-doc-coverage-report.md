@@ -10,11 +10,13 @@
 | 구조 추출만 (제목 + 설정 키) | ~40 | api-reference 21종(OpenAPI 스펙) · platforms 설치 가이드 · guide 튜토리얼 · configuration/example 샘플 YAML · management 과금·역할·조직 페이지 |
 | **미열람** | 0 | |
 
-**기계 판독 정본 확보**: `https://www.coderabbit.ai/integrations/schema.v2.json` (draft 2020-12, **329 경로 / 300 property**) → `docs/reference/coderabbit-schema.v2.json`에 스냅샷 저장. `cr config validate`가 이 URL을 쓴다.
+**기계 판독 정본 확보**: `https://www.coderabbit.ai/integrations/schema.v2.json` (draft 2020-12, **329 경로 / 300 property**) → `packages/config/schema/coderabbit-schema.v2.json`에 스냅샷 저장. `cr config validate`가 이 URL을 쓴다.
 
 구조 추출만 한 40페이지의 근거: OpenAPI 스펙은 기계 판독 가능하고 1인 사용에 **대상 자체가 없는** 엔드포인트(시트·역할·조직·감사로그)이며, 설치 가이드와 튜토리얼은 동작 명세를 담지 않는다. 그 페이지들에서 동작이 발견될 때마다(예: GitHub App 권한 목록, merge_group 웹훅 처리, egress IP, Learnings API 레이트리밋) [04-full-doc-read-findings.md](04-full-doc-read-findings.md)에 기록했다.
 
-## 정독으로 잡힌 설계 오류 — 총 21건
+## 정독으로 잡힌 설계 오류 — 총 25건
+
+> 21건은 문서 정독으로, **추가 4건은 P1 구현 중 스키마 정독으로** 잡혔다 ([research/03](03-coderabbit-config-defaults.md) 상단). 후자는 손 전사를 하지 않기로 한 ADR-0006 결정 덕에 코드에는 영향이 없었다.
 
 ### 사실을 잘못 단정한 것 (6건)
 | # | 내가 단정한 것 | 실제 |
@@ -75,4 +77,4 @@
 - [02-coderabbit-parity-matrix.md](02-coderabbit-parity-matrix.md) — 16영역 패리티 대조표
 - [03-coderabbit-config-defaults.md](03-coderabbit-config-defaults.md) — 설정 기본값·enum·길이 제약
 - [04-full-doc-read-findings.md](04-full-doc-read-findings.md) — **전수 정독 발견 사항 18,200 단어** (본 보고의 근거)
-- [../reference/coderabbit-schema.v2.json](../reference/coderabbit-schema.v2.json) — 공식 JSON Schema 스냅샷
+- [../../packages/config/schema/coderabbit-schema.v2.json](../../packages/config/schema/coderabbit-schema.v2.json) — 공식 JSON Schema 스냅샷
