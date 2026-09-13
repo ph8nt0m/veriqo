@@ -49,6 +49,20 @@ describe('툴 락 검증 (설정을 믿지 않고 실측한다 — ADR-0010)', (
     expect(v?.unexpectedTools).toEqual(['mcp__aside__repl'])
   })
 
+  it('json-schema 를 쓰면 StructuredOutput 이 허용된다', () => {
+    // 런타임이 자동 추가하는 툴이다. --tools 로 통제되지 않으므로 허용 목록에
+    // 넣어도 소용없고, 안 넣으면 구조화 출력 리뷰가 전부 오탐으로 막힌다.
+    const withSchema = { ...REVIEW_TOOL_POLICY, jsonSchema: { type: 'object' } }
+    expect(
+      toolLockViolation(initEvent(['Read', 'Grep', 'Glob', 'StructuredOutput']), withSchema),
+    ).toBeUndefined()
+  })
+
+  it('json-schema 를 쓰지 않으면 StructuredOutput 도 위반이다', () => {
+    const v = toolLockViolation(initEvent(['Read', 'StructuredOutput']), REVIEW_TOOL_POLICY)
+    expect(v?.unexpectedTools).toEqual(['StructuredOutput'])
+  })
+
   it('strict-mcp-config 인데 서버가 떠 있으면 위반이다', () => {
     const v = toolLockViolation(
       initEvent(['Read'], [{ name: 'aside', status: 'connected' }]),
@@ -315,6 +329,13 @@ describe('CLI 인자 구성', () => {
   it('add-dir 를 여러 개 넣는다', () => {
     const args = buildArgs('x', { cwd: '/r', addDirs: ['/a', '/b'] })
     expect(args.filter((a) => a === '--add-dir')).toHaveLength(2)
+  })
+
+  it('json-schema 를 인라인 JSON 으로 넣는다 (파일 경로는 거부된다)', () => {
+    const schema = { type: 'object', required: ['findings'] }
+    const args = buildArgs('x', { cwd: '/r', jsonSchema: schema })
+    // 경로를 넘기면 `--json-schema is not valid JSON` 으로 즉시 실패한다.
+    expect(args[args.indexOf('--json-schema') + 1]).toBe(JSON.stringify(schema))
   })
 
   it('세션 재개를 지원한다 (증분 리뷰용)', () => {

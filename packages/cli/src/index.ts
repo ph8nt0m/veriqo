@@ -1,7 +1,15 @@
 /**
- * @veriqo/cli — veriqo 커맨드 (데몬 위임 또는 단발 실행)
+ * @veriqo/cli — veriqo 커맨드
  *
- * Phase: P0 스텁. 구현은 docs/plan.md 참조.
+ * 엔트리포인트는 `cli.ts` 다. 여기서는 다른 패키지(데몬·플러그인)가 같은 커맨드를
+ * 호출할 수 있도록 라이브러리 형태로 내보낸다.
  */
+
+export {
+  type CommandIo,
+  formatError,
+  type ReviewFlags,
+  reviewCommand,
+} from './review-command.js'
 
 export const PACKAGE_NAME = '@veriqo/cli' as const

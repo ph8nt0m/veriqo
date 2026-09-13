@@ -17,8 +17,11 @@ export type ClaudeOptions = {
   cwd: string
   /** 시스템 프롬프트에 덧붙일 파일 경로 */
   appendSystemPromptFile?: string
-  /** 구조화 출력 스키마 파일 경로 */
-  jsonSchemaFile?: string
+  /**
+   * 구조화 출력 JSON Schema. **인라인 JSON 으로 전달된다** — 파일 경로가 아니다.
+   * 경로를 주면 `--json-schema is not valid JSON` 으로 실패한다.
+   */
+  jsonSchema?: unknown
   /**
    * 내장 툴 집합 자체를 이 목록으로 **고정**한다 (`--tools`).
    *
@@ -95,7 +98,9 @@ export function buildArgs(prompt: string, opts: ClaudeOptions): string[] {
   if (opts.appendSystemPromptFile !== undefined) {
     args.push('--append-system-prompt-file', opts.appendSystemPromptFile)
   }
-  if (opts.jsonSchemaFile !== undefined) args.push('--json-schema', opts.jsonSchemaFile)
+  if (opts.jsonSchema !== undefined) {
+    args.push('--json-schema', JSON.stringify(opts.jsonSchema))
+  }
   if (opts.tools !== undefined) {
     // 빈 배열은 "모든 툴 비활성"을 뜻하는 빈 문자열로 보낸다.
     args.push('--tools', opts.tools.join(','))
@@ -145,21 +150,31 @@ export class ToolLockError extends Error {
 }
 
 /** 락 검증에 필요한 최소 옵션. 전체 ClaudeOptions 를 요구하지 않는다 */
-export type ToolLockPolicy = Pick<ClaudeOptions, 'tools' | 'strictMcpConfig'>
+export type ToolLockPolicy = Pick<ClaudeOptions, 'tools' | 'strictMcpConfig' | 'jsonSchema'>
+
+/**
+ * `--json-schema` 를 주면 런타임이 이 툴을 **자동으로 추가**한다 — 모델이 결과
+ * 객체를 내놓는 통로다. `--tools` 로 통제되지 않으므로 허용 목록에 넣어도 소용없고,
+ * 넣지 않으면 락 검증이 오탐한다. 구조화 출력을 요청한 경우에만 허용한다.
+ *
+ * 부작용이 없는 툴이다: 파일·네트워크·프로세스에 접근하지 않는다.
+ */
+const STRUCTURED_OUTPUT_TOOL = 'StructuredOutput'
 
 /** init 이벤트가 정책을 위반하는지 검사한다. 위반이 없으면 undefined. */
 export function toolLockViolation(
   init: Extract<ProviderEvent, { type: 'init' }>,
   opts: ToolLockPolicy,
 ): ToolLockError | undefined {
-  const unexpected =
-    opts.tools === undefined ? [] : init.tools.filter((t) => !opts.tools?.includes(t))
+  const allowed = new Set(opts.tools ?? [])
+  if (opts.jsonSchema !== undefined) allowed.add(STRUCTURED_OUTPUT_TOOL)
+  const unexpected = opts.tools === undefined ? [] : init.tools.filter((t) => !allowed.has(t))
   const servers = opts.strictMcpConfig === true ? init.mcpServers.map((s) => s.name) : []
   if (unexpected.length === 0 && servers.length === 0) return undefined
   const parts: string[] = ['툴 락이 깨졌다 — 리뷰를 중단한다.']
   if (unexpected.length > 0) {
     parts.push(`허용하지 않은 툴이 활성화됨: ${unexpected.join(', ')}`)
-    parts.push(`허용 목록: ${(opts.tools ?? []).join(', ') || '(없음)'}`)
+    parts.push(`허용 목록: ${[...allowed].join(', ') || '(없음)'}`)
   }
   if (servers.length > 0) {
     parts.push(`--strict-mcp-config 인데 MCP 서버가 떠 있음: ${servers.join(', ')}`)

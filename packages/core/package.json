@@ -17,6 +17,7 @@
   ],
   "dependencies": {
     "@veriqo/config": "workspace:*",
-    "@veriqo/store": "workspace:*"
+    "@veriqo/store": "workspace:*",
+    "ajv": "^8.20.0"
   }
 }

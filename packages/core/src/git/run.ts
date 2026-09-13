@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { resolve } from 'node:path'
 import { promisify } from 'node:util'
 
 const exec = promisify(execFile)
@@ -140,6 +141,46 @@ export async function defaultBranch(cwd: string): Promise<string | undefined> {
 export async function mergeBase(cwd: string, a: string, b: string): Promise<string | undefined> {
   try {
     return (await git(['merge-base', a, b], { cwd })).trim()
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 리포의 안정적 식별자. `reviewKey` 의 첫 구성요소다 (ADR-0003).
+ *
+ * 원격 URL 에서 `호스트/소유자/리포` 를 뽑는다. SSH·HTTPS·`.git` 접미사를 모두
+ * 같은 값으로 정규화해야 클론 방식을 바꿔도 캐시가 유지된다.
+ * 원격이 없으면 워킹 트리 경로를 쓴다 — 로컬 전용 리포도 리뷰 대상이다.
+ */
+export async function repoIdentity(cwd: string): Promise<string> {
+  let url: string | undefined
+  try {
+    url = (await git(['remote', 'get-url', 'origin'], { cwd })).trim()
+  } catch {
+    // 원격이 없다
+  }
+  if (url !== undefined && url !== '') {
+    const normalized = normalizeRemote(url)
+    if (normalized !== undefined) return normalized
+  }
+  // 원격이 없으면 워킹 트리 경로가 식별자다. git 리포가 아니면 여기까지 오지
+  // 않지만(collectDiff 가 먼저 실패한다) 타입상 폴백이 필요하다.
+  return (await repoRoot(cwd)) ?? resolve(cwd)
+}
+
+/** `git@host:owner/repo.git` · `https://host/owner/repo.git` → `host/owner/repo` */
+export function normalizeRemote(url: string): string | undefined {
+  const trimmed = url.trim().replace(/\.git$/, '')
+  // scp 형식: git@github.com:owner/repo
+  const scp = /^[^@/]+@([^:]+):(.+)$/.exec(trimmed)
+  if (scp?.[1] !== undefined && scp[2] !== undefined) return `${scp[1]}/${scp[2]}`
+  // URL 형식. 자격증명이 박혀 있으면 버린다 — 식별자에 토큰이 들어가면 안 된다.
+  try {
+    const u = new URL(trimmed)
+    const path = u.pathname.replace(/^\/+/, '')
+    if (u.hostname === '' || path === '') return undefined
+    return `${u.hostname}/${path}`
   } catch {
     return undefined
   }

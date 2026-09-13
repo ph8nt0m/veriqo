@@ -1,0 +1,145 @@
+import { formatIssue, loadConfig } from '@veriqo/config'
+import {
+  type ProgressEvent,
+  ReviewError,
+  renderJson,
+  renderText,
+  repoIdentity,
+  repoRoot,
+  runReview,
+  type ScopeFlags,
+  ToolLockError,
+  validateScope,
+} from '@veriqo/core'
+import { closeDb, openDb } from '@veriqo/store'
+
+/**
+ * `veriqo review` (ADR-0003 · 0007).
+ *
+ * 종료 코드는 **실행 성공 여부**만 나타낸다. finding 존재로 실패시키지 않는다 —
+ * 게이팅은 P12 의 `--fail-on` 이 담당한다. 그때까지 리뷰는 관측 도구다.
+ */
+
+export type ReviewFlags = {
+  base?: string
+  baseCommit?: string
+  committed?: boolean
+  uncommitted?: boolean
+  includeUntracked?: boolean
+  dir?: string
+  json?: boolean
+  dryRun?: boolean
+  force?: boolean
+  effort?: string
+  model?: string
+  color?: boolean
+  cwd?: string
+}
+
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+type Effort = (typeof EFFORTS)[number]
+
+function parseEffort(raw: string | undefined): Effort | undefined {
+  if (raw === undefined) return undefined
+  if ((EFFORTS as readonly string[]).includes(raw)) return raw as Effort
+  throw new ReviewError(`--effort 값이 잘못됐다: ${raw} (${EFFORTS.join(' | ')})`)
+}
+
+/** 진행 상황을 stderr 로 낸다 — stdout 은 결과 전용이다 (파이프 가능하게) */
+function progressLine(e: ProgressEvent): string | undefined {
+  switch (e.kind) {
+    case 'scope':
+      return `파일 ${e.files}개${e.excluded > 0 ? ` (필터 제외 ${e.excluded}개)` : ''}`
+    case 'cached':
+      return `캐시 재사용 — 리뷰 #${e.reviewId}, finding ${e.findings}개`
+    case 'dimension_start':
+      return `${e.dimension} 시작 (프리픽스 ${e.prefixHash})`
+    case 'tool':
+      return undefined // 툴 호출은 너무 잦다. 카운트만 마지막에 낸다
+    case 'dimension_done':
+      return `${e.dimension} 완료 — finding ${e.findings}개${e.rejected > 0 ? `, 스키마 위반 ${e.rejected}개` : ''}`
+    default:
+      return undefined
+  }
+}
+
+export type CommandIo = {
+  stdout: (s: string) => void
+  stderr: (s: string) => void
+}
+
+export async function reviewCommand(flags: ReviewFlags, io: CommandIo): Promise<number> {
+  const cwd = flags.cwd ?? process.cwd()
+
+  const scope: ScopeFlags = {}
+  if (flags.committed === true) scope.committed = true
+  if (flags.uncommitted === true) scope.uncommitted = true
+  if (flags.includeUntracked === true) scope.includeUntracked = true
+  if (flags.base !== undefined) scope.base = flags.base
+  if (flags.baseCommit !== undefined) scope.baseCommit = flags.baseCommit
+  if (flags.dir !== undefined) scope.dir = flags.dir
+  // 충돌하는 플래그는 git 을 돌리기 전에 거른다 (ADR-0003).
+  validateScope(scope)
+
+  const root = await repoRoot(cwd)
+  if (root === undefined) {
+    throw new ReviewError(`git 리포가 아니다: ${cwd}`)
+  }
+  const config = await loadConfig({ repoRoot: root })
+  for (const issue of config.issues) io.stderr(`설정: ${formatIssue(issue)}`)
+
+  const repoId = await repoIdentity(root)
+  const toolCounts = new Map<string, number>()
+
+  // dryRun 은 DB 를 열지 않는다 — 부작용 없이 프롬프트만 보려는 모드다.
+  const db = flags.dryRun === true ? undefined : openDb()
+  try {
+    const result = await runReview(db, {
+      cwd: root,
+      repoId,
+      scope,
+      config: config.config,
+      ...(flags.dryRun === true ? { dryRun: true } : {}),
+      ...(flags.force === true ? { force: true } : {}),
+      ...(flags.model !== undefined ? { model: flags.model } : {}),
+      ...(parseEffort(flags.effort) !== undefined
+        ? { effort: parseEffort(flags.effort) as Effort }
+        : {}),
+      onProgress: (e: ProgressEvent) => {
+        if (e.kind === 'tool') toolCounts.set(e.name, (toolCounts.get(e.name) ?? 0) + 1)
+        const line = progressLine(e)
+        if (line !== undefined) io.stderr(line)
+      },
+    })
+
+    if (toolCounts.size > 0) {
+      const detail = [...toolCounts.entries()].map(([n, c]) => `${n}×${c}`).join(' ')
+      io.stderr(`툴 호출: ${detail}`)
+    }
+
+    io.stdout(
+      flags.json === true
+        ? renderJson(result)
+        : renderText(result, { color: flags.color ?? false }),
+    )
+
+    // 실행이 성공했으면 0. finding 이 있어도 0 이다 — 게이팅은 P12 의 --fail-on 이다.
+    return 0
+  } finally {
+    if (db !== undefined) closeDb(db)
+  }
+}
+
+/** 사용자에게 보여줄 오류 메시지. 스택 트레이스를 내지 않는다 */
+export function formatError(e: unknown): string {
+  if (e instanceof ToolLockError) {
+    return [
+      e.message,
+      '',
+      'Veriqo 는 리뷰를 읽기 전용으로 실행한다. 이 락이 깨지면 리뷰 대상 리포의',
+      '코드가 실행될 수 있으므로 진행하지 않는다.',
+    ].join('\n')
+  }
+  if (e instanceof Error) return e.message
+  return String(e)
+}

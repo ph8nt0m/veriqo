@@ -64,6 +64,8 @@ export {
   gitWithInput,
   headSha,
   mergeBase,
+  normalizeRemote,
+  repoIdentity,
   repoRoot,
 } from './git/run.js'
 
@@ -104,5 +106,36 @@ export {
   RETRY_CATEGORIES,
   type RetryCategory,
 } from './provider/events.js'
+
+export {
+  type RenderOptions,
+  renderJson,
+  renderText,
+  severityCounts,
+  sortFindings,
+} from './review/render.js'
+export {
+  configHash,
+  ENGINE_VERSION,
+  type FindingRowLike,
+  findingToRow,
+  type ProgressEvent,
+  ReviewError,
+  type ReviewRequest,
+  type ReviewResult,
+  type ReviewUsage,
+  rowToFinding,
+  runReview,
+} from './review/run.js'
+export {
+  type CandidateFinding,
+  type FindingContext,
+  type ParsedOutput,
+  parseReviewOutput,
+  REVIEW_OUTPUT_SCHEMA,
+  type RejectedCandidate,
+  type ReviewOutput,
+  toFinding,
+} from './review/schema.js'
 
 export const PACKAGE_NAME = '@veriqo/core' as const

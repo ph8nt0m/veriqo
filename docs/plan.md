@@ -209,6 +209,41 @@ P0 리포 골격
 2. 재실행 시 `reviewKey` 캐시 히트로 재분석하지 않는다
 3. `Write`/`Edit` 가 **툴 목록에 아예 없다** (`init.tools` 로 확인 — P4 의 `ToolLockError` 가 회귀를 잡는다)
 
+### 실제 결과 (2026-09-13)
+`core/src/review/{schema,run,render}.ts` · `cli/src/{cli,review-command}.ts`, **36 테스트** (누적 268)
+
+검증 시나리오: off-by-one 버그(`i < xs.length` → `i <= xs.length`)를 심은 임시 리포.
+
+| 판정 | 결과 |
+|---|---|
+| 1. failureScenario 를 갖춘 finding | ✅ 🔴 Critical 1개, 확신 99%, 올바른 제안 패치까지 |
+| 2. 재실행 캐시 히트 | ✅ **27.7초 → 0.38초**, claude 미호출, 같은 finding |
+| 3. Write/Edit 부재 | ✅ `init.tools` = `["Glob","Grep","Read","StructuredOutput"]` |
+
+리뷰어가 `Read`·`Grep` 으로 호출자를 실제로 찾아 `mean()` 도 함께 NaN 이 된다는
+전파 경로를 지적했다 — ADR-0005 의 "인덱싱 없이 에이전틱 탐색"이 의도대로 동작한다.
+
+**발견한 버그 2개**
+
+1. **`--json-schema` 는 파일 경로가 아니라 인라인 JSON 이다.** 경로를 주면
+   `--json-schema is not valid JSON` 으로 실패한다. P4 의 `jsonSchemaFile` 옵션이
+   그 자체로 버그였다 → `jsonSchema: unknown` 으로 교체.
+2. **`--json-schema` 는 `StructuredOutput` 툴을 자동으로 주입한다.** `--tools` 로
+   통제되지 않으므로 허용 목록에 넣어도 소용없다. P4 의 툴 락이 이걸 잡아
+   첫 실제 리뷰를 중단시켰다 — **락이 의도대로 작동한 것이다.** 구조화 출력을
+   요청한 경우에만 이 툴을 허용하도록 검증을 정교화했다.
+
+**설계 판단 기록**
+- `runReview(db: Db | undefined, …)` — `--dry-run` 은 DB 를 열지 않는다. 가짜 객체를
+  넘기는 대신 계약을 타입에 드러냈다.
+- 경로 필터를 **patchId 계산 전에** 적용한다. 걸러낸 파일이 patchId 에 들어가면
+  필터를 고쳐도 캐시가 무효화되지 않는다.
+- 스키마를 어긴 후보는 **finding 단위로** 거부한다. 전부 버리면 리뷰 한 번이
+  통째로 날아가고, 전부 통과시키면 `failureScenario` 게이트가 무의미해진다.
+  거부된 것은 `rejected_candidates` 에 기록한다 (ADR-0009 정밀도 계측의 입력).
+- 종료 코드는 실행 성공 여부만 나타낸다. finding 존재로 실패시키지 않는다 —
+  게이팅은 P12 의 `--fail-on` 이다.
+
 > **여기서 멈춰도 쓸 수 있다** — 로컬 CLI 리뷰가 동작한다.
 
 ---

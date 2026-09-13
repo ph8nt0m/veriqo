@@ -44,6 +44,12 @@ interface InferenceProvider {
 `--effort <level>` 플래그를 쓴다. 그리고 이 실패 양식을 잡는 판정을 어댑터에 둔다:
 `didNoWork(result)` — 토큰 합이 0이거나 `num_turns` 가 0이면 무작업으로 본다.
 프롬프트에 슬래시 커맨드를 절대 앞세우지 않는다.
+
+**[P5 실측 교정] `--json-schema` 는 인라인 JSON 이다.**
+파일 경로를 주면 `--json-schema is not valid JSON` 으로 실패한다. 그리고 이 플래그는
+`StructuredOutput` 툴을 세션에 **자동 주입**한다 — `--tools` 허용 목록에 없어도
+들어오므로 툴 락 검증이 이를 예외로 알아야 한다(ADR-0010 §2-1). 결과는
+`result.structured_output` 에 객체로, `result.result` 에 문자열로 둘 다 온다.
 - 미인증 시: `claude` 설치/로그인 안내만 출력. 대리 인증 시도 없음.
 - **API 키는 탈출구로만 문서화한다.** 쿼터가 소진됐거나 `--bare`가 강제되는 상황에서 `ANTHROPIC_API_KEY`를 세팅하면 같은 어댑터가 동작한다. 구현은 환경변수 통과가 전부다(추가 코드 없음).
 - Bedrock / Vertex / Foundry는 구현하지 않는다.
