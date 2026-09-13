@@ -31,7 +31,30 @@ export {
   type ScopeFlags,
   validateScope,
 } from './diff/scope.js'
-
+export {
+  adjustSeverity,
+  CATEGORIES,
+  CATEGORY_BADGE,
+  type Category,
+  type Effort,
+  EXPLOITABILITY,
+  type Exploitability,
+  effortLabel,
+  FINDING_SCHEMA_VERSION,
+  FINDING_TYPES,
+  type Finding,
+  type FindingType,
+  findingId,
+  type Provenance as FindingProvenance,
+  REACHABILITY,
+  type Reachability,
+  SEVERITIES,
+  SEVERITY_BADGE,
+  type Severity,
+  severityRank,
+  VERDICTS,
+  type Verdict,
+} from './finding.js'
 export {
   currentBranch,
   defaultBranch,

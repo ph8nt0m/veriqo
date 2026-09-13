@@ -1,0 +1,261 @@
+import { mkdirSync } from 'node:fs'
+import { homedir, platform } from 'node:os'
+import { dirname, join } from 'node:path'
+import Database from 'better-sqlite3'
+import { type BetterSQLite3Database, drizzle } from 'drizzle-orm/better-sqlite3'
+import { schema } from './schema.js'
+
+/**
+ * drizzle 이 `$client` 로 raw better-sqlite3 핸들을 노출한다 (클래스가 아니라
+ * `drizzle()` 반환 타입의 교차에 있다). pragma·트랜잭션·직접 prepare 에 쓴다.
+ */
+export type Db = BetterSQLite3Database<typeof schema> & { $client: Database.Database }
+
+/**
+ * 데이터 디렉터리 (ADR-0011).
+ * macOS 는 Application Support, 그 외는 XDG 를 따른다.
+ */
+export function dataDir(): string {
+  const env = process.env.VERIQO_DATA_DIR
+  if (env !== undefined && env !== '') return env
+  if (platform() === 'darwin') {
+    return join(homedir(), 'Library', 'Application Support', 'veriqo')
+  }
+  const xdg = process.env.XDG_DATA_HOME
+  return join(xdg !== undefined && xdg !== '' ? xdg : join(homedir(), '.local', 'share'), 'veriqo')
+}
+
+export function dbPath(): string {
+  return join(dataDir(), 'veriqo.db')
+}
+
+/** 대용량 트랜스크립트·diff 스냅샷을 두는 곳. DB 에는 경로만 저장한다. */
+export function blobsDir(): string {
+  return join(dataDir(), 'blobs')
+}
+
+export type OpenOptions = {
+  /** `:memory:` 를 주면 인메모리 DB. 테스트용 */
+  path?: string
+  /** 스키마를 자동 적용한다. 기본 true */
+  migrate?: boolean
+  readonly?: boolean
+}
+
+/**
+ * DB 를 연다.
+ *
+ * WAL 을 켜는 이유: 데몬과 CLI 가 동시에 붙는다 (ADR-0011).
+ * 쓰기는 데몬이 담당하지만 CLI 단발 실행 경로도 있으므로 경합이 실제로 발생한다.
+ */
+export function openDb(opts: OpenOptions = {}): Db {
+  const path = opts.path ?? dbPath()
+  if (path !== ':memory:') {
+    mkdirSync(dirname(path), { recursive: true })
+  }
+  const raw = new Database(path, opts.readonly === true ? { readonly: true } : {})
+
+  if (opts.readonly !== true) {
+    // 동시 접근을 위한 설정. 순서가 중요하다 — journal_mode 는 트랜잭션 밖에서만 바뀐다.
+    raw.pragma('journal_mode = WAL')
+    // 쓰기 잠금 대기. CLI 가 데몬의 쓰기를 기다릴 수 있게 한다.
+    raw.pragma('busy_timeout = 5000')
+    // FK cascade 가 실제로 동작하려면 켜야 한다 (SQLite 기본 off).
+    raw.pragma('foreign_keys = ON')
+    // NORMAL 은 WAL 에서 안전하며 FULL 보다 훨씬 빠르다.
+    raw.pragma('synchronous = NORMAL')
+  }
+
+  const db = drizzle(raw, { schema })
+  if (opts.migrate !== false && opts.readonly !== true) applySchema(raw)
+  return db
+}
+
+export function closeDb(db: Db): void {
+  db.$client.close()
+}
+
+/**
+ * 스키마 마이그레이션.
+ *
+ * drizzle-kit 의 생성 마이그레이션 대신 직접 관리하는 이유:
+ * 단일 사용자 로컬 DB 이고, 스키마가 곧 `schema.ts` 이므로
+ * 버전 테이블 + 순차 스텝이 생성 파일보다 추적하기 쉽다.
+ */
+type Migration = { version: number; name: string; up: string[] }
+
+const MIGRATIONS: Migration[] = [
+  {
+    version: 1,
+    name: 'initial',
+    up: [
+      `CREATE TABLE IF NOT EXISTS repos (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        repo_id TEXT NOT NULL,
+        path TEXT NOT NULL,
+        default_branch TEXT,
+        trusted INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      )`,
+      'CREATE UNIQUE INDEX IF NOT EXISTS repos_repo_id ON repos (repo_id)',
+      'CREATE INDEX IF NOT EXISTS repos_path ON repos (path)',
+
+      `CREATE TABLE IF NOT EXISTS reviews (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        review_key TEXT NOT NULL,
+        repo_id TEXT NOT NULL,
+        patch_id TEXT NOT NULL,
+        trigger TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'running',
+        status_detail TEXT,
+        head_sha TEXT,
+        base_sha TEXT,
+        pr_number INTEGER,
+        cost_usd_micros INTEGER,
+        input_tokens INTEGER,
+        output_tokens INTEGER,
+        cache_read_tokens INTEGER,
+        duration_ms INTEGER,
+        started_at INTEGER NOT NULL,
+        finished_at INTEGER
+      )`,
+      'CREATE UNIQUE INDEX IF NOT EXISTS reviews_review_key ON reviews (review_key)',
+      'CREATE INDEX IF NOT EXISTS reviews_repo_patch ON reviews (repo_id, patch_id)',
+      'CREATE INDEX IF NOT EXISTS reviews_status ON reviews (status)',
+
+      `CREATE TABLE IF NOT EXISTS findings (
+        id TEXT PRIMARY KEY,
+        review_id INTEGER NOT NULL REFERENCES reviews(id) ON DELETE CASCADE,
+        file TEXT NOT NULL,
+        line_start INTEGER NOT NULL,
+        line_end INTEGER NOT NULL,
+        type TEXT NOT NULL,
+        severity TEXT NOT NULL,
+        category TEXT NOT NULL,
+        effort_effort TEXT NOT NULL,
+        effort_reward TEXT NOT NULL,
+        confidence_permille INTEGER NOT NULL,
+        verdict TEXT NOT NULL,
+        short_summary TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        failure_scenario TEXT NOT NULL,
+        agent_prompt TEXT NOT NULL,
+        suggested_patch TEXT,
+        comment TEXT,
+        provenance TEXT NOT NULL,
+        estimated_review_minutes INTEGER,
+        reachability TEXT,
+        exploitability TEXT,
+        schema_version INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS findings_review ON findings (review_id)',
+      'CREATE INDEX IF NOT EXISTS findings_file ON findings (file)',
+      'CREATE INDEX IF NOT EXISTS findings_severity ON findings (severity)',
+
+      `CREATE TABLE IF NOT EXISTS rejected_candidates (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        review_id INTEGER NOT NULL REFERENCES reviews(id) ON DELETE CASCADE,
+        file TEXT NOT NULL,
+        dimension TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        rebuttal TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS rejected_review ON rejected_candidates (review_id)',
+
+      `CREATE TABLE IF NOT EXISTS feedback (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        finding_id TEXT,
+        repo_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        note TEXT,
+        created_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS feedback_finding ON feedback (finding_id)',
+      'CREATE INDEX IF NOT EXISTS feedback_kind ON feedback (kind)',
+
+      `CREATE TABLE IF NOT EXISTS rule_proposals (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        repo_id TEXT NOT NULL,
+        text TEXT NOT NULL,
+        scope TEXT NOT NULL DEFAULT 'auto',
+        evidence_count INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'pending',
+        source_pr_number INTEGER,
+        usage_count INTEGER NOT NULL DEFAULT 0,
+        last_used_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS proposals_repo_status ON rule_proposals (repo_id, status)',
+
+      `CREATE TABLE IF NOT EXISTS dismissals (
+        finding_id TEXT PRIMARY KEY,
+        repo_id TEXT NOT NULL,
+        reason TEXT,
+        created_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS dismissals_repo ON dismissals (repo_id)',
+
+      `CREATE TABLE IF NOT EXISTS security_learnings (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        repo_id TEXT NOT NULL,
+        guidance TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        file_path TEXT,
+        path_glob TEXT,
+        updated_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS sec_learnings_repo ON security_learnings (repo_id)',
+
+      `CREATE TABLE IF NOT EXISTS agent_transcripts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        review_id INTEGER NOT NULL REFERENCES reviews(id) ON DELETE CASCADE,
+        label TEXT NOT NULL,
+        blob_path TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        bytes INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS transcripts_review ON agent_transcripts (review_id)',
+    ],
+  },
+]
+
+export const SCHEMA_VERSION = MIGRATIONS.at(-1)?.version ?? 0
+
+function applySchema(raw: Database.Database): void {
+  raw.exec(`CREATE TABLE IF NOT EXISTS _migrations (
+    version INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    applied_at INTEGER NOT NULL
+  )`)
+  const applied = new Set(
+    raw
+      .prepare('SELECT version FROM _migrations')
+      .all()
+      .map((r) => (r as { version: number }).version),
+  )
+
+  for (const m of MIGRATIONS) {
+    if (applied.has(m.version)) continue
+    // 마이그레이션 하나는 원자적으로 적용한다. 중간에 실패하면 전부 되돌린다.
+    const tx = raw.transaction(() => {
+      for (const stmt of m.up) raw.exec(stmt)
+      raw
+        .prepare('INSERT INTO _migrations (version, name, applied_at) VALUES (?, ?, ?)')
+        .run(m.version, m.name, Math.floor(Date.now() / 1000))
+    })
+    tx()
+  }
+}
+
+/** 적용된 마이그레이션 버전 목록 */
+export function appliedMigrations(db: Db): Array<{ version: number; name: string }> {
+  return db.$client
+    .prepare('SELECT version, name FROM _migrations ORDER BY version')
+    .all() as Array<{ version: number; name: string }>
+}

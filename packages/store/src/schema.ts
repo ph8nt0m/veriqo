@@ -1,0 +1,286 @@
+import { index, integer, primaryKey, sqliteTable, text, unique } from 'drizzle-orm/sqlite-core'
+
+/**
+ * SQLite 스키마 (ADR-0011).
+ *
+ * 원칙:
+ *   - 대용량(트랜스크립트·diff 스냅샷)은 DB 에 넣지 않는다. 파일로 쓰고 경로·해시만 저장한다.
+ *   - `reviewKey` UNIQUE 가 멱등성을 DB 레벨에서 강제한다 (ADR-0003).
+ *   - Security learnings 는 일반 learnings 와 **별도 테이블**이다 (ADR-0021).
+ *     스코프 매칭 규칙이 다르므로 CodeRabbit 도 분리했다.
+ */
+
+const now = () => Math.floor(Date.now() / 1000)
+
+/** 등록된 리포. 신뢰 상태가 ADR-0010 의 샌드박싱 정책을 가른다. */
+export const repos = sqliteTable(
+  'repos',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    /** 안정적 식별자. 예: `github.com/acme/app` */
+    repoId: text('repo_id').notNull(),
+    /** 로컬 워킹 트리 경로 */
+    path: text('path').notNull(),
+    defaultBranch: text('default_branch'),
+    /**
+     * 신뢰 여부. 신뢰하지 않는 리포에서는 툴 allow-list fail-closed 정책과
+     * 쓰기 세션 금지가 적용된다 (ADR-0010).
+     */
+    trusted: integer('trusted', { mode: 'boolean' }).notNull().default(false),
+    createdAt: integer('created_at').notNull().$defaultFn(now),
+  },
+  (t) => [unique('repos_repo_id').on(t.repoId), index('repos_path').on(t.path)],
+)
+
+/** 리뷰 실행 1회. `reviewKey` 가 캐시 키다. */
+export const reviews = sqliteTable(
+  'reviews',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    /** `repo:patchId:configHash:rulesHash:engineVersion` (ADR-0003) */
+    reviewKey: text('review_key').notNull(),
+    repoId: text('repo_id').notNull(),
+    patchId: text('patch_id').notNull(),
+    /** 어느 트리거 경로에서 왔나 */
+    trigger: text('trigger', { enum: ['cli', 'hook', 'watch', 'command', 'plugin'] }).notNull(),
+    provider: text('provider').notNull(),
+    /**
+     * 런 결과 5상태 (ADR-0020).
+     * **success 만 findings 를 생산한다** — 나머지는 "아무것도 말해주지 않았다"는 뜻이다.
+     */
+    status: text('status', {
+      enum: ['running', 'success', 'skipped', 'error', 'rate_limited', 'cancelled'],
+    })
+      .notNull()
+      .default('running'),
+    /** 상태 부연. skipped 이유, error 메시지 등 */
+    statusDetail: text('status_detail'),
+    headSha: text('head_sha'),
+    baseSha: text('base_sha'),
+    /** PR 번호. 로컬 리뷰면 null */
+    prNumber: integer('pr_number'),
+    /** 프로바이더가 보고한 클라이언트 측 추정치 (ADR-0014 §6, 관측용) */
+    costUsd: integer('cost_usd_micros'),
+    inputTokens: integer('input_tokens'),
+    outputTokens: integer('output_tokens'),
+    cacheReadTokens: integer('cache_read_tokens'),
+    durationMs: integer('duration_ms'),
+    startedAt: integer('started_at').notNull().$defaultFn(now),
+    finishedAt: integer('finished_at'),
+  },
+  (t) => [
+    // 멱등성을 DB 가 강제한다. 같은 키의 두 번째 삽입은 거부된다.
+    unique('reviews_review_key').on(t.reviewKey),
+    index('reviews_repo_patch').on(t.repoId, t.patchId),
+    index('reviews_status').on(t.status),
+  ],
+)
+
+/** 게시된 finding (ADR-0007). REJECTED 는 여기 오지 않는다. */
+export const findings = sqliteTable(
+  'findings',
+  {
+    /** 안정적 해시. 라인 번호를 넣지 않으므로 주변 편집에 흔들리지 않는다 */
+    id: text('id').primaryKey(),
+    reviewId: integer('review_id')
+      .notNull()
+      .references(() => reviews.id, { onDelete: 'cascade' }),
+    file: text('file').notNull(),
+    lineStart: integer('line_start').notNull(),
+    lineEnd: integer('line_end').notNull(),
+    type: text('type', {
+      enum: ['Nitpick', 'Potential issue', 'Refactor suggestion'],
+    }).notNull(),
+    severity: text('severity', {
+      enum: ['critical', 'major', 'minor', 'trivial', 'info', 'none'],
+    }).notNull(),
+    category: text('category', {
+      enum: [
+        'functional correctness',
+        'security and privacy',
+        'data integrity and integration',
+        'performance and scalability',
+        'stability and availability',
+        'maintainability and code quality',
+      ],
+    }).notNull(),
+    /** effort × reward 2×2 매트릭스 */
+    effortEffort: text('effort_effort', { enum: ['low', 'high'] }).notNull(),
+    effortReward: text('effort_reward', { enum: ['low', 'high'] }).notNull(),
+    confidence: integer('confidence_permille').notNull(),
+    verdict: text('verdict', { enum: ['CONFIRMED', 'PLAUSIBLE'] }).notNull(),
+    shortSummary: text('short_summary').notNull(),
+    summary: text('summary').notNull(),
+    /** 필수. 없으면 finding 이 생성되지 않는다 (ADR-0004) */
+    failureScenario: text('failure_scenario').notNull(),
+    /** Autofix 가 읽는 기계 판독 지시문 (ADR-0018) */
+    agentPrompt: text('agent_prompt').notNull(),
+    suggestedPatch: text('suggested_patch'),
+    comment: text('comment'),
+    /** JSON. dimension·ruleSource·linterSource·verifiedBy */
+    provenance: text('provenance', { mode: 'json' }).notNull(),
+    estimatedReviewMinutes: integer('estimated_review_minutes'),
+    reachability: text('reachability', {
+      enum: ['external', 'internal', 'unreachable', 'unknown'],
+    }),
+    exploitability: text('exploitability', {
+      enum: ['trivial', 'moderate', 'difficult', 'theoretical', 'unknown'],
+    }),
+    schemaVersion: integer('schema_version').notNull().default(1),
+    createdAt: integer('created_at').notNull().$defaultFn(now),
+  },
+  (t) => [
+    index('findings_review').on(t.reviewId),
+    index('findings_file').on(t.file),
+    index('findings_severity').on(t.severity),
+  ],
+)
+
+/**
+ * Stage 2 에서 기각된 후보 (ADR-0004).
+ * 정밀도 계측 전용이며 게시되지 않는다. REJECTED 비율이 5% 미만이면
+ * 검증이 일하지 않는다는 신호다.
+ */
+export const rejectedCandidates = sqliteTable(
+  'rejected_candidates',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    reviewId: integer('review_id')
+      .notNull()
+      .references(() => reviews.id, { onDelete: 'cascade' }),
+    file: text('file').notNull(),
+    dimension: text('dimension').notNull(),
+    summary: text('summary').notNull(),
+    /** 왜 기각됐나. 반증 근거 */
+    rebuttal: text('rebuttal').notNull(),
+    createdAt: integer('created_at').notNull().$defaultFn(now),
+  },
+  (t) => [index('rejected_review').on(t.reviewId)],
+)
+
+/**
+ * 피드백 신호 (ADR-0008).
+ *
+ * ⚠️ 수락 판정은 엄격하다. `resolve` 명령은 수락이 **아니다** —
+ * 머지 블로커만 제거하며, 코드가 실제로 바뀌었음을 검증해야 수락이다.
+ */
+export const feedback = sqliteTable(
+  'feedback',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    findingId: text('finding_id'),
+    repoId: text('repo_id').notNull(),
+    kind: text('kind', {
+      enum: [
+        'accepted_suggestion', // 원클릭 제안 적용 + 다음 리뷰에서 확인
+        'accepted_ai_fix', // Fix with AI 커밋 + 검증
+        'accepted_manual', // IDE 수정·푸시 + 다음 리뷰에서 addressed
+        'accepted_reply', // 스레드 답글로 수정 확인
+        'dismissed', // 무시 (수락 아님)
+        'resolved_command', // resolve 명령 (수락 아님)
+        'missed', // 사람이 지적했으나 Veriqo 가 놓침 — 미탐지 학습 신호
+      ],
+    }).notNull(),
+    note: text('note'),
+    createdAt: integer('created_at').notNull().$defaultFn(now),
+  },
+  (t) => [index('feedback_finding').on(t.findingId), index('feedback_kind').on(t.kind)],
+)
+
+/** 자동 학습 룰의 승인 큐 (ADR-0008). 자동 적용하지 않는다. */
+export const ruleProposals = sqliteTable(
+  'rule_proposals',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    repoId: text('repo_id').notNull(),
+    /** 제안된 룰 텍스트. 자격증명은 타입 마커로 치환된 상태다 */
+    text: text('text').notNull(),
+    scope: text('scope', { enum: ['auto', 'local', 'global'] })
+      .notNull()
+      .default('auto'),
+    /** 이 제안을 뒷받침한 신호 수 */
+    evidenceCount: integer('evidence_count').notNull().default(1),
+    status: text('status', { enum: ['pending', 'approved', 'rejected'] })
+      .notNull()
+      .default('pending'),
+    /** 열린 PR 에서 만든 학습은 머지 전까지 그 PR 에만 적용된다 (ADR-0008) */
+    sourcePrNumber: integer('source_pr_number'),
+    /** 적용 횟수·최종 사용 시각. 대시보드 KPI 카드에 쓴다 */
+    usageCount: integer('usage_count').notNull().default(0),
+    lastUsedAt: integer('last_used_at'),
+    createdAt: integer('created_at').notNull().$defaultFn(now),
+    updatedAt: integer('updated_at').notNull().$defaultFn(now),
+  },
+  (t) => [index('proposals_repo_status').on(t.repoId, t.status)],
+)
+
+/**
+ * finding 단위 무시 (ADR-0008).
+ * 패턴 단위 억제는 룰로 승격되므로 여기 오지 않는다 — 둘을 섞으면 추적이 안 된다.
+ */
+export const dismissals = sqliteTable(
+  'dismissals',
+  {
+    findingId: text('finding_id').notNull(),
+    repoId: text('repo_id').notNull(),
+    reason: text('reason'),
+    createdAt: integer('created_at').notNull().$defaultFn(now),
+  },
+  (t) => [primaryKey({ columns: [t.findingId] }), index('dismissals_repo').on(t.repoId)],
+)
+
+/**
+ * Security learnings (ADR-0021). 일반 learnings 와 **별도**다.
+ * 스코프가 `auto` / `current file` / `entire repository` 3종이고,
+ * **동작과 스코프가 모두 일치할 때만** 적용된다.
+ */
+export const securityLearnings = sqliteTable(
+  'security_learnings',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    repoId: text('repo_id').notNull(),
+    guidance: text('guidance').notNull(),
+    scope: text('scope', { enum: ['auto', 'current_file', 'entire_repository'] }).notNull(),
+    /** current_file 스코프일 때의 정확한 리포 상대 경로 */
+    filePath: text('file_path'),
+    /** path instruction 으로 저장된 경우의 글로브 */
+    pathGlob: text('path_glob'),
+    updatedAt: integer('updated_at').notNull().$defaultFn(now),
+    createdAt: integer('created_at').notNull().$defaultFn(now),
+  },
+  (t) => [index('sec_learnings_repo').on(t.repoId)],
+)
+
+/**
+ * 에이전트 트랜스크립트 참조 (ADR-0011).
+ * 본문은 `blobs/` 에 파일로 쓰고 여기에는 경로·해시만 둔다.
+ */
+export const agentTranscripts = sqliteTable(
+  'agent_transcripts',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    reviewId: integer('review_id')
+      .notNull()
+      .references(() => reviews.id, { onDelete: 'cascade' }),
+    /** 차원 이름 또는 `verify:<findingId>` */
+    label: text('label').notNull(),
+    /** blobs/ 하위 상대 경로 */
+    blobPath: text('blob_path').notNull(),
+    sha256: text('sha256').notNull(),
+    bytes: integer('bytes').notNull(),
+    createdAt: integer('created_at').notNull().$defaultFn(now),
+  },
+  (t) => [index('transcripts_review').on(t.reviewId)],
+)
+
+export const schema = {
+  repos,
+  reviews,
+  findings,
+  rejectedCandidates,
+  feedback,
+  ruleProposals,
+  dismissals,
+  securityLearnings,
+  agentTranscripts,
+}

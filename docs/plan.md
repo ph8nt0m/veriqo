@@ -124,6 +124,18 @@ P0 리포 골격
 
 **완료 판정**: 마이그레이션 up/down. 데몬+CLI 동시 접근 테스트. 같은 `reviewKey` 삽입이 거부됨.
 
+**실제 결과 (2026-09-13)**: ✅ 완료 — **테스트 45개** (store 24 + Finding 타입 21)
+- **계획 조정**: `Finding` 타입 정의를 P5 → **P3로 당겼다.** DB 스키마가 Finding 형태를 알아야 하는데 원래 계획은 순서가 거꾸로였다. ADR-0007에 enum이 확정돼 있어 추측이 아니다
+- `Finding` 타입 + **ADR-0021 severity 조정 알고리즘 구현** (internal 1단계 하향, unreachable/theoretical low 상한). 문서의 표를 테이블 기반 테스트로 전수 검증
+- 이모지 배지 상수 (🔒🩺🗄️🎯🚀📐 + 🔴🟠🟡🔵⚪) — P9 게시에서 쓴다
+- `findingId`는 **라인 번호를 넣지 않는다**. 주변 편집으로 흔들리면 무시 결정과 중복 억제가 무효화된다
+- SQLite 9 테이블. **`reviewKey` UNIQUE 가 멱등성을 DB 레벨에서 강제** — 우회 삽입도 거부됨을 테스트
+- **`success` 만 재사용 대상**. skipped·error·rate_limited·cancelled 는 재리뷰한다 (ADR-0020)
+- WAL + busy_timeout + foreign_keys ON. **두 커넥션 동시 읽기·쓰기 + 같은 키 경합을 실제로 테스트**
+- 무시(dismissal)를 별도 테이블로 둬서 finding 을 덮어써도 유지된다
+- `precisionStats` — REJECTED 비율. 5% 미만이면 Stage 2 가 일하지 않는다는 신호 (ADR-0009)
+- drizzle 의 `$client` 로 raw 핸들 접근. 자체 `$raw` 래퍼를 만들다가 이미 있는 것을 발견했다
+
 ---
 
 ## P4 · 프로바이더 + 프롬프트 조립 (`providers`) `M`

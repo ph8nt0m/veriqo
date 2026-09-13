@@ -1,7 +1,52 @@
 /**
  * @veriqo/store — SQLite + Drizzle · reviewKey 멱등성 · 벡터 스토어
  *
- * Phase: P0 스텁. 구현은 docs/plan.md 참조.
+ * `reviewKey` UNIQUE 가 "같은 변경을 두 번 리뷰하지 않는다"를 DB 레벨에서 강제한다 (ADR-0003).
  */
+
+export {
+  appliedMigrations,
+  blobsDir,
+  closeDb,
+  type Db,
+  dataDir,
+  dbPath,
+  type OpenOptions,
+  openDb,
+  SCHEMA_VERSION,
+} from './db.js'
+export {
+  activeFindings,
+  cancelStaleRunning,
+  dismissFinding,
+  type FindingRow,
+  type FinishInput,
+  findReusable,
+  finishReview,
+  isDismissed,
+  type NewFinding,
+  type NewReview,
+  precisionStats,
+  prune,
+  type ReviewRow,
+  type ReviewStatus,
+  recentReviews,
+  saveFindings,
+  saveRejected,
+  startReview,
+  type TriggerKind,
+} from './reviews.js'
+export {
+  agentTranscripts,
+  dismissals,
+  feedback,
+  findings,
+  rejectedCandidates,
+  repos,
+  reviews,
+  ruleProposals,
+  schema,
+  securityLearnings,
+} from './schema.js'
 
 export const PACKAGE_NAME = '@veriqo/store' as const
