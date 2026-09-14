@@ -120,6 +120,15 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
           io.stderr(`정적분석 ${e.ran.join(', ')} · 진단 ${e.diagnostics}개`)
         }
         if (e.kind === 'cached') io.stderr(`캐시 재사용 — 리뷰 #${e.reviewId}`)
+        // **왜 조용한지 말한다.** 후보가 올라왔다가 기각·보류된 것과 애초에
+        // 아무것도 없던 것은 다르다 — `pr` 경로에서 이 둘이 구분되지 않아
+        // acme-app#70 에서 검증이 기각한 사실이 사용자에게 보이지 않았다.
+        if (e.kind === 'verify_done' && e.verdict === 'REJECTED') {
+          io.stderr(`검증 기각 ${e.findingId.slice(0, 8)}`)
+        }
+        if (e.kind === 'gated' && e.held > 0) {
+          io.stderr(`게이트: ${e.posted}개 게시, ${e.held}개 보류`)
+        }
       },
     })
 
@@ -222,9 +231,20 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
           })
     await gh.setStatusCheck(pr, meta.headSha, check)
 
+    // 결함이 0개일 때 **그 0 이 무엇인지** 말한다. 후보가 없었던 것과
+    // 전부 기각·보류된 것은 사용자에게 전혀 다른 정보다 (ADR-0009).
+    const dropped = result.rejectedCount + result.held.length
+    const why =
+      result.findings.length > 0 || dropped === 0
+        ? ''
+        : ` — 후보 ${dropped}개가 검증에서 기각되거나 게이트에 보류됐다`
     io.stdout(
       [
-        `${result.findings.length}개 finding 게시 완료 (${check.state})`,
+        `${result.findings.length}개 finding 게시 완료 (${check.state})${why}`,
+        ...(dropped > 0
+          ? [`검증 기각 ${result.verifyRejectedCount}개 · 게이트 보류 ${result.held.length}개`]
+          : []),
+        ...(checks.length > 0 ? [`pre-merge 체크: ${summarize(checks)}`] : []),
         `리뷰 #${result.reviewId} · $${result.usage.costUsd.toFixed(4)}`,
       ].join('\n'),
     )

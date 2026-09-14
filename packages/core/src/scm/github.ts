@@ -453,6 +453,65 @@ export class GithubAdapter implements ScmAdapter {
     return done
   }
 
+  /**
+   * 해결되지 않은 리뷰 스레드 수.
+   *
+   * 승인 요건이다 (ADR-0017). `resolveAllThreads` 와 같은 쿼리를 쓰지만
+   * **세기만 한다** — 세는 것과 바꾸는 것을 한 함수에 두면 조회가 부수효과를 낸다.
+   */
+  async countUnresolvedThreads(pr: PrRef): Promise<number> {
+    type Raw = {
+      data: {
+        repository: {
+          pullRequest: { reviewThreads: { nodes: Array<{ isResolved: boolean }> } }
+        }
+      }
+    }
+    const query = `query($owner:String!,$repo:String!,$number:Int!){
+      repository(owner:$owner,name:$repo){
+        pullRequest(number:$number){
+          reviewThreads(first:100){ nodes { isResolved } }
+        }
+      }
+    }`
+    const raw = await this.json<Raw>([
+      'api',
+      'graphql',
+      '-f',
+      `query=${query}`,
+      '-F',
+      `owner=${pr.owner}`,
+      '-F',
+      `repo=${pr.repo}`,
+      '-F',
+      `number=${pr.number}`,
+    ])
+    return raw.data.repository.pullRequest.reviewThreads.nodes.filter((n) => !n.isResolved).length
+  }
+
+  /**
+   * 변경 요청을 제출한다.
+   *
+   * `--request-changes` 는 본문이 **필수**다. 비면 gh 가 거부하므로 호출자가
+   * 이유를 주지 않으면 기본 문구를 넣는다 — 요청만 있고 이유가 없으면 작성자가
+   * 무엇을 고쳐야 할지 모른다.
+   */
+  async requestChanges(pr: PrRef, body: string): Promise<void> {
+    await this.write(
+      [
+        'pr',
+        'review',
+        String(pr.number),
+        '--repo',
+        `${pr.owner}/${pr.repo}`,
+        '--request-changes',
+        '--body',
+        body.trim() === '' ? '해결이 필요한 지적이 있다.' : body,
+      ],
+      `#${pr.number} 변경 요청`,
+    )
+  }
+
   async approvePr(pr: PrRef, body?: string): Promise<void> {
     await this.write(
       [

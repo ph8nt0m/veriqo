@@ -110,4 +110,8 @@ export interface ScmAdapter {
   resolveAllThreads?(pr: PrRef): Promise<number>
   /** PR 을 승인한다 */
   approvePr?(pr: PrRef, body?: string): Promise<void>
+  /** 해결되지 않은 리뷰 스레드 수. 승인 요건이다 (ADR-0017) */
+  countUnresolvedThreads?(pr: PrRef): Promise<number>
+  /** 변경 요청을 제출한다. 본문은 필수다 — 이유 없는 요청은 고칠 수 없다 */
+  requestChanges?(pr: PrRef, body: string): Promise<void>
 }
