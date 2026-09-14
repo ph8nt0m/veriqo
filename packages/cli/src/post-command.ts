@@ -137,6 +137,12 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
       },
     })
 
+    // diff 를 한 번만 모은다. 체크의 docstring 커버리지와 인라인 앵커 검증이
+    // 둘 다 hunk 를 쓴다.
+    const diffForChecks = await collectDiff(root, {
+      base: flags.baseOverride ?? meta.baseRef,
+    })
+
     // pre-merge 체크 (ADR-0017). **리뷰 뒤에 돌린다** — 리뷰가 실패하면 체크에
     // 돈을 쓸 이유가 없고, 체크 결과는 워크스루에 함께 실린다.
     let checks: CheckResult[] = []
@@ -151,11 +157,7 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
             title: meta.title,
             description: meta.body,
             linkedIssues: meta.linkedIssues,
-            // 리뷰 결과는 경로만 갖는다. docstrings 커버리지는 hunk 가 필요하므로
-            // 다시 모은다 — 로컬 git 호출이라 값싸다.
-            files: await collectDiff(root, {
-              base: flags.baseOverride ?? meta.baseRef,
-            }),
+            files: diffForChecks,
           },
           ...(flags.model !== undefined ? { model: flags.model } : {}),
           ...(flags.effort !== undefined ? { effort: flags.effort } : {}),
@@ -212,8 +214,14 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
     // `quiet` 은 낮은 심각도를 인라인에서 워크스루의 접힌 섹션으로 **옮긴다**.
     // 버리는 것이 아니므로 인라인 대상만 줄인다 (ADR-0009).
     const { inline } = partitionByProfile(result.findings, profileOf(config.config))
-    const posted = await gh.postInlineComments(pr, inline)
+    // diff 를 넘겨 **앵커를 미리 검증한다.** 안 넘기면 범위가 diff 밖인 지적
+    // 하나가 배치 전체를 422 로 떨어뜨린다.
+    const posted = await gh.postInlineComments(pr, inline, diffForChecks)
     io.stderr(`인라인: 신규 ${posted.created}개, 중복 건너뜀 ${posted.skipped}개`)
+    for (const a of posted.anchorSkipped) {
+      // **조용히 버리지 않는다.** 워크스루에는 남아 있다는 것도 알린다.
+      io.stderr(`인라인 생략 ${a.findingId.slice(0, 8)}: ${a.reason} (워크스루에는 남아 있다)`)
+    }
     for (const s of posted.suggestionsSkipped) {
       // 왜 제안이 안 붙었는지 말해 준다 — 틀린 제안보다 제안 없음이 낫지만
       // 이유를 숨기면 버그처럼 보인다.

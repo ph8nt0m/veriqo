@@ -1,3 +1,4 @@
+import type { FileDiff } from '../diff/parse.js'
 import type { Finding } from '../finding.js'
 
 /**
@@ -79,6 +80,13 @@ export type PostResult = {
   skipped: number
   /** suggestion 을 붙이지 못한 수와 사유 */
   suggestionsSkipped: Array<{ findingId: string; reason: string }>
+  /**
+   * diff 밖이라 인라인으로 달지 못한 것.
+   *
+   * **버리지 않고 보고한다.** 배치 리뷰는 하나가 틀리면 전부 실패하므로
+   * 보내기 전에 걸러야 하는데, 걸렀다는 사실을 숨기면 지적이 조용히 사라진다.
+   */
+  anchorSkipped: Array<{ findingId: string; reason: string }>
 }
 
 export interface ScmAdapter {
@@ -94,7 +102,17 @@ export interface ScmAdapter {
   updatePrBody(pr: PrRef, body: string): Promise<void>
   /** 제목 자동생성. 플레이스홀더일 때만 부른다 */
   updatePrTitle?(pr: PrRef, title: string): Promise<void>
-  postInlineComments(pr: PrRef, findings: readonly Finding[]): Promise<PostResult>
+  /**
+   * 인라인 코멘트를 단다.
+   *
+   * `files` 를 주면 **앵커를 미리 검증한다.** 주지 않으면 검증 없이 보내고,
+   * 범위가 diff 밖이면 배치 전체가 422 로 실패한다.
+   */
+  postInlineComments(
+    pr: PrRef,
+    findings: readonly Finding[],
+    files?: readonly FileDiff[],
+  ): Promise<PostResult>
   setStatusCheck(pr: PrRef, sha: string, check: CheckState): Promise<void>
   resolveThread?(nodeId: string): Promise<void>
   /** PR 대화에 코멘트를 단다. 명령 응답이 쓴다 (ADR-0016) */

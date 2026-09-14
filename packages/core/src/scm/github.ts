@@ -3,8 +3,10 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import type { FileDiff } from '../diff/parse.js'
 import type { Finding } from '../finding.js'
 import type { PrSnapshot } from '../watch/gating.js'
+import { buildAnchorIndex, resolveAnchor } from './anchor.js'
 import { buildSuggestion } from './patch.js'
 import { FINDING_MARKER, readMarker, renderInlineComment, WALKTHROUGH_MARKER } from './render.js'
 import type { CheckState, ExistingComment, PostResult, PrMeta, PrRef, ScmAdapter } from './types.js'
@@ -294,9 +296,23 @@ export class GithubAdapter implements ScmAdapter {
     )
   }
 
-  async postInlineComments(pr: PrRef, findings: readonly Finding[]): Promise<PostResult> {
-    const result: PostResult = { created: 0, skipped: 0, suggestionsSkipped: [] }
+  async postInlineComments(
+    pr: PrRef,
+    findings: readonly Finding[],
+    files?: readonly FileDiff[],
+  ): Promise<PostResult> {
+    const result: PostResult = {
+      created: 0,
+      skipped: 0,
+      suggestionsSkipped: [],
+      anchorSkipped: [],
+    }
     if (findings.length === 0) return result
+
+    // **보내기 전에 앵커를 검증한다.** 배치 리뷰는 코멘트 하나가 diff 밖이면
+    // 전체가 422 로 실패한다 — 실측에서 정상 지적 3개가 잘못된 앵커 1개 때문에
+    // 통째로 사라졌다.
+    const anchors = files === undefined ? undefined : buildAnchorIndex(files)
 
     const existing = await this.fetchExistingComments(pr)
     const posted = new Set(
@@ -325,16 +341,30 @@ export class GithubAdapter implements ScmAdapter {
         ...(suggestion.ok ? { suggestion: suggestion.suggestion } : {}),
       })
 
+      let line = f.lineEnd
+      let startLine: number | undefined = f.lineEnd > f.lineStart ? f.lineStart : undefined
+
+      if (anchors !== undefined) {
+        const check = resolveAnchor(anchors, f.file, f.lineStart, f.lineEnd)
+        if (!check.ok) {
+          // 버리지 않고 보고한다. 워크스루에는 남아 있다.
+          result.anchorSkipped.push({ findingId: f.id, reason: check.reason })
+          continue
+        }
+        line = check.line
+        startLine = check.startLine
+      }
+
       const comment: Record<string, unknown> = {
         path: f.file,
         body,
         // **new 쪽에 앵커한다.** RIGHT 가 아니면 삭제된 줄에 달려 제안이 무의미해진다.
         side: 'RIGHT',
-        line: f.lineEnd,
+        line,
       }
       // 여러 줄이면 start_line 을 준다. 같으면 주지 않는다 (API 가 거부한다).
-      if (f.lineEnd > f.lineStart) {
-        comment.start_line = f.lineStart
+      if (startLine !== undefined && startLine < line) {
+        comment.start_line = startLine
         comment.start_side = 'RIGHT'
       }
       comments.push(comment)

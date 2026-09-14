@@ -206,6 +206,13 @@ export {
   verifySuffix,
 } from './review/verify.js'
 export {
+  type AnchorCheck,
+  type AnchorIndex,
+  buildAnchorIndex,
+  type LineRange,
+  resolveAnchor,
+} from './scm/anchor.js'
+export {
   applySummary,
   DEFAULT_SUMMARY_PLACEHOLDER,
   DEFAULT_TITLE_PLACEHOLDER,

@@ -291,6 +291,7 @@ describe('인라인 코멘트 게시', () => {
       created: 0,
       skipped: 0,
       suggestionsSkipped: [],
+      anchorSkipped: [],
     })
     expect(await readLog(argsLog)).toBe('')
   })
