@@ -136,8 +136,36 @@ describe('프롬프트', () => {
     expect(p).toContain('재현 절차')
   })
 
-  it('변경 파일을 나열한다', () => {
-    expect(buildCheckPrompt({ objective: 'o', instructions: 'i', pr: pr() })).toContain('src/a.ts')
+  it('diff 내용을 싣는다 — 경로만으로는 판정할 수 없다', () => {
+    // 실측: `issue_assessment` 가 "diff 를 확인할 수 없어 판정하지 못했다" 를
+    // 돌려줬다. 툴이 읽기 전용이라 모델이 `git diff` 를 돌릴 수도 없다.
+    const p = buildCheckPrompt({ objective: 'o', instructions: 'i', pr: pr() })
+    expect(p).toContain('src/a.ts')
+    // 실제 추가된 줄이 들어 있다
+    expect(p).toContain('+x')
+    expect(p).toContain('```diff')
+  })
+
+  it('변경이 없으면 그렇게 쓴다', () => {
+    const p = buildCheckPrompt({ objective: 'o', instructions: 'i', pr: pr({ files: [] }) })
+    expect(p).toContain('(변경 파일 없음)')
+  })
+
+  it('예산을 넘기면 자르고 **자른 사실을 쓴다**', () => {
+    // 모델이 전부 봤다고 가정하면 범위 판정이 틀리고, 그 틀림을 알 수 없다.
+    const p = buildCheckPrompt({
+      objective: 'o',
+      instructions: 'i',
+      pr: pr(),
+      diffBudget: 10,
+    })
+    expect(p).toContain('싣지 못했다')
+    expect(p).toContain('나머지만 본 것이다')
+  })
+
+  it('예산이 넉넉하면 자르지 않는다', () => {
+    const p = buildCheckPrompt({ objective: 'o', instructions: 'i', pr: pr() })
+    expect(p).not.toContain('싣지 못했다')
   })
 })
 

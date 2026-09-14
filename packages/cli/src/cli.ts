@@ -47,6 +47,7 @@ const USAGE = `veriqo — 로컬 코드 리뷰
   --dimension <이름>     차원을 골라 돌린다. 여러 번 쓸 수 있다 (기본: 6차원 전부)
   --no-verify            적대적 검증을 끈다. 빠르지만 오탐이 늘어난다
   --no-static-analysis   린터를 돌리지 않는다. 린터가 잡을 것도 Opus 가 찾아야 한다
+  --no-checks            pre-merge 체크를 돌리지 않는다 (기본: 스키마 기본값대로 돈다)
 
 노이즈 게이트 (ADR-0009 — 기본값은 조용한 쪽이다):
   --strictness <1|2|3>   1 관대 · 2 기본 · 3 엄격 (major 이상 + CONFIRMED 만)
@@ -128,6 +129,7 @@ async function main(argv: string[]): Promise<number> {
         'no-verify': { type: 'boolean' },
         'no-static-analysis': { type: 'boolean' },
         'no-commands': { type: 'boolean' },
+        'no-checks': { type: 'boolean' },
         org: { type: 'string' },
         repo: { type: 'string', multiple: true },
         workspace: { type: 'string' },
@@ -356,6 +358,7 @@ async function main(argv: string[]): Promise<number> {
     if (flags.force === true) postFlags.force = true
     if (flags.noVerify === true) postFlags.noVerify = true
     if (flags.noStaticAnalysis === true) postFlags.noStaticAnalysis = true
+    if (v['no-checks'] === true) postFlags.noChecks = true
     if (flags.model !== undefined) postFlags.model = flags.model
     if (flags.effort !== undefined) postFlags.effort = flags.effort
     if (flags.concurrency !== undefined) postFlags.concurrency = flags.concurrency

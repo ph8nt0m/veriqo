@@ -170,7 +170,14 @@ function stableSections(pack: ContextPack): Section[] {
   return out
 }
 
-function renderFileDiff(f: FileDiff, fullContent: string | undefined): string {
+/**
+ * 파일 하나의 diff 를 프롬프트용으로 렌더한다.
+ *
+ * pre-merge 체크도 이것을 쓴다 (ADR-0017). 체크 프롬프트에 **경로만** 넣었더니
+ * 모델이 "diff 를 확인할 수 없어 판정하지 못했다"를 돌려줬다 — 툴이 읽기
+ * 전용이라 `git diff` 를 돌릴 수 없으므로 내용은 프롬프트로만 들어간다.
+ */
+export function renderFileDiff(f: FileDiff, fullContent: string | undefined): string {
   const head = `### ${f.path}${f.oldPath !== undefined && f.oldPath !== f.path ? ` (이전: ${f.oldPath})` : ''} — ${f.kind}`
   if (f.binary) return `${head}\n\n(바이너리 파일)`
 

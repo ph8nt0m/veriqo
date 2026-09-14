@@ -1,4 +1,4 @@
-import type { FileDiff } from '@veriqo/core'
+import { type FileDiff, renderFileDiff } from '@veriqo/core'
 import {
   type CheckMode,
   type CheckResult,
@@ -180,12 +180,22 @@ export function validateCustomChecks(checks: readonly CustomCheck[]): CustomIssu
   return issues
 }
 
+/**
+ * diff 에 쓸 문자 예산.
+ *
+ * 체크는 리뷰보다 작은 질문에 답하므로 전체를 넣을 필요가 없다. 넘치면 파일을
+ * 빼고 **뺐다는 사실을 프롬프트에 쓴다.**
+ */
+export const DEFAULT_DIFF_BUDGET = 60_000
+
 export type PromptInput = {
   objective: string
   instructions: string
   pr: PrContext
   /** 빌드·테스트를 허용하나. **기본은 금지** */
   allowBuild?: boolean
+  /** diff 문자 예산. 기본 60,000 */
+  diffBudget?: number
 }
 
 /**
@@ -234,9 +244,29 @@ export function buildCheckPrompt(input: PromptInput): string {
     }
   }
 
-  out.push('## 변경 파일', '')
+  // **diff 내용을 넣는다.** 경로만 주면 무엇이 바뀌었는지 알 수 없고, 툴이
+  // 읽기 전용이라 모델이 `git diff` 를 돌릴 수도 없다 — 실측에서
+  // `issue_assessment` 가 "diff 를 확인할 수 없어 판정하지 못했다"를 돌려줬다.
+  out.push('## 변경', '')
+  if (input.pr.files.length === 0) {
+    out.push('(변경 파일 없음)')
+    return out.join('\n')
+  }
+  let budget = input.diffBudget ?? DEFAULT_DIFF_BUDGET
+  let truncated = 0
   for (const f of input.pr.files) {
-    out.push(`- ${f.path} (${f.kind})`)
+    const rendered = renderFileDiff(f, undefined)
+    if (rendered.length > budget) {
+      truncated += 1
+      continue
+    }
+    budget -= rendered.length
+    out.push(rendered, '')
+  }
+  if (truncated > 0) {
+    // **자른 사실을 숨기지 않는다.** 모델이 전부 봤다고 가정하면 범위 판정이
+    // 틀리고, 그 틀림을 사용자가 알 수 없다.
+    out.push(`(diff 예산을 넘겨 파일 ${truncated}개를 싣지 못했다 — 이 판정은 나머지만 본 것이다)`)
   }
   return out.join('\n')
 }

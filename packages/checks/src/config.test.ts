@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import type { CodeRabbitConfig } from '@veriqo/config'
 import { describe, expect, it } from 'vitest'
 import { validateCustomChecks } from './agent.js'
@@ -7,6 +8,7 @@ import {
   requestChangesEnabled,
   requestedReviewersOnly,
 } from './config.js'
+import { DEFAULT_MODE } from './types.js'
 
 const cfg = (reviews: unknown): CodeRabbitConfig => ({ reviews }) as CodeRabbitConfig
 
@@ -129,5 +131,44 @@ describe('오버라이드·워크플로 플래그', () => {
       ),
     ).toBe(true)
     expect(requestChangesEnabled(cfg({ request_changes_workflow: true }))).toBe(true)
+  })
+})
+
+describe('공식 스키마 기본값', () => {
+  it('내장 체크 4종이 전부 warning 이다', () => {
+    // **스키마 값을 손으로 전사하지 않는다** (ADR-0006). 정본을 읽어 확인한다.
+    // 이 기본값이 바뀌면 체크가 설정 없이 도는지 여부가 달라진다.
+    const schema = JSON.parse(
+      readFileSync(
+        new URL('../../config/schema/coderabbit-schema.v2.json', import.meta.url),
+        'utf8',
+      ),
+    ) as Record<string, unknown>
+
+    const find = (o: unknown): Record<string, unknown> | undefined => {
+      if (o === null || typeof o !== 'object') return undefined
+      const rec = o as Record<string, unknown>
+      const props = rec.properties as Record<string, unknown> | undefined
+      if (props?.pre_merge_checks !== undefined) {
+        return props.pre_merge_checks as Record<string, unknown>
+      }
+      for (const v of Object.values(rec)) {
+        const r = find(v)
+        if (r !== undefined) return r
+      }
+      return undefined
+    }
+
+    const pm = find(schema)
+    expect(pm).toBeDefined()
+    const props = pm?.properties as Record<string, Record<string, unknown>>
+    for (const name of ['docstrings', 'title', 'description', 'issue_assessment']) {
+      const mode = (props[name]?.properties as Record<string, { default?: string }>)?.mode
+      expect(mode?.default, name).toBe(DEFAULT_MODE)
+    }
+  })
+
+  it('override_requested_reviewers_only 기본은 false 다', () => {
+    expect(requestedReviewersOnly(cfg({ pre_merge_checks: {} }))).toBe(false)
   })
 })
