@@ -271,4 +271,16 @@ export {
   trustWarning,
 } from './trust.js'
 
+export {
+  CLUSTER_THRESHOLD,
+  CLUSTER_WINDOW_MS,
+  detectPushCluster,
+  type GateDecision,
+  type GatingConfig,
+  gatingFrom,
+  isSuperseded,
+  type PrSnapshot,
+  shouldReview,
+} from './watch/gating.js'
+
 export const PACKAGE_NAME = '@veriqo/core' as const

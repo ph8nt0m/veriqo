@@ -19,5 +19,12 @@ export {
   type ReviewFlags,
   reviewCommand,
 } from './review-command.js'
+export {
+  DEFAULT_POLL_SECONDS,
+  type PrState,
+  type WatchFlags,
+  watchCommand,
+  watchOnce,
+} from './watch-command.js'
 
 export const PACKAGE_NAME = '@veriqo/cli' as const

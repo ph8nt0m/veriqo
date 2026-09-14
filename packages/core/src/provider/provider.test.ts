@@ -399,12 +399,14 @@ describe('프로세스 실행', () => {
     ).rejects.toThrow(/exit 3/)
   })
 
-  it('취소는 SIGINT 로 턴을 종료하고 부분 결과를 남기지 않는다', async () => {
+  it('취소는 SIGINT 로 턴을 종료하고 부분 결과를 남기지 않는다', { timeout: 15_000 }, async () => {
     // init 만 내고 오래 버티는 프로세스
     const { dir, exe } = await fakeClaude(
       [`echo '{"type":"system","subtype":"init","session_id":"s"}'`, 'sleep 30'].join('\n'),
     )
-    const handle = runClaude('x', { cwd: dir, executable: exe })
+    // SIGKILL 에스컬레이션을 짧게 준다. 기본 5초는 vitest 기본 타임아웃과 같아서
+    // 정상이지만 느린 경로가 타임아웃으로 보였다.
+    const handle = runClaude('x', { cwd: dir, executable: exe, killAfterMs: 300 })
 
     const seen: string[] = []
     // 고정 sleep 으로 기다리면 느린 머신에서 init 을 읽기 전에 취소가 스트림을
@@ -427,6 +429,31 @@ describe('프로세스 실행', () => {
     expect(seen).toEqual(['init'])
     // 취소는 오류가 아니다 — result 없이 끝나는 것이 정상이다
     expect(seen).not.toContain('result')
+  })
+
+  it('취소가 영구 대기하지 않는다', { timeout: 15_000 }, async () => {
+    // 실측 버그: 스트림만 destroy 하면 readline 이터레이터가 끝나지 않아
+    // `for await` 소비자가 영구 대기했다 (10회 중 2~3회). 취소가 멈추면
+    // 대시보드 취소 버튼이 먹통이 된다.
+    const { dir, exe } = await fakeClaude(
+      [`echo '{"type":"system","subtype":"init","session_id":"s"}'`, 'sleep 30'].join('\n'),
+    )
+    const handle = runClaude('x', { cwd: dir, executable: exe, killAfterMs: 200 })
+
+    let initArrived: () => void = () => {}
+    const gotInit = new Promise<void>((r) => {
+      initArrived = r
+    })
+    const reading = (async () => {
+      for await (const ev of handle.events) if (ev.type === 'init') initArrived()
+    })()
+
+    await gotInit
+    const started = Date.now()
+    await handle.cancel()
+    await reading
+    // 취소와 소비 종료가 에스컬레이션 한도 안에서 끝난다
+    expect(Date.now() - started).toBeLessThan(5000)
   })
 
   it('이미 종료된 프로세스에 취소를 호출해도 안전하다', async () => {

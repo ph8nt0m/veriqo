@@ -3,6 +3,7 @@ import { parseArgs } from 'node:util'
 import { type HookFlags, hookCommand, type TrustFlags, trustCommand } from './admin-commands.js'
 import { type PostFlags, postCommand } from './post-command.js'
 import { formatError, type ReviewFlags, reviewCommand } from './review-command.js'
+import { type WatchFlags, watchCommand } from './watch-command.js'
 
 /**
  * `veriqo` 엔트리포인트.
@@ -18,6 +19,7 @@ const USAGE = `veriqo — 로컬 코드 리뷰
   veriqo pr <번호|URL> [옵션]   PR 을 리뷰하고 결과를 게시한다
   veriqo install-hook [옵션]    pre-push 훅을 설치한다 (기본 비차단)
   veriqo trust [리포] [옵션]    리포를 신뢰 목록에 넣는다
+  veriqo watch [옵션]           열린 PR 을 폴링해 자동 리뷰한다
 
 스코프 (ADR-0003):
   --base <브랜치>        이 브랜치와의 merge-base 부터 비교 (기본: 기본 브랜치 자동 감지)
@@ -47,6 +49,13 @@ const USAGE = `veriqo — 로컬 코드 리뷰
   --concurrency <n>      동시에 띄우는 claude 프로세스 수 (기본 4)
   --cwd <경로>           이 디렉터리의 리포를 리뷰한다 (기본: 현재 디렉터리)
 
+veriqo watch 전용:
+  --interval <초>        폴링 간격 (기본 60)
+  --once                 한 번만 돌고 끝낸다 (cron 에서 쓴다)
+  --include-draft        draft PR 도 리뷰한다
+  --include-bots         봇이 연 PR 도 리뷰한다
+  --author <로그인>      이 작성자만 리뷰한다. 여러 번 쓸 수 있다
+
 veriqo install-hook 전용:
   --blocking             리뷰 결과가 나쁘면 푸시를 막는다 (기본: 막지 않는다 —
                          훅이 푸시를 막으면 --no-verify 가 습관이 된다)
@@ -69,7 +78,7 @@ async function main(argv: string[]): Promise<number> {
     process.stdout.write(USAGE)
     return command === undefined ? 1 : 0
   }
-  const KNOWN = ['review', 'pr', 'install-hook', 'trust']
+  const KNOWN = ['review', 'pr', 'install-hook', 'trust', 'watch']
   if (!KNOWN.includes(command)) {
     process.stderr.write(`알 수 없는 커맨드: ${command}\n\n${USAGE}`)
     return 1
@@ -111,6 +120,11 @@ async function main(argv: string[]): Promise<number> {
         uninstall: { type: 'boolean' },
         list: { type: 'boolean' },
         revoke: { type: 'boolean' },
+        interval: { type: 'string' },
+        once: { type: 'boolean' },
+        'include-draft': { type: 'boolean' },
+        'include-bots': { type: 'boolean' },
+        author: { type: 'string', multiple: true },
         concurrency: { type: 'string' },
       },
     })
@@ -170,6 +184,35 @@ async function main(argv: string[]): Promise<number> {
   const io = {
     stdout: (s: string) => process.stdout.write(`${s}\n`),
     stderr: (s: string) => process.stderr.write(`${s}\n`),
+  }
+
+  if (command === 'watch') {
+    const watchFlags: WatchFlags = {}
+    if (flags.cwd !== undefined) watchFlags.cwd = flags.cwd
+    if (flags.dryRun === true) watchFlags.dryRun = true
+    if (v.once === true) watchFlags.once = true
+    if (v['include-draft'] === true) watchFlags.includeDraft = true
+    if (v['include-bots'] === true) watchFlags.includeBots = true
+    if (Array.isArray(v.author)) {
+      watchFlags.onlyAuthors = v.author.filter((a): a is string => typeof a === 'string')
+    }
+    if (typeof v.interval === 'string') {
+      const n = Number.parseInt(v.interval, 10)
+      if (!Number.isInteger(n) || n < 5) {
+        process.stderr.write(`--interval 은 5 이상의 정수여야 한다: ${v.interval}\n`)
+        return 2
+      }
+      watchFlags.intervalSeconds = n
+    }
+    const failOnW = v['fail-on']
+    if (typeof failOnW === 'string') {
+      if (!['critical', 'major', 'minor'].includes(failOnW)) {
+        process.stderr.write(`--fail-on 은 critical | major | minor 여야 한다: ${failOnW}\n`)
+        return 2
+      }
+      watchFlags.failOn = failOnW as 'critical' | 'major' | 'minor'
+    }
+    return await watchCommand(watchFlags, io)
   }
 
   if (command === 'install-hook') {

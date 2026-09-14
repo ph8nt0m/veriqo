@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { Finding } from '../finding.js'
+import type { PrSnapshot } from '../watch/gating.js'
 import { buildSuggestion } from './patch.js'
 import { FINDING_MARKER, readMarker, renderInlineComment, WALKTHROUGH_MARKER } from './render.js'
 import type { CheckState, ExistingComment, PostResult, PrMeta, PrRef, ScmAdapter } from './types.js'
@@ -135,6 +136,50 @@ export class GithubAdapter implements ScmAdapter {
         body: i.body ?? '',
       })),
     }
+  }
+
+  /**
+   * 열린 PR 목록. `veriqo watch` 가 쓴다.
+   *
+   * `author.is_bot` 을 함께 읽는다 — 로그인 이름 추측보다 정확하다.
+   */
+  async listOpenPrs(owner: string, repo: string, limit = 50): Promise<PrSnapshot[]> {
+    type Raw = {
+      number: number
+      headRefOid: string
+      baseRefName: string
+      isDraft: boolean
+      updatedAt?: string
+      author?: { login?: string; is_bot?: boolean } | null
+      labels?: Array<{ name?: string }> | null
+    }
+    const rows = await this.json<Raw[]>([
+      'pr',
+      'list',
+      '--repo',
+      `${owner}/${repo}`,
+      '--state',
+      'open',
+      '--limit',
+      String(limit),
+      '--json',
+      'number,headRefOid,baseRefName,isDraft,labels,author,updatedAt',
+    ])
+    return rows.map((r) => {
+      const login = r.author?.login ?? ''
+      const out: PrSnapshot = {
+        number: r.number,
+        headSha: r.headRefOid,
+        baseRef: r.baseRefName,
+        // `is_bot` 이 있으면 그것을 믿는다. 없으면 이름으로 추측한다.
+        authorLogin:
+          r.author?.is_bot === true && !login.endsWith('[bot]') ? `${login}[bot]` : login,
+        draft: r.isDraft,
+        labels: (r.labels ?? []).map((l) => l.name ?? '').filter((n) => n !== ''),
+      }
+      if (r.updatedAt !== undefined) out.updatedAt = r.updatedAt
+      return out
+    })
   }
 
   async fetchExistingComments(pr: PrRef): Promise<ExistingComment[]> {

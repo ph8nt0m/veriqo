@@ -67,6 +67,13 @@ export type ClaudeOptions = {
   executable?: string
   /** 추가 인자. 테스트·디버깅용 */
   extraArgs?: readonly string[]
+  /**
+   * SIGINT 후 이 시간이 지나도 살아 있으면 SIGKILL 한다. 기본 5초.
+   *
+   * 하드코딩하지 않는 이유: 기본값이 vitest 기본 타임아웃과 같아서, 정상이지만
+   * 느린 취소 경로가 테스트에서 항상 타임아웃으로 보였다 (실측 — 플레이키의 원인).
+   */
+  killAfterMs?: number
 }
 
 export type RunHandle = {
@@ -234,25 +241,38 @@ export function runClaude(prompt: string, opts: ClaudeOptions): RunHandle {
     })
   }
 
+  /**
+   * spawn 자체가 실패했을 때의 오류.
+   *
+   * `exitCode` 만 reject 하면 **`events` 소비자가 영구 대기한다** — stdout 은
+   * 존재하지만 아무 데이터도 오지 않으므로 readline 이 끝나지 않는다.
+   * 부하가 있으면 EAGAIN 으로 실제로 발생한다 (실측: 테스트가 4회 중 1회 멈췄다).
+   * 그래서 오류를 기록하고 스트림을 닫아 `iterate()` 가 이 오류를 던지게 한다.
+   */
+  let spawnError: Error | undefined
+
   const exitCode = new Promise<number | null>((resolvePromise, reject) => {
     child.on('error', (e) => {
       const err = e as NodeJS.ErrnoException
       if (err.code === 'ENOENT') {
         // 사용자에게 무엇을 해야 하는지 알려준다. 대리 인증을 시도하지 않는다 (ADR-0001).
-        reject(
-          new ProviderError(
-            [
-              `\`${opts.executable ?? 'claude'}\` 를 찾을 수 없다.`,
-              'Claude Code 를 설치하고 로그인하라: https://code.claude.com',
-              'Veriqo 는 인증을 대신하지 않는다 — 이미 인증된 CLI 를 호출할 뿐이다.',
-            ].join('\n'),
-            stderr,
-            null,
-          ),
+        spawnError = new ProviderError(
+          [
+            `\`${opts.executable ?? 'claude'}\` 를 찾을 수 없다.`,
+            'Claude Code 를 설치하고 로그인하라: https://code.claude.com',
+            'Veriqo 는 인증을 대신하지 않는다 — 이미 인증된 CLI 를 호출할 뿐이다.',
+          ].join('\n'),
+          stderr,
+          null,
         )
-        return
+      } else {
+        spawnError = e
       }
-      reject(e)
+      // 인터페이스와 스트림을 닫아 소비자가 멈추지 않게 한다.
+      rl?.close()
+      child.stdout?.destroy()
+      child.stderr?.destroy()
+      reject(spawnError)
     })
     // 'close' 는 모든 stdio 가 닫혀야 발생한다. 고아 자식이 파이프를 붙잡으면
     // 오지 않으므로 'exit' 를 쓴다.
@@ -281,25 +301,51 @@ export function runClaude(prompt: string, opts: ClaudeOptions): RunHandle {
   const cancel = async (): Promise<void> => {
     cancelled = true
     if (child.exitCode !== null || child.signalCode !== null) return
+    const killAfter = opts.killAfterMs ?? 5000
+
     // SIGINT 가 턴을 종료시킨다. SIGTERM 은 미완료로 남긴다 (ADR-0010).
     signalGroup('SIGINT')
     // 정리할 시간을 준 뒤에도 살아 있으면 그룹을 강제 종료한다.
-    const timer = setTimeout(() => {
+    const killTimer = setTimeout(() => {
       if (child.exitCode === null && child.signalCode === null) signalGroup('SIGKILL')
-    }, 5000)
+    }, killAfter)
+
+    // **무한 대기하지 않는다.** SIGKILL 후에도 exit 이 오지 않으면 포기하고
+    // 돌아온다 — 취소가 영구 대기하면 대시보드 취소 버튼이 먹통이 된다.
+    // (실측: 부하가 있는 테스트 환경에서 이 대기가 끝나지 않는 경우가 있었다.)
+    let deadline: NodeJS.Timeout | undefined
+    const giveUp = new Promise<void>((resolve) => {
+      deadline = setTimeout(resolve, killAfter * 2 + 1000)
+      // 이 타이머가 프로세스 종료를 막지 않게 한다.
+      deadline.unref?.()
+    })
     try {
-      await exitCode
+      // 프로세스가 error 로 끝났어도 취소는 성공으로 본다 — 이미 죽은 것이다.
+      await Promise.race([exitCode.then(undefined, () => undefined), giveUp])
     } finally {
-      clearTimeout(timer)
-      // 고아 자식이 파이프를 잡고 있어도 readline 이 끝나게 스트림을 닫는다.
+      clearTimeout(killTimer)
+      if (deadline !== undefined) clearTimeout(deadline)
+      // 인터페이스를 먼저 닫는다 — 스트림 destroy 만으로는 이터레이터가 끝나지
+      // 않는 경우가 있다 (실측).
+      rl?.close()
+      // 고아 자식이 파이프를 잡고 있어도 남은 읽기가 끝나게 스트림도 닫는다.
       child.stdout?.destroy()
       child.stderr?.destroy()
     }
   }
 
+  /**
+   * readline 인터페이스. `cancel()` 이 **직접 닫을 수 있어야** 한다.
+   *
+   * 스트림만 `destroy()` 하면 이터레이터가 끝나지 않는 경우가 있다 — 실측으로
+   * `await reading` 이 영구 대기하는 것을 확인했다 (4회 중 1회). 인터페이스를
+   * 닫아야 `for await` 가 확실히 끝난다.
+   */
+  let rl: ReturnType<typeof createInterface> | undefined
+
   async function* iterate(): AsyncIterableIterator<ProviderEvent> {
     if (child.stdout === null) return
-    const rl = createInterface({ input: child.stdout, crlfDelay: Number.POSITIVE_INFINITY })
+    rl = createInterface({ input: child.stdout, crlfDelay: Number.POSITIVE_INFINITY })
     for await (const line of rl) {
       debugLog?.push(line)
       const ev = parseEventLine(line)
@@ -317,9 +363,18 @@ export function runClaude(prompt: string, opts: ClaudeOptions): RunHandle {
       }
       yield ev
     }
+    // spawn 이 실패했으면 그 오류를 올린다. `exitCode` 만 reject 하면 이 경로의
+    // 소비자가 아무 것도 받지 못한 채 끝난다.
+    if (spawnError !== undefined) throw spawnError
+
+    // **취소되면 exitCode 를 기다리지 않는다.** 취소가 이미 정리를 했고, 고아
+    // 자식이 남아 exit 이 오지 않으면 여기서 영구 대기한다 — cancel() 을 유한하게
+    // 만들어도 이 경로가 남아 있으면 소비자가 멈춘다 (실측).
+    if (cancelled) return
+
     const code = await exitCode
-    // 취소(SIGINT)는 정상 종료로 취급한다. 그 외 비정상 종료는 오류다.
-    if (code !== 0 && code !== null && !cancelled) {
+    // 그 외 비정상 종료는 오류다.
+    if (code !== 0 && code !== null) {
       throw new ProviderError(
         `claude 가 비정상 종료했다 (exit ${code}): ${stderr.trim() || '(stderr 없음)'}`,
         stderr,
