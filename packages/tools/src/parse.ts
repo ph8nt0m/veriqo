@@ -95,6 +95,8 @@ export const parseBiome: Parser = (stdout, ctx) => {
       // `lint/suspicious/noDoubleEquals` 를 그대로 룰 id 로 쓴다
       rule: qualifyRule('biome', str(d.category) ?? ''),
     }
+    const col = num(start?.column)
+    if (col !== undefined) item.column = col
     if (endLine !== undefined && endLine !== line) item.endLine = endLine
     out.push(item)
   }
@@ -118,6 +120,8 @@ export const parseRuff: Parser = (stdout, ctx) => {
       message: str(d.message) ?? '',
       rule: qualifyRule('ruff', str(d.code) ?? str(d.name) ?? ''),
     }
+    const col = num(obj(d.location)?.column)
+    if (col !== undefined) item.column = col
     if (endLine !== undefined && endLine !== line) item.endLine = endLine
     const fix = obj(d.fix)
     const suggestion = str(fix?.message)
@@ -145,6 +149,8 @@ export const parseShellcheck: Parser = (stdout, ctx) => {
       message: str(d.message) ?? '',
       rule: qualifyRule('shellcheck', code === undefined ? '' : `SC${code}`),
     }
+    const col = num(d.column)
+    if (col !== undefined) item.column = col
     if (endLine !== undefined && endLine !== line) item.endLine = endLine
     out.push(item)
   }
@@ -160,13 +166,16 @@ export const parseHadolint: Parser = (stdout, ctx) => {
     const line = num(d.line)
     const file = str(d.file)
     if (line === undefined || file === undefined) continue
-    out.push({
+    const item: Diagnostic = {
       file: normalizePath(file, ctx),
       line,
       severity: normalizeSeverity(str(d.level)),
       message: str(d.message) ?? '',
       rule: qualifyRule('hadolint', str(d.code) ?? ''),
-    })
+    }
+    const col = num(d.column)
+    if (col !== undefined) item.column = col
+    out.push(item)
   }
   return out
 }
@@ -180,15 +189,17 @@ export const parseYamllint: Parser = (stdout, ctx) => {
   for (const raw of stdout.split('\n')) {
     const m = /^(.+?):(\d+):(\d+):\s*\[(\w+)]\s*(.*?)(?:\s*\(([^)]+)\))?$/.exec(raw.trim())
     if (m === null) continue
-    const [, file, line, , level, message, rule] = m
+    const [, file, line, column, level, message, rule] = m
     if (file === undefined || line === undefined) continue
-    out.push({
+    const item: Diagnostic = {
       file: normalizePath(file, ctx),
       line: Number.parseInt(line, 10),
       severity: normalizeSeverity(level),
       message: message ?? '',
       rule: qualifyRule('yamllint', rule ?? ''),
-    })
+    }
+    if (column !== undefined) item.column = Number.parseInt(column, 10)
+    out.push(item)
   }
   return out
 }
@@ -212,6 +223,8 @@ export const parseOxlint: Parser = (stdout, ctx) => {
       // `eslint(no-debugger)` 형태로 온다 — 그대로 둔다
       rule: qualifyRule('oxlint', str(d.code) ?? ''),
     }
+    const col = num(span?.column)
+    if (col !== undefined) item.column = col
     const help = str(d.help)
     if (help !== undefined) item.suggestion = help
     out.push(item)
@@ -244,6 +257,8 @@ export const parseEslint: Parser = (stdout, ctx) => {
         message: str(m.message) ?? '',
         rule: qualifyRule('eslint', str(m.ruleId) ?? ''),
       }
+      const col = num(m.column)
+      if (col !== undefined) item.column = col
       if (endLine !== undefined && endLine !== line) item.endLine = endLine
       out.push(item)
     }
@@ -265,13 +280,16 @@ export const parseGolangci: Parser = (stdout, ctx) => {
     const line = num(pos?.Line)
     const file = str(pos?.Filename)
     if (d === undefined || line === undefined || file === undefined) continue
-    out.push({
+    const item: Diagnostic = {
       file: normalizePath(file, ctx),
       line,
       severity: normalizeSeverity(str(d.Severity) ?? 'warning'),
       message: str(d.Text) ?? '',
       rule: qualifyRule('golangci-lint', str(d.FromLinter) ?? ''),
-    })
+    }
+    const col = num(pos?.Column)
+    if (col !== undefined) item.column = col
+    out.push(item)
   }
   return out
 }

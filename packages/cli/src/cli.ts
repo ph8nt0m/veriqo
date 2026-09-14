@@ -33,7 +33,9 @@ const USAGE = `veriqo — 로컬 코드 리뷰
   --model <이름>         기본은 Claude Code 세션 기본 모델
   --dimension <이름>     차원을 골라 돌린다. 여러 번 쓸 수 있다 (기본: 6차원 전부)
   --no-verify            적대적 검증을 끈다. 빠르지만 오탐이 늘어난다
+  --no-static-analysis   린터를 돌리지 않는다. 린터가 잡을 것도 Opus 가 찾아야 한다
   --concurrency <n>      동시에 띄우는 claude 프로세스 수 (기본 4)
+  --cwd <경로>           이 디렉터리의 리포를 리뷰한다 (기본: 현재 디렉터리)
 `
 
 async function main(argv: string[]): Promise<number> {
@@ -72,6 +74,8 @@ async function main(argv: string[]): Promise<number> {
         color: { type: 'boolean' },
         dimension: { type: 'string', multiple: true },
         'no-verify': { type: 'boolean' },
+        'no-static-analysis': { type: 'boolean' },
+        cwd: { type: 'string' },
         concurrency: { type: 'string' },
       },
     })
@@ -98,6 +102,8 @@ async function main(argv: string[]): Promise<number> {
     flags.dimensions = v.dimension.filter((d): d is string => typeof d === 'string')
   }
   if (v['no-verify'] === true) flags.noVerify = true
+  if (v['no-static-analysis'] === true) flags.noStaticAnalysis = true
+  if (typeof v.cwd === 'string') flags.cwd = v.cwd
   if (typeof v.concurrency === 'string') {
     const n = Number.parseInt(v.concurrency, 10)
     if (!Number.isInteger(n) || n < 1) {

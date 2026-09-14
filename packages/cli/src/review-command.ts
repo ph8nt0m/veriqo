@@ -38,6 +38,8 @@ export type ReviewFlags = {
   cwd?: string
   /** 적대적 검증을 끈다. 정밀도를 포기하는 선택이다 */
   noVerify?: boolean
+  /** 정적분석을 끈다 */
+  noStaticAnalysis?: boolean
   concurrency?: number
   dimensions?: string[]
 }
@@ -76,6 +78,13 @@ function progressLine(e: ProgressEvent): string | undefined {
       return undefined // 툴 호출은 너무 잦다. 카운트만 마지막에 낸다
     case 'dimension_done':
       return `${e.dimension} 완료 — finding ${e.findings}개${e.rejected > 0 ? `, 스키마 위반 ${e.rejected}개` : ''}`
+    case 'analysis':
+      return `정적분석 ${e.line}`
+    case 'analysis_done':
+      return e.ran.length === 0 && e.diagnostics === 0
+        ? `정적분석: 돌릴 툴이 없다 (건너뜀 ${e.skipped})`
+        : `정적분석 완료 — ${e.ran.join(', ') || '없음'} · 진단 ${e.diagnostics}개` +
+            `${e.failed > 0 ? `, 실패 ${e.failed}` : ''} (${(e.durationMs / 1000).toFixed(1)}초)`
     case 'verify_start':
       return undefined // 시작만으로는 정보가 없다. 결과에서 한 줄 낸다
     case 'verify_done':
@@ -124,6 +133,7 @@ export async function reviewCommand(flags: ReviewFlags, io: CommandIo): Promise<
       ...(flags.dryRun === true ? { dryRun: true } : {}),
       ...(flags.force === true ? { force: true } : {}),
       ...(flags.noVerify === true ? { verify: false } : {}),
+      ...(flags.noStaticAnalysis === true ? { staticAnalysis: false } : {}),
       ...(flags.concurrency !== undefined ? { concurrency: flags.concurrency } : {}),
       ...(flags.dimensions !== undefined ? { dimensions: parseDimensions(flags.dimensions) } : {}),
       ...(flags.model !== undefined ? { model: flags.model } : {}),

@@ -17,6 +17,12 @@ export type Diagnostic = {
   line: number
   /** 여러 줄에 걸치면 끝 줄. 없으면 line 과 같다 */
   endLine?: number
+  /**
+   * 1-indexed 열. 같은 줄의 서로 다른 위반을 구별하는 데 쓴다 —
+   * 실측: 한 줄에 `$HOME` 과 `$1` 이 있으면 ShellCheck 가 SC2086 을 두 번 낸다.
+   * 열이 없으면 중복 제거가 둘을 하나로 합쳐 진짜 지적을 잃는다.
+   */
+  column?: number
   severity: Severity
   message: string
   /** `eslint:no-unused-vars` 처럼 툴 접두사를 붙인다 — 출처를 잃지 않는다 */
@@ -75,7 +81,7 @@ export function dedupeDiagnostics(diagnostics: readonly Diagnostic[]): Diagnosti
   const seen = new Set<string>()
   const out: Diagnostic[] = []
   for (const d of diagnostics) {
-    const key = `${d.file}:${d.line}:${d.rule}:${d.message}`
+    const key = `${d.file}:${d.line}:${d.column ?? ''}:${d.rule}:${d.message}`
     if (seen.has(key)) continue
     seen.add(key)
     out.push(d)

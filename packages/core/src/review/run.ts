@@ -35,6 +35,7 @@ import {
 } from '../prompt/assemble.js'
 import { REVIEW_TOOL_POLICY, runClaude } from '../provider/claude.js'
 import { didNoWork, type ProviderEvent } from '../provider/events.js'
+import { runStaticAnalysis } from './analyze.js'
 import { languageInstruction } from './language.js'
 import { Semaphore } from './pool.js'
 import { parseReviewOutput, REVIEW_OUTPUT_SCHEMA, toFinding } from './schema.js'
@@ -97,6 +98,13 @@ export type ReviewRequest = {
   verify?: boolean
   /** 동시 `claude` 프로세스 수. 기본 4 */
   concurrency?: number
+  /**
+   * 정적분석을 먼저 돌려 진단을 컨텍스트에 넣을지 (ADR-0005 2계층). 기본 true.
+   *
+   * 끄면 린터가 잡을 수 있는 것까지 Opus 가 찾아야 하고, 린터가 이미 잡은 것을
+   * 리뷰어가 중복 지적한다.
+   */
+  staticAnalysis?: boolean
 }
 
 export type ProgressEvent =
@@ -105,6 +113,15 @@ export type ProgressEvent =
   | { kind: 'dimension_start'; dimension: Dimension; prefixHash: string }
   | { kind: 'tool'; dimension: Dimension; name: string }
   | { kind: 'dimension_done'; dimension: Dimension; findings: number; rejected: number }
+  | { kind: 'analysis'; line: string }
+  | {
+      kind: 'analysis_done'
+      diagnostics: number
+      ran: readonly string[]
+      skipped: number
+      failed: number
+      durationMs: number
+    }
   | { kind: 'verify_start'; findingId: string; file: string }
   | {
       kind: 'verify_done'
@@ -250,7 +267,35 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     engineVersion: `${ENGINE_VERSION}:${[...dimensions].sort().join('+')}`,
   })
 
-  const pack: ContextPack = { files, rules, referenceDocs: [], linterDiagnostics: [] }
+  // **값싼 경로를 먼저 쓴다** (ADR-0005). 진단을 컨텍스트에 넣어 리뷰어가
+  // 같은 것을 다시 지적하지 않게 한다.
+  const analysis =
+    req.staticAnalysis === false || req.dryRun === true
+      ? undefined
+      : await runStaticAnalysis({
+          repoRoot: req.cwd,
+          files,
+          config: req.config,
+          ...(req.concurrency !== undefined ? { concurrency: req.concurrency } : {}),
+          onProgress: (line) => req.onProgress?.({ kind: 'analysis', line }),
+        })
+  if (analysis !== undefined) {
+    req.onProgress?.({
+      kind: 'analysis_done',
+      diagnostics: analysis.diagnostics.length,
+      ran: analysis.ran,
+      skipped: analysis.skipped.length,
+      failed: analysis.failed.length,
+      durationMs: analysis.durationMs,
+    })
+  }
+
+  const pack: ContextPack = {
+    files,
+    rules,
+    referenceDocs: [],
+    linterDiagnostics: analysis?.diagnostics ?? [],
+  }
   const sysPrompt = systemPrompt(req.config)
 
   // dryRun 은 DB 를 건드리지 않는다 — 프롬프트만 보여주는 모드다.

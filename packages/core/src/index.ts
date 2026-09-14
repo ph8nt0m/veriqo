@@ -111,6 +111,13 @@ export {
   type RetryCategory,
 } from './provider/events.js'
 
+export {
+  type AnalyzeOptions,
+  changedLineNumbers,
+  runStaticAnalysis,
+  type StaticAnalysisResult,
+  toolProfile,
+} from './review/analyze.js'
 export { languageInstruction } from './review/language.js'
 export { mapPool, Semaphore } from './review/pool.js'
 export {

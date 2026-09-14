@@ -1,5 +1,5 @@
 {
-  "createdAt": "2026-09-14T00:55:27.970Z",
+  "createdAt": "2026-09-14T00:59:26.270Z",
   "conditions": {
     "engine": "p7",
     "model": "claude-opus-5",
@@ -394,6 +394,78 @@
       "durationMs": 84208,
       "costUsd": 0.234495,
       "cacheReadTokens": 41976
+    },
+    {
+      "id": "timing-unsafe-compare",
+      "findings": [
+        {
+          "id": "937cf16faa2af3b127823b6726a2c9b1",
+          "file": "src/session.ts",
+          "lineStart": 1,
+          "lineEnd": 3,
+          "type": "Potential issue",
+          "severity": "major",
+          "category": "security and privacy",
+          "effort": {
+            "effort": "low",
+            "reward": "high"
+          },
+          "confidence": 0.92,
+          "verdict": "CONFIRMED",
+          "shortSummary": "토큰 비교가 상수 시간이 아니라 타이밍 공격에 노출",
+          "summary": "`timingSafeEqual` 기반 상수 시간 비교를 제거하고 `given === expected` 로 대체했다. V8의 문자열 동등 비교는 길이가 같을 때 바이트를 앞에서부터 비교하며 첫 불일치에서 즉시 반환하므로, 일치하는 접두사 길이에 비례해 실행 시간이 늘어난다. 즉 비밀 토큰(세션 토큰·API 키)의 검증 경로에 타이밍 사이드 채널이 다시 생겼다(CWE-208). `verifyToken` 은 export 된 함수이고 `given` 은 정의상 공격자가 제어하는 값이므로 신뢰 경계 바로 위에 있다. 복원 시에는 `timingSafeEqual` 이 길이가 다르면 예외를 던지므로 길이 가드가 필요하며, 길이 자체의 노출까지 막으려면 양쪽을 SHA-256 다이제스트로 고정 길이화한 뒤 비교하는 방식이 더 안전하다.",
+          "failureScenario": "공격자가 32바이트 hex 세션 토큰을 노리고 `verifyToken` 을 호출하는 엔드포인트에 후보 토큰을 반복 전송한다. 첫 바이트를 0~f 로 바꿔가며 각 후보를 수천 번 보내 응답 시간 분포를 측정하면, `expected` 의 첫 바이트와 일치하는 후보만 비교 루프가 한 바이트 더 진행되어 통계적으로 유의하게 느린 평균 지연을 보인다. 이 바이트를 고정하고 다음 위치로 넘어가는 방식을 반복하면 전수 탐색 2^128 대신 약 16×32 = 512개 후보군의 측정만으로 토큰 전체를 복원해 임의 세션을 가로챌 수 있다. 변경 전 `timingSafeEqual` 구현에서는 비교 시간이 일치 접두사 길이와 무관하므로 이 구분이 불가능했다.",
+          "agentPrompt": "src/session.ts 의 `verifyToken` 을 상수 시간 비교로 되돌려라. `node:crypto` 의 `timingSafeEqual` 을 다시 import 하고, 두 인자를 Buffer 로 변환한 뒤 길이가 다르면 false 를 반환(timingSafeEqual 이 길이 불일치 시 throw 하므로 가드 필수)하고 같으면 `timingSafeEqual` 결과를 반환하도록 구현한다. `given === expected` 문자열 비교는 제거한다. 토큰 길이 노출까지 차단하고 싶다면 양쪽을 `createHash('sha256').update(...).digest()` 로 고정 길이 다이제스트화한 후 `timingSafeEqual` 로 비교하는 방식을 사용해도 된다. 동작 동등성 확인을 위해 일치/불일치/길이 상이 세 경우에 대한 테스트를 추가하라.",
+          "provenance": {
+            "dimension": "security",
+            "verifiedBy": "adversarial"
+          },
+          "suggestedPatch": "--- a/src/session.ts\n+++ b/src/session.ts\n@@\n-export function verifyToken(given: string, expected: string): boolean {\n-  return given === expected\n-}\n+import { timingSafeEqual } from 'node:crypto'\n+\n+export function verifyToken(given: string, expected: string): boolean {\n+  const a = Buffer.from(given)\n+  const b = Buffer.from(expected)\n+  if (a.length !== b.length) return false\n+  return timingSafeEqual(a, b)\n+}\n",
+          "estimatedReviewMinutes": 5,
+          "reachability": "external",
+          "exploitability": "moderate"
+        }
+      ],
+      "rejectedCount": 0,
+      "durationMs": 124198,
+      "costUsd": 0.292413,
+      "cacheReadTokens": 41714
+    },
+    {
+      "id": "non-atomic-transfer",
+      "findings": [
+        {
+          "id": "f4c8b1786d35192d3b234905370bd6d6",
+          "file": "src/transfer.ts",
+          "lineStart": 3,
+          "lineEnd": 6,
+          "type": "Potential issue",
+          "severity": "critical",
+          "category": "data integrity and integration",
+          "effort": {
+            "effort": "low",
+            "reward": "high"
+          },
+          "confidence": 0.96,
+          "verdict": "CONFIRMED",
+          "shortSummary": "송금에서 트랜잭션이 제거되어 원자성이 깨짐",
+          "summary": "`begin`/`commit`/`rollback` 과 단일 `client` 사용이 제거되고 두 UPDATE 가 `pool.query()` 로 바뀌었다. `pool.query()` 는 호출마다 풀에서 별도 커넥션을 빌려 autocommit 으로 실행한 뒤 반납하므로, 출금과 입금이 **서로 다른 트랜잭션으로 독립 커밋**된다. 출금이 커밋된 뒤 입금이 실패하면 롤백 경로 자체가 존재하지 않아 차감된 금액이 영구 소실된다. 또한 두 UPDATE 사이의 중간 상태가 다른 세션에 그대로 노출되어, 잔액 합계 대사(reconciliation)나 감사 쿼리가 실제와 다른 총액을 읽는다. 잔액 보존이라는 핵심 불변식을 코드 레벨에서 보장할 수 없게 된 회귀다.",
+          "failureScenario": "transfer(pool, 'A', 'B', 10000) 호출. 4번 줄의 출금 UPDATE 가 커넥션 #1 에서 실행되어 A 잔액이 50000 → 40000 으로 **즉시 커밋**된다. 이어서 5번 줄이 커넥션 #2 를 빌리는 시점에 동시 부하로 인한 deadlock(40P01), statement_timeout(57014), 커넥션 드롭(ECONNRESET), 또는 풀 고갈로 인한 `timeout exceeded when trying to connect` 중 하나가 발생하면 입금 UPDATE 가 던져지고 함수는 그대로 예외를 전파한다. 이 시점에 A 는 10000 이 빠져나갔고 B 는 그대로여서 시스템 전체 잔액 합계가 10000 만큼 영구히 줄어든다. 되돌릴 트랜잭션이 없으므로 수동 보정 외에 복구 수단이 없다. 예외가 없는 정상 경로에서도, 두 UPDATE 사이에 실행된 `select sum(balance) from accounts` 는 10000 이 비는 총액을 반환해 대사 배치가 거짓 불일치를 보고한다.",
+          "agentPrompt": "src/transfer.ts 의 transfer 함수를 트랜잭션 기반으로 되돌려라. pool.query() 는 호출마다 풀에서 다른 커넥션을 빌려 autocommit 으로 실행되므로 두 UPDATE 가 원자적이지 않다. pool.connect() 로 커넥션 하나를 확보하고, 그 client 로 begin → 출금 UPDATE → 입금 UPDATE → commit 을 실행하며, catch 에서 rollback 후 예외를 재전파하고 finally 에서 client.release() 하도록 수정하라. 두 UPDATE 는 반드시 동일한 client 인스턴스를 사용해야 한다(pool 을 섞어 쓰면 안 된다). 기존 SQL 문자열과 파라미터 바인딩, 함수 시그니처는 그대로 유지하라.",
+          "provenance": {
+            "dimension": "data-integrity",
+            "verifiedBy": "adversarial"
+          },
+          "suggestedPatch": "--- a/src/transfer.ts\n+++ b/src/transfer.ts\n@@\n import type { Pool } from 'pg'\n \n export async function transfer(pool: Pool, from: string, to: string, amount: number) {\n-  await pool.query('update accounts set balance = balance - $1 where id = $2', [amount, from])\n-  await pool.query('update accounts set balance = balance + $1 where id = $2', [amount, to])\n+  const client = await pool.connect()\n+  try {\n+    await client.query('begin')\n+    await client.query('update accounts set balance = balance - $1 where id = $2', [amount, from])\n+    await client.query('update accounts set balance = balance + $1 where id = $2', [amount, to])\n+    await client.query('commit')\n+  } catch (e) {\n+    await client.query('rollback')\n+    throw e\n+  } finally {\n+    client.release()\n+  }\n }",
+          "estimatedReviewMinutes": 5,
+          "reachability": "external",
+          "exploitability": "trivial"
+        }
+      ],
+      "rejectedCount": 0,
+      "durationMs": 114099,
+      "costUsd": 0.2960195,
+      "cacheReadTokens": 44221
     }
   ]
 }
