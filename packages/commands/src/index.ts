@@ -9,6 +9,14 @@
  */
 
 export {
+  type AutoReviewInput,
+  type AutoReviewState,
+  autoReviewState,
+  type IgnoreSnapshot,
+  ignoreLines,
+  resumeDecision,
+} from './autoreview.js'
+export {
   type CommentLike,
   type Detected,
   type DetectOptions,
