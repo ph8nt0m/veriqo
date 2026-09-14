@@ -1,5 +1,7 @@
 node_modules/
 dist/
+# tsc 는 대시보드의 타입만 검사한다. 그 출력은 산출물이 아니다.
+.tsbuild/
 *.tsbuildinfo
 .veriqo/cache/
 coverage/

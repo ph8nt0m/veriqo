@@ -3,16 +3,27 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "Change Stack UI (React + Vite)",
+  "description": "Change Stack UI — 티어 A 대시보드 (React + Vite)",
   "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
-    }
+    "./static": "./dist/index.html"
   },
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
   "files": [
     "dist"
-  ]
+  ],
+  "dependencies": {
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@veriqo/core": "workspace:*",
+    "@vitejs/plugin-react": "^6.1.1",
+    "vite": "^8.3.0"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build:ui": "vite build",
+    "preview": "vite preview"
+  }
 }

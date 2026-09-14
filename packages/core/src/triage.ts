@@ -135,22 +135,33 @@ export type ReadinessInput = {
    * 리뷰 런 결과. **`success` 만 findings 를 생산한다** — 나머지는 "아무것도
    * 말해주지 않았다"이고 그때의 조용한 화면은 좋은 소식이 아니다.
    */
-  runStatus: RunStatus
+  runStatus: ViewStatus
   /** 게이트가 보류한 수. 많으면 판단 근거가 부족하다 */
   heldCount?: number
   /** 정적분석이 실제로 돌았나 */
   toolsRan?: number
 }
 
-/** 리뷰 런 결과 5상태 (ADR-0020) */
+/** 리뷰 런 **결과** 5상태 (ADR-0020). `running` 은 결과가 아니므로 여기 없다 */
 export type RunStatus = 'success' | 'skipped' | 'error' | 'rate_limited' | 'cancelled'
 
-export const RUN_STATUS_LABEL: Record<RunStatus, string> = {
+/**
+ * 화면에 보이는 상태 = 결과 5상태 + **진행 중**.
+ *
+ * DB 는 `running` 을 갖는다 (store 의 `ReviewStatus`). 대시보드는 진행 중인
+ * 리뷰도 열 수 있으므로 판단 함수가 이 6번째 값을 받아야 한다. 데몬이 `running`
+ * 을 `RunStatus` 로 캐스팅하고 있었고, 그 결과 rationale 이
+ * `리뷰가 undefined 로 끝났다` 가 됐다 — 상태 어휘를 좁게 잡은 대가였다.
+ */
+export type ViewStatus = RunStatus | 'running'
+
+export const RUN_STATUS_LABEL: Record<ViewStatus, string> = {
   success: '완료',
   skipped: '건너뜀',
   error: '오류',
   rate_limited: '한도 초과',
   cancelled: '취소',
+  running: '진행 중',
 }
 
 /**
@@ -159,8 +170,24 @@ export const RUN_STATUS_LABEL: Record<RunStatus, string> = {
  * 이 구분을 UI 가 흐리면 사용자가 조용한 화면을 "문제 없음"으로 읽는다 —
  * 리뷰 도구의 가장 위험한 실패 양식이다.
  */
-export function producedFindings(status: RunStatus): boolean {
+export function producedFindings(status: ViewStatus): boolean {
   return status === 'success'
+}
+
+/**
+ * `로` / `으로` 를 고른다. 받침이 없거나 ㄹ 이면 `로`, 그 밖에는 `으로`.
+ *
+ * 문자열 보간으로 한국어 문장을 만들면 조사가 틀린다 — 실측에서 `리뷰가 건너뜀
+ * 로 끝났다` 가 화면에 떴다. 사용자에게 보이는 문장이므로 규칙을 코드로 둔다.
+ */
+export function ro(word: string): string {
+  const last = word.at(-1) ?? ''
+  const code = last.charCodeAt(0)
+  // 한글 음절 영역이 아니면 판단할 근거가 없다. `로` 로 둔다.
+  if (Number.isNaN(code) || code < 0xac00 || code > 0xd7a3) return '로'
+  const jongseong = (code - 0xac00) % 28
+  // 0 = 받침 없음, 8 = ㄹ
+  return jongseong === 0 || jongseong === 8 ? '로' : '으로'
 }
 
 const severityForDriver = (s: Severity): 'critical' | 'major' | 'minor' =>
@@ -188,7 +215,10 @@ export function mergeReadiness(input: ReadinessInput): MergeReadiness {
       band: 'Caution',
       confidence: 'low',
       drivers,
-      rationale: `리뷰가 ${RUN_STATUS_LABEL[input.runStatus]} 로 끝났다 — 이 화면은 "문제 없음"이 아니라 "아무것도 말해주지 않았다"다`,
+      rationale:
+        input.runStatus === 'running'
+          ? '리뷰가 아직 진행 중이다 — 지금 보이는 것은 최종 결과가 아니다'
+          : `리뷰가 ${RUN_STATUS_LABEL[input.runStatus]}${ro(RUN_STATUS_LABEL[input.runStatus])} 끝났다 — 이 화면은 "문제 없음"이 아니라 "아무것도 말해주지 않았다"다`,
     }
   }
 

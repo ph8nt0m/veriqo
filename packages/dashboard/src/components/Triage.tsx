@@ -1,0 +1,125 @@
+import type { JSX } from 'react'
+import { percent, shortenPath } from '../format'
+import type { Triaged, TriageSection, ViewableFinding } from '../types'
+import { SECTION_HINT, SECTION_LABEL, TRIAGE_ORDER } from '../vocab'
+import { CategoryTag, EffortTag, SeverityText, Tag, TypeTag } from './atoms'
+
+/**
+ * Needs your attention — **4 섹션, triage 순서**.
+ *
+ * severity 순서가 아니다. `pending` 은 severity 가 높아도 **작업이 아니라 확인
+ * 대상**이다 — 검증이 실행 경로를 확정하지 못했으므로 "고쳐라"가 아니라
+ * "확인하라"다. 이 구분이 pending 섹션의 존재 이유다.
+ *
+ * **빈 섹션도 렌더한다.** 4개가 항상 보여야 사용자가 "Blockers 가 없다"와
+ * "Blockers 섹션이 화면에 없다"를 구분할 수 있다.
+ */
+export function Triage({
+  triaged,
+  selectedId,
+  onSelect,
+}: {
+  triaged: Triaged
+  selectedId?: string | undefined
+  onSelect: (id: string) => void
+}): JSX.Element {
+  return (
+    <div>
+      <h2 className="section-title">NEEDS YOUR ATTENTION</h2>
+      {TRIAGE_ORDER.map((section) => (
+        <Section
+          key={section}
+          section={section}
+          findings={triaged[section] as ViewableFinding[]}
+          selectedId={selectedId}
+          onSelect={onSelect}
+        />
+      ))}
+    </div>
+  )
+}
+
+function Section({
+  section,
+  findings,
+  selectedId,
+  onSelect,
+}: {
+  section: TriageSection
+  findings: ViewableFinding[]
+  selectedId?: string | undefined
+  onSelect: (id: string) => void
+}): JSX.Element {
+  const empty = findings.length === 0
+  return (
+    <section className={empty ? 'section empty' : 'section'} aria-label={SECTION_LABEL[section]}>
+      <header className="section-head">
+        <span className="section-name">{SECTION_LABEL[section]}</span>
+        <span className="section-count">{findings.length}</span>
+        <span className="section-hint">{SECTION_HINT[section]}</span>
+      </header>
+      {empty ? (
+        <div className="more">없다</div>
+      ) : (
+        findings.map((f) => (
+          <FindingRow
+            key={f.id}
+            finding={f}
+            selected={f.id === selectedId}
+            onSelect={() => onSelect(f.id)}
+          />
+        ))
+      )}
+    </section>
+  )
+}
+
+function FindingRow({
+  finding,
+  selected,
+  onSelect,
+}: {
+  finding: ViewableFinding
+  selected: boolean
+  onSelect: () => void
+}): JSX.Element {
+  const lines =
+    finding.lineStart === finding.lineEnd
+      ? `${finding.lineStart}`
+      : `${finding.lineStart}-${finding.lineEnd}`
+  return (
+    <button
+      type="button"
+      className="finding"
+      aria-current={selected}
+      onClick={onSelect}
+      data-finding-id={finding.id}
+    >
+      <SeverityText severity={finding.severity} />
+      <span className="finding-main">
+        <span className="finding-sum">{finding.shortSummary}</span>
+        <span className="finding-meta">
+          <span title={finding.file}>
+            {shortenPath(finding.file)}:{lines}
+          </span>
+          <span>{percent(finding.confidence)}</span>
+          <span>{finding.provenance.dimension}</span>
+        </span>
+      </span>
+      <span className="finding-tags">
+        {/* PLAUSIBLE 은 확인 대상이라는 표시다. CONFIRMED 에는 배지를 붙이지 않는다 —
+            모든 행에 배지가 있으면 아무 행도 눈에 띄지 않는다. */}
+        {finding.verdict === 'PLAUSIBLE' && (
+          <Tag tone="plausible" title="검증이 실행 경로를 확정하지 못했다">
+            plausible
+          </Tag>
+        )}
+        {finding.resolved === true && <Tag tone="resolved">해결됨</Tag>}
+        {finding.outdated === true && <Tag tone="outdated">오래됨</Tag>}
+        <TypeTag type={finding.type} />
+        <CategoryTag category={finding.category} />
+        <EffortTag effort={finding.effort} />
+      </span>
+    </button>
+  )
+}

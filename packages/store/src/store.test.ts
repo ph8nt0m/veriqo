@@ -1,12 +1,14 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { eq } from 'drizzle-orm'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { appliedMigrations, closeDb, type Db, openDb, SCHEMA_VERSION } from './db.js'
 import {
   activeFindings,
   cancelStaleRunning,
   dismissFinding,
+  findingCounts,
   findReusable,
   finishReview,
   isDismissed,
@@ -14,6 +16,7 @@ import {
   precisionStats,
   prune,
   recentReviews,
+  repoSummaries,
   saveFindings,
   saveRejected,
   startReview,
@@ -88,6 +91,102 @@ describe('마이그레이션', () => {
     const mode = db.$client.pragma('journal_mode', { simple: true })
     expect(String(mode).toLowerCase()).toBe('wal')
     expect(db.$client.pragma('foreign_keys', { simple: true })).toBe(1)
+  })
+})
+
+describe('근거 카운터 (마이그레이션 2)', () => {
+  it('toolsRan·heldCount 를 기록하고 읽는다', () => {
+    // merge readiness 의 confidence 가 이 두 값에 기댄다. 기록하지 않으면
+    // 대시보드가 정적분석이 돌았을 때도 "근거가 얕다"를 영구히 말한다.
+    const { review: r } = startReview(db, review())
+    finishReview(db, r.id, { status: 'success', toolsRan: 3, heldCount: 2 })
+    const row = db.select().from(reviews).where(eq(reviews.id, r.id)).get()
+    expect(row?.toolsRan).toBe(3)
+    expect(row?.heldCount).toBe(2)
+  })
+
+  it('주지 않으면 null 로 남는다 — 0 으로 추측하지 않는다', () => {
+    // "0개 돌았다"와 "모른다"는 다른 말이다.
+    const { review: r } = startReview(db, review())
+    finishReview(db, r.id, { status: 'error' })
+    const row = db.select().from(reviews).where(eq(reviews.id, r.id)).get()
+    expect(row?.toolsRan).toBeNull()
+    expect(row?.heldCount).toBeNull()
+  })
+})
+
+describe('최근 리뷰 정렬', () => {
+  it('같은 초에 들어온 런도 최신이 먼저다', () => {
+    // startedAt 은 초 단위다. 타이를 id 로 깨지 않으면 SQLite 가 오래된 것부터
+    // 돌려주고, 대시보드가 `[0]` 을 "가장 최근"으로 고르므로 옛 런이 열린다.
+    const ids: number[] = []
+    for (let i = 0; i < 5; i += 1) {
+      ids.push(startReview(db, review({ reviewKey: `key-${i}` })).review.id)
+    }
+    const got = recentReviews(db, 'github.com/acme/app').map((r) => r.id)
+    expect(got).toEqual([...ids].reverse())
+  })
+
+  it('startedAt 이 다르면 그것이 우선이다', () => {
+    const older = startReview(db, review({ reviewKey: 'old' })).review
+    const newer = startReview(db, review({ reviewKey: 'new' })).review
+    // 옛 런의 시각을 미래로 밀면 그것이 먼저 와야 한다.
+    db.update(reviews)
+      .set({ startedAt: newer.startedAt + 100 })
+      .where(eq(reviews.id, older.id))
+      .run()
+    expect(recentReviews(db, 'github.com/acme/app').map((r) => r.id)).toEqual([older.id, newer.id])
+  })
+})
+
+describe('리뷰별 severity 분포 (목록 화면)', () => {
+  it('severity 로 쪼개 센다', () => {
+    const { review: r } = startReview(db, review())
+    saveFindings(db, [
+      finding({ id: 'a', reviewId: r.id, severity: 'critical' }),
+      finding({ id: 'b', reviewId: r.id, severity: 'critical' }),
+      finding({ id: 'c', reviewId: r.id, severity: 'minor' }),
+    ])
+    const counts = findingCounts(db, [r.id])
+    const crit = counts.find((c) => c.severity === 'critical')
+    expect(crit?.count).toBe(2)
+    expect(counts.find((c) => c.severity === 'minor')?.count).toBe(1)
+  })
+
+  it('무시한 finding 은 세지 않는다 — activeFindings 와 같은 규칙이다', () => {
+    const { review: r } = startReview(db, review())
+    saveFindings(db, [
+      finding({ id: 'a', reviewId: r.id, severity: 'major' }),
+      finding({ id: 'b', reviewId: r.id, severity: 'major' }),
+    ])
+    dismissFinding(db, { findingId: 'a', repoId: 'github.com/acme/app' })
+    expect(findingCounts(db, [r.id])).toEqual([{ reviewId: r.id, severity: 'major', count: 1 }])
+  })
+
+  it('빈 입력에 쿼리를 날리지 않는다', () => {
+    expect(findingCounts(db, [])).toEqual([])
+  })
+})
+
+describe('리포 요약 (대시보드 선택기)', () => {
+  it('리포별 개수·마지막 상태를 최근 순으로 준다', () => {
+    const { review: a } = startReview(db, review({ reviewKey: 'k1', repoId: 'r/one' }))
+    finishReview(db, a.id, { status: 'success' })
+    startReview(db, review({ reviewKey: 'k2', repoId: 'r/one' }))
+    const { review: c } = startReview(db, review({ reviewKey: 'k3', repoId: 'r/two' }))
+    finishReview(db, c.id, { status: 'error' })
+
+    const sums = repoSummaries(db)
+    const one = sums.find((s) => s.repoId === 'r/one')
+    const two = sums.find((s) => s.repoId === 'r/two')
+    expect(one?.reviews).toBe(2)
+    expect(two?.reviews).toBe(1)
+    // 마지막 런이 error 였다는 것이 목록에서 보여야 한다 (ADR-0020).
+    expect(two?.lastStatus).toBe('error')
+  })
+
+  it('리뷰가 없으면 빈 목록이다', () => {
+    expect(repoSummaries(db)).toEqual([])
   })
 })
 

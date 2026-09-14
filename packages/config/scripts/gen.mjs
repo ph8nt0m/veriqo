@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 공식 스키마를 재다운로드하고 TS 타입을 생성한다. 스키마 값을 손으로 전사하지 않는다 (ADR-0006).
-import { writeFile, readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { compile } from 'json-schema-to-typescript'
@@ -16,7 +16,9 @@ if (process.argv.includes('--fetch')) {
   const next = JSON.stringify(await res.json(), null, 2)
   const prev = await readFile(schemaPath, 'utf8').catch(() => '')
   await writeFile(schemaPath, `${next}\n`)
-  console.log(next === prev.trimEnd() ? '스키마 변경 없음' : '⚠️  스키마가 변경되었다 — diff를 확인하라')
+  console.log(
+    next === prev.trimEnd() ? '스키마 변경 없음' : '⚠️  스키마가 변경되었다 — diff를 확인하라',
+  )
 }
 
 const schema = JSON.parse(await readFile(schemaPath, 'utf8'))

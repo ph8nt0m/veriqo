@@ -223,6 +223,16 @@ const MIGRATIONS: Migration[] = [
       'CREATE INDEX IF NOT EXISTS transcripts_review ON agent_transcripts (review_id)',
     ],
   },
+  {
+    version: 2,
+    name: 'review_evidence_counters',
+    // merge readiness 의 confidence 는 "근거를 얼마나 봤나"에 달려 있다.
+    // 이 두 값을 기록하지 않으면 대시보드가 매번 근거 없음으로 판정한다.
+    up: [
+      'ALTER TABLE reviews ADD COLUMN tools_ran INTEGER',
+      'ALTER TABLE reviews ADD COLUMN held_count INTEGER',
+    ],
+  },
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)?.version ?? 0

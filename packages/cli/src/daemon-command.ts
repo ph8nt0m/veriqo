@@ -11,7 +11,11 @@ import type { CommandIo } from './review-command.js'
 export type DaemonFlags = {
   port?: number
   host?: string
-  /** 정적 자산 디렉터리 (대시보드 빌드 결과) */
+  /**
+   * 정적 자산 디렉터리 (대시보드 빌드 결과).
+   * 주지 않으면 번들된 대시보드를 찾는다 — 플래그를 기억해야 하는 UI 는
+   * 없는 UI 와 같다.
+   */
   staticDir?: string
 }
 
@@ -29,6 +33,7 @@ export async function daemonCommand(flags: DaemonFlags, io: CommandIo): Promise<
     onLog: (l) => io.stderr(l),
   })
   io.stdout(`${baseUrl(handle.info)} 에서 대기 중 — Ctrl+C 로 종료`)
+  io.stdout('브라우저에서 위 주소를 열면 대시보드가 뜬다.')
 
   // 종료 신호에 기록을 지운다. 안 지우면 CLI 가 죽은 데몬에 붙으려 한다.
   const stop = (): void => {

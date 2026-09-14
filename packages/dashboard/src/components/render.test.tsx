@@ -1,0 +1,346 @@
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, it } from 'vitest'
+import type { MergeReadiness, ReviewListItem, Triaged, ViewableFinding, ViewStatus } from '../types'
+import { Banner } from './Banner'
+import { Detail, diffClass } from './Detail'
+import { Empty } from './Empty'
+import { Filters } from './Filters'
+import { Readiness } from './Readiness'
+import { Runs } from './Runs'
+import { Triage } from './Triage'
+
+/**
+ * 표시 컴포넌트를 서버 렌더해 **런타임 크래시를 브라우저 없이 잡는다.**
+ *
+ * jsdom 을 붙이지 않는 이유: 여기서 확인하려는 것은 상호작용이 아니라
+ * "빠진 필드나 undefined 접근으로 트리가 터지지 않는가"다. 정적 렌더가 그것을
+ * 잡고, 상호작용 로직은 `select.ts`·`route.ts`·`api.ts` 에서 순수 함수로 검사한다.
+ */
+
+const finding = (over: Partial<ViewableFinding> = {}): ViewableFinding =>
+  ({
+    id: 'f1',
+    file: 'packages/core/src/review/run.ts',
+    lineStart: 712,
+    lineEnd: 719,
+    type: 'Potential issue',
+    severity: 'critical',
+    category: 'security and privacy',
+    effort: { effort: 'low', reward: 'high' },
+    confidence: 0.92,
+    verdict: 'CONFIRMED',
+    shortSummary: 'CSRF 토큰이 타이밍 안전 비교를 쓰지 않는다',
+    summary: '토큰 비교가 === 이므로 응답 시간이 달라진다',
+    failureScenario: '토큰 후보를 반복 전송하면 응답 시간 차이로 앞 바이트를 알아낼 수 있다',
+    agentPrompt: 'timingSafeEqual 로 바꾸라',
+    provenance: { dimension: 'security' },
+    ...over,
+  }) as ViewableFinding
+
+const triaged = (over: Partial<Triaged> = {}): Triaged => ({
+  blockers: [],
+  highPriority: [],
+  pending: [],
+  advisory: [],
+  ...over,
+})
+
+const readiness = (over: Partial<MergeReadiness> = {}): MergeReadiness => ({
+  band: 'Blocked',
+  confidence: 'medium',
+  drivers: [
+    { severity: 'critical', status: 'open', summary: '토큰 비교', findingId: 'f1' },
+    { severity: 'minor', status: 'superseded', summary: '삼항 연산자', findingId: 'f2' },
+  ],
+  rationale: 'critical 1개가 머지를 막는다',
+  ...over,
+})
+
+const noop = (): void => {}
+
+describe('배너 렌더', () => {
+  it('success 는 아무것도 그리지 않는다', () => {
+    expect(renderToStaticMarkup(<Banner status="success" />)).toBe('')
+  })
+
+  it('나머지 다섯 상태가 모두 렌더된다', () => {
+    for (const s of ['error', 'skipped', 'rate_limited', 'cancelled', 'running'] as ViewStatus[]) {
+      const html = renderToStaticMarkup(<Banner status={s} statusDetail="상세" />)
+      expect(html, s).toContain('banner')
+      expect(html, s).toContain('상세')
+    }
+  })
+
+  it('실패한 런의 배너는 alert 로 알린다 — 진행 중은 status 다', () => {
+    expect(renderToStaticMarkup(<Banner status="error" />)).toContain('role="alert"')
+    expect(renderToStaticMarkup(<Banner status="running" />)).toContain('role="status"')
+  })
+})
+
+describe('readiness 렌더', () => {
+  it('밴드·confidence·rationale·drivers 를 모두 그린다', () => {
+    const html = renderToStaticMarkup(<Readiness readiness={readiness()} />)
+    expect(html).toContain('Blocked')
+    expect(html).toContain('confidence medium')
+    expect(html).toContain('머지를 막는다')
+    expect(html).toContain('superseded')
+  })
+
+  it('confidence 가 무엇을 수식하는지 적는다', () => {
+    const html = renderToStaticMarkup(
+      <Readiness readiness={readiness({ band: 'Ready', confidence: 'low' })} />,
+    )
+    // low-confidence Ready 를 "괜찮다"로 읽게 두면 안 된다.
+    expect(html).toContain('근거')
+  })
+
+  it('drivers 가 없어도 터지지 않는다', () => {
+    expect(renderToStaticMarkup(<Readiness readiness={readiness({ drivers: [] })} />)).toContain(
+      'Blocked',
+    )
+  })
+
+  it('drivers 가 많으면 접고 나머지 수를 적는다', () => {
+    const many = Array.from({ length: 9 }, (_, i) => ({
+      severity: 'minor' as const,
+      status: 'open' as const,
+      summary: `d${i}`,
+      findingId: `f${i}`,
+    }))
+    expect(renderToStaticMarkup(<Readiness readiness={readiness({ drivers: many })} />)).toContain(
+      '그 밖에 3개',
+    )
+  })
+})
+
+describe('필터 렌더', () => {
+  it('버킷과 토글을 그리고 숨긴 수를 적는다', () => {
+    const html = renderToStaticMarkup(
+      <Filters
+        buckets={[
+          { severity: 'critical', count: 2 },
+          { severity: 'minor', count: 5 },
+        ]}
+        total={7}
+        visible={5}
+        severity="minor"
+        hideResolved={false}
+        hideOutdated
+        onSeverity={noop}
+        onHideResolved={noop}
+        onHideOutdated={noop}
+      />,
+    )
+    expect(html).toContain('전체 7')
+    expect(html).toContain('critical 2')
+    expect(html).toContain('2개 숨김')
+    expect(html).toContain('<legend')
+  })
+
+  it('버킷이 없어도 전체 버튼은 남는다', () => {
+    const html = renderToStaticMarkup(
+      <Filters
+        buckets={[]}
+        total={0}
+        visible={0}
+        hideResolved={false}
+        hideOutdated={false}
+        onSeverity={noop}
+        onHideResolved={noop}
+        onHideOutdated={noop}
+      />,
+    )
+    expect(html).toContain('전체 0')
+  })
+})
+
+describe('triage 렌더', () => {
+  it('4섹션을 triage 순서로 그린다 — 빈 섹션도 그린다', () => {
+    const html = renderToStaticMarkup(
+      <Triage triaged={triaged({ blockers: [finding()] })} onSelect={noop} />,
+    )
+    for (const label of ['Blockers', 'High priority', 'Pending', 'Advisory']) {
+      expect(html, label).toContain(label)
+    }
+    expect(html.indexOf('Blockers')).toBeLessThan(html.indexOf('Advisory'))
+  })
+
+  it('PLAUSIBLE 에만 배지를 붙인다', () => {
+    const withPlausible = renderToStaticMarkup(
+      <Triage
+        triaged={triaged({ pending: [finding({ verdict: 'PLAUSIBLE' })] })}
+        onSelect={noop}
+      />,
+    )
+    expect(withPlausible).toContain('plausible')
+    const confirmed = renderToStaticMarkup(
+      <Triage triaged={triaged({ blockers: [finding()] })} onSelect={noop} />,
+    )
+    expect(confirmed).not.toContain('>plausible<')
+  })
+
+  it('해결됨·오래됨 라벨을 그린다', () => {
+    const html = renderToStaticMarkup(
+      <Triage
+        triaged={triaged({ advisory: [finding({ resolved: true, outdated: true })] })}
+        onSelect={noop}
+      />,
+    )
+    expect(html).toContain('해결됨')
+    expect(html).toContain('오래됨')
+  })
+
+  it('한 줄짜리 finding 은 범위를 쓰지 않는다', () => {
+    const html = renderToStaticMarkup(
+      <Triage
+        triaged={triaged({ blockers: [finding({ lineStart: 5, lineEnd: 5 })] })}
+        onSelect={noop}
+      />,
+    )
+    expect(html).toContain(':5')
+    expect(html).not.toContain(':5-5')
+  })
+})
+
+describe('상세 렌더', () => {
+  it('실패 시나리오·provenance·수정 지시문을 모두 그린다', () => {
+    const html = renderToStaticMarkup(
+      <Detail finding={finding()} onClose={noop} onDismiss={noop} dismissing={false} />,
+    )
+    expect(html).toContain('실패 시나리오')
+    expect(html).toContain('응답 시간 차이')
+    expect(html).toContain('provenance')
+    expect(html).toContain('수정 지시문')
+    expect(html).toContain('security')
+  })
+
+  it('선택 필드가 없어도 터지지 않는다', () => {
+    const html = renderToStaticMarkup(
+      <Detail finding={finding()} onClose={noop} onDismiss={noop} dismissing={false} />,
+    )
+    expect(html).not.toContain('undefined')
+  })
+
+  it('보안 신호와 패치가 있으면 그린다', () => {
+    const html = renderToStaticMarkup(
+      <Detail
+        finding={finding({
+          reachability: 'internal',
+          exploitability: 'difficult',
+          estimatedReviewMinutes: 4,
+          suggestedPatch: '--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n',
+          comment: '사람이 읽는 코멘트',
+          provenance: {
+            dimension: 'security',
+            ruleSource: '.veriqo/rules.md:12',
+            linterSource: 'eslint:no-eval',
+            verifiedBy: 'adversarial-verify',
+          },
+        })}
+        onClose={noop}
+        onDismiss={noop}
+        dismissing={false}
+      />,
+    )
+    expect(html).toContain('internal')
+    expect(html).toContain('difficult')
+    expect(html).toContain('.veriqo/rules.md:12')
+    expect(html).toContain('eslint:no-eval')
+    expect(html).toContain('4분')
+    expect(html).toContain('class="add"')
+    expect(html).toContain('class="del"')
+  })
+
+  it('무시 중에는 버튼을 잠근다', () => {
+    const html = renderToStaticMarkup(
+      <Detail finding={finding()} onClose={noop} onDismiss={noop} dismissing />,
+    )
+    expect(html).toContain('disabled')
+    expect(html).toContain('무시 중')
+  })
+})
+
+describe('diff 색칠', () => {
+  it('헤더를 추가·삭제로 착각하지 않는다', () => {
+    // 순서를 뒤집으면 모든 패치의 첫 두 줄이 초록·빨강이 된다.
+    expect(diffClass('+++ b/x.ts')).toBe('')
+    expect(diffClass('--- a/x.ts')).toBe('')
+    expect(diffClass('@@ -1 +1 @@')).toBe('hunk')
+    expect(diffClass('+added')).toBe('add')
+    expect(diffClass('-removed')).toBe('del')
+    expect(diffClass(' context')).toBe('')
+  })
+})
+
+describe('런 목록 렌더', () => {
+  const run = (over: Partial<ReviewListItem> = {}): ReviewListItem => ({
+    id: 1,
+    reviewKey: 'k',
+    patchId: 'p',
+    status: 'success',
+    trigger: 'cli',
+    startedAt: Math.floor(Date.now() / 1000) - 120,
+    costUsd: 6.85,
+    durationMs: 84_800,
+    findings: 7,
+    bySeverity: { critical: 2, major: 3, minor: 1, trivial: 1 },
+    ...over,
+  })
+
+  it('success 는 severity 분포를 보여준다', () => {
+    const html = renderToStaticMarkup(<Runs reviews={[run()]} onSelect={noop} />)
+    expect(html).toContain('2분 전')
+    expect(html).toContain('$6.85')
+    expect(html).toContain('sev-chips')
+  })
+
+  it('success 가 아닌 런은 개수를 쓰지 않는다', () => {
+    // 0 이 "결함 없음"으로 읽히는 자리다.
+    const html = renderToStaticMarkup(
+      <Runs reviews={[run({ status: 'error', findings: 0, bySeverity: {} })]} onSelect={noop} />,
+    )
+    expect(html).toContain('오류')
+    expect(html).not.toContain('sev-chips')
+    expect(html).not.toContain('깨끗')
+  })
+
+  it('결함이 없는 success 는 깨끗하다고 쓴다', () => {
+    const html = renderToStaticMarkup(
+      <Runs reviews={[run({ findings: 0, bySeverity: {} })]} onSelect={noop} />,
+    )
+    expect(html).toContain('깨끗')
+  })
+
+  it('빈 목록을 설명한다', () => {
+    expect(renderToStaticMarkup(<Runs reviews={[]} onSelect={noop} />)).toContain(
+      '아직 리뷰가 없다',
+    )
+  })
+})
+
+describe('빈 화면 렌더', () => {
+  it('성공한 빈 화면과 실패한 빈 화면이 다른 말을 한다', () => {
+    const okHtml = renderToStaticMarkup(
+      <Empty status="success" total={0} filtered={false} onClearFilter={noop} />,
+    )
+    const badHtml = renderToStaticMarkup(
+      <Empty status="error" total={0} filtered={false} onClearFilter={noop} />,
+    )
+    expect(okHtml).not.toBe(badHtml)
+    expect(badHtml).toContain('확인되지 않았다')
+  })
+
+  it('필터가 걸렀으면 해제 버튼을 준다', () => {
+    const html = renderToStaticMarkup(
+      <Empty status="success" total={14} filtered onClearFilter={noop} />,
+    )
+    expect(html).toContain('필터 해제')
+  })
+
+  it('필터가 없으면 해제 버튼을 주지 않는다', () => {
+    const html = renderToStaticMarkup(
+      <Empty status="success" total={0} filtered={false} onClearFilter={noop} />,
+    )
+    expect(html).not.toContain('필터 해제')
+  })
+})

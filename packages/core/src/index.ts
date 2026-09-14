@@ -278,6 +278,7 @@ export {
   type ReadinessInput,
   RUN_STATUS_LABEL,
   type RunStatus,
+  ro,
   SECTION_HINT,
   SECTION_LABEL,
   severityBuckets,
@@ -287,6 +288,7 @@ export {
   triage,
   type ViewableFinding,
   type ViewFilter,
+  type ViewStatus,
 } from './triage.js'
 export {
   RISKY_REPO_FILES,

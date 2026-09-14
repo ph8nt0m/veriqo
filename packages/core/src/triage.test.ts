@@ -7,6 +7,7 @@ import {
   producedFindings,
   RUN_STATUS_LABEL,
   type RunStatus,
+  ro,
   SECTION_HINT,
   severityBuckets,
   TRIAGE_ORDER,
@@ -110,6 +111,40 @@ describe('런 결과 5상태', () => {
       expect(RUN_STATUS_LABEL[s].length, s).toBeGreaterThan(0)
     }
   })
+
+  it('진행 중도 라벨이 있다 — DB 의 6번째 상태다', () => {
+    // 좁은 어휘가 rationale 을 `undefined 로 끝났다` 로 만들었던 자리.
+    expect(RUN_STATUS_LABEL.running).toBe('진행 중')
+    expect(producedFindings('running')).toBe(false)
+  })
+})
+
+describe('조사 선택', () => {
+  it('받침이 없으면 로, 있으면 으로', () => {
+    expect(ro('오류')).toBe('로')
+    expect(ro('취소')).toBe('로')
+    expect(ro('한도 초과')).toBe('로')
+    expect(ro('건너뜀')).toBe('으로')
+    expect(ro('진행 중')).toBe('으로')
+  })
+
+  it('ㄹ 받침은 로다', () => {
+    expect(ro('서울')).toBe('로')
+  })
+
+  it('한글이 아니면 로로 둔다', () => {
+    expect(ro('error')).toBe('로')
+    expect(ro('')).toBe('로')
+  })
+
+  it('다섯 상태의 문장이 모두 올바른 조사를 쓴다', () => {
+    for (const s of ['skipped', 'error', 'rate_limited', 'cancelled'] as RunStatus[]) {
+      const r = mergeReadiness({ findings: [], runStatus: s })
+      expect(r.rationale, s).not.toContain(' 로 끝났다')
+      expect(r.rationale, s).not.toContain('뜀 로')
+      expect(r.rationale, s).toContain('끝났다')
+    }
+  })
 })
 
 describe('merge readiness', () => {
@@ -157,6 +192,14 @@ describe('merge readiness', () => {
       expect(r.confidence, s).toBe('low')
       expect(r.rationale, s).toContain('아무것도 말해주지 않았다')
     }
+  })
+
+  it('진행 중이면 끝났다고 말하지 않는다', () => {
+    const r = mergeReadiness({ findings: [], runStatus: 'running' })
+    expect(r.confidence).toBe('low')
+    expect(r.rationale).toContain('진행 중')
+    expect(r.rationale).not.toContain('undefined')
+    expect(r.rationale).not.toContain('끝났다')
   })
 
   it('confidence 는 주장을 수식한다 — 근거가 얕으면 Ready 도 low 다', () => {

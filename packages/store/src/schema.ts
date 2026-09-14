@@ -65,6 +65,13 @@ export const reviews = sqliteTable(
     outputTokens: integer('output_tokens'),
     cacheReadTokens: integer('cache_read_tokens'),
     durationMs: integer('duration_ms'),
+    /**
+     * 실제로 돌아간 정적분석 도구 수. **merge readiness 의 confidence 근거다.**
+     * 기록하지 않으면 대시보드가 "정적분석이 안 돌았다"를 영구히 말하게 된다.
+     */
+    toolsRan: integer('tools_ran'),
+    /** 게이트가 보류한 finding 수. 많으면 판단 근거가 부족하다는 신호다 */
+    heldCount: integer('held_count'),
     startedAt: integer('started_at').notNull().$defaultFn(now),
     finishedAt: integer('finished_at'),
   },

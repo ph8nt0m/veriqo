@@ -1,5 +1,19 @@
 {
   "extends": "../../tsconfig.base.json",
-  "compilerOptions": { "rootDir": "src", "outDir": "dist" },
-  "include": ["src/**/*"]
+  "compilerOptions": {
+    "rootDir": ".",
+    // **vite 가 `dist/` 를 쓴다.** tsc 는 타입 검사 전용이므로 선언만 딴 곳에 낸다 —
+    // 같은 디렉터리에 내면 두 빌드가 서로의 출력을 지운다.
+    "outDir": ".tsbuild",
+    "emitDeclarationOnly": true,
+    // 번들러가 해석하므로 상대 임포트에 확장자를 붙이지 않는다.
+    "module": "preserve",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": ["node"]
+  },
+  "include": ["src/**/*", "vite.config.ts"],
+  // 타입만 빌려 온다. severity·verdict 같은 닫힌 집합을 두 번 정의하지 않기 위해서다.
+  "references": [{ "path": "../core" }]
 }

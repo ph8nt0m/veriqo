@@ -18,7 +18,10 @@ for (const m of after.matchAll(/\|\s*`(![^`]+)`\s*\|\s*([^|]+?)\s*\|/g)) {
   rows.push([pat, desc.trim()])
 }
 
-const out = resolve(dirname(fileURLToPath(import.meta.url)), '../src/generated/default-path-filters.ts')
+const out = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  '../src/generated/default-path-filters.ts',
+)
 await writeFile(
   out,
   `/**\n * 이 파일은 자동 생성된다. 직접 수정하지 말 것.\n * 출처: ${URL_MD} 의 "Default ignored paths"\n * 생성 스크립트: scripts/gen-path-filters.mjs\n *\n * CodeRabbit이 기본으로 리뷰에서 제외하는 경로 ${rows.length}개.\n */\n\nexport const DEFAULT_PATH_FILTERS = [\n${rows

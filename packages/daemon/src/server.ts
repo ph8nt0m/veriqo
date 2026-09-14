@@ -1,4 +1,7 @@
 import { randomBytes } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
 import { serve } from '@hono/node-server'
 import { loadConfig } from '@veriqo/config'
 import {
@@ -6,15 +9,26 @@ import {
   mergeReadiness,
   type ProgressEvent,
   type ReviewRequest,
-  type RunStatus,
   repoIdentity,
   repoRoot,
   runReview,
+  type Severity,
   severityBuckets,
   triage,
   type ViewFilter,
+  type ViewStatus,
 } from '@veriqo/core'
-import { activeFindings, closeDb, findReviewById, openDb, recentReviews } from '@veriqo/store'
+import {
+  activeFindings,
+  closeDb,
+  dismissFinding,
+  findingCounts,
+  findRepo,
+  findReviewById,
+  openDb,
+  recentReviews,
+  repoSummaries,
+} from '@veriqo/store'
 import { Hono } from 'hono'
 import {
   clearDaemonInfo,
@@ -41,13 +55,53 @@ export type ServerOptions = {
   port?: number
   /** localhost 밖으로 열려면 인증이 필요하다. v1 은 인증이 없으므로 거부한다 */
   host?: string
-  /** 정적 자산 디렉터리. 없으면 API 만 제공한다 */
+  /**
+   * 정적 자산 디렉터리. 주지 않으면 번들된 대시보드를 찾는다.
+   * 그것도 없으면 API 만 제공한다.
+   */
   staticDir?: string
+  /** 번들 탐색을 끈다. 테스트에서 API 만 띄울 때 쓴다 */
+  noStatic?: boolean
   version?: string
   onLog?: (line: string) => void
 }
 
 export class DaemonError extends Error {}
+
+/**
+ * `null`·`undefined` 인 키를 **빼 버린다.**
+ *
+ * DB 는 없는 값을 `null` 로 준다. 그대로 실어 보내면 `statusDetail?: string` 라고
+ * 선언한 클라이언트에서 `null !== undefined` 가 통과해 "값이 있다"로 읽힌다 —
+ * 실측으로 진행 중 리뷰의 배너 아래에 **빈 회색 상자**가 뜨는 것을 확인했다.
+ *
+ * 없는 것은 키를 만들지 않는 쪽이 정확하다. 선택 필드의 계약이 하나가 된다.
+ */
+export function omitNullish<T extends Record<string, unknown>>(obj: T): Partial<T> {
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== null && v !== undefined) out[k] = v
+  }
+  return out as Partial<T>
+}
+
+/**
+ * 번들된 대시보드를 찾는다.
+ *
+ * `--static` 없이도 `veriqo daemon` 이 UI 를 띄워야 한다 — 플래그를 기억해야
+ * 하는 UI 는 없는 UI 와 같다. 빌드되지 않았으면 `undefined` 를 돌려주고
+ * 호출자가 API 전용으로 뜬다. **경로를 추측해 빈 디렉터리를 서브하지 않는다.**
+ */
+export function bundledDashboardDir(): string | undefined {
+  try {
+    const resolved = createRequire(import.meta.url).resolve('@veriqo/dashboard/static')
+    const dir = dirname(resolved)
+    return existsSync(join(dir, 'index.html')) ? dir : undefined
+  } catch {
+    // 아직 `pnpm build:ui` 를 돌리지 않았다. 오류가 아니다.
+    return undefined
+  }
+}
 
 /**
  * `/api/review` 본문. `ReviewRequest` 에서 **직렬화 가능한 것만** 담는다.
@@ -105,6 +159,8 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
   }
 
   const token = randomBytes(24).toString('hex')
+  // 세션 응답이 이 값을 참조하므로 라우트 등록 전에 정한다.
+  const staticDir = opts.noStatic === true ? undefined : (opts.staticDir ?? bundledDashboardDir())
   const db = openDb()
   const subscribers = new Set<Subscriber>()
   const log = (l: string): void => opts.onLog?.(l)
@@ -124,29 +180,91 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
     return await next()
   })
 
+  // 리뷰 데이터는 캐시하지 않는다. 브라우저가 옛 결과를 보여주면 사용자가
+  // 고친 결함을 다시 보거나, 더 나쁘게는 새 결함을 못 본다.
+  app.use('/api/*', async (c, next) => {
+    await next()
+    c.header('Cache-Control', 'no-store')
+  })
+
   app.get('/api/health', (c) =>
     c.json({ ok: true, pid: process.pid, port, version: opts.version ?? 'dev' }),
   )
+
+  /**
+   * 대시보드 세션 — CSRF 토큰을 같은 오리진 페이지에 넘긴다.
+   *
+   * 토큰은 `~/.config/veriqo/daemon.json`(0600) 에 있고 브라우저는 그 파일을
+   * 읽을 수 없다. **CORS 헤더를 붙이지 않는 것이 방어다** — 남의 페이지는 이
+   * 요청을 보낼 수는 있어도 응답을 읽지 못하므로 토큰을 얻지 못한다.
+   */
+  app.get('/api/session', (c) =>
+    c.json({
+      token,
+      version: opts.version ?? 'dev',
+      pid: process.pid,
+      port,
+      bundled: staticDir !== undefined,
+    }),
+  )
+
+  /** 리뷰 기록이 있는 리포 목록. 대시보드 선택기가 쓴다 */
+  app.get('/api/repos', (c) => {
+    return c.json({
+      repos: repoSummaries(db).map((s) => {
+        const row = findRepo(db, s.repoId)
+        return {
+          repoId: s.repoId,
+          // 경로를 모르면 넣지 않는다 — 빈 문자열을 주면 UI 가 리뷰 실행
+          // 버튼을 활성화하고 그 요청이 데몬에서 400 으로 죽는다.
+          ...(row?.path !== undefined ? { path: row.path } : {}),
+          trusted: row?.trusted === true,
+          reviews: s.reviews,
+          lastStartedAt: s.lastStartedAt,
+          lastStatus: s.lastStatus as ViewStatus,
+        }
+      }),
+    })
+  })
 
   /** 최근 리뷰 목록 */
   app.get('/api/repos/:repoId{.+}/reviews', (c) => {
     const repoId = decodeURIComponent(c.req.param('repoId'))
     const rows = recentReviews(db, repoId, 50)
+    // severity 분포를 한 쿼리로 모아 온다. 개수만 주면 급한 리뷰를 목록에서
+    // 구분할 수 없어 하나씩 열어 봐야 한다.
+    const counts = findingCounts(
+      db,
+      rows.map((r) => r.id),
+    )
+    const bySeverity = new Map<number, Partial<Record<Severity, number>>>()
+    for (const c2 of counts) {
+      const bucket = bySeverity.get(c2.reviewId) ?? {}
+      bucket[c2.severity as Severity] = c2.count
+      bySeverity.set(c2.reviewId, bucket)
+    }
     return c.json({
-      reviews: rows.map((r) => ({
-        id: r.id,
-        reviewKey: r.reviewKey,
-        patchId: r.patchId,
-        // **5상태를 그대로 노출한다.** success 만 findings 를 생산한다 —
-        // UI 가 이 구분을 흐리면 조용한 화면이 "문제 없음"으로 읽힌다.
-        status: r.status as RunStatus | 'running',
-        trigger: r.trigger,
-        startedAt: r.startedAt,
-        finishedAt: r.finishedAt,
-        costUsd: (r.costUsd ?? 0) / 1_000_000,
-        durationMs: r.durationMs,
-        statusDetail: r.statusDetail,
-      })),
+      reviews: rows.map((r) => {
+        const buckets = bySeverity.get(r.id) ?? {}
+        return {
+          id: r.id,
+          reviewKey: r.reviewKey,
+          patchId: r.patchId,
+          // **6상태를 그대로 노출한다.** success 만 findings 를 생산한다 —
+          // UI 가 이 구분을 흐리면 조용한 화면이 "문제 없음"으로 읽힌다.
+          status: r.status as ViewStatus,
+          trigger: r.trigger,
+          startedAt: r.startedAt,
+          costUsd: (r.costUsd ?? 0) / 1_000_000,
+          findings: Object.values(buckets).reduce<number>((n, v) => n + (v ?? 0), 0),
+          bySeverity: buckets,
+          ...omitNullish({
+            finishedAt: r.finishedAt,
+            durationMs: r.durationMs,
+            statusDetail: r.statusDetail,
+          }),
+        }
+      }),
     })
   })
 
@@ -171,22 +289,63 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
     const visible = applyFilter(findings, filter)
     const review = findReviewById(db, id)
     if (review === undefined) return c.json({ error: `리뷰 ${id} 를 찾을 수 없다` }, 404)
-    const status = review.status as RunStatus
+    // `running` 을 5상태로 캐스팅하면 rationale 이 `undefined 로 끝났다` 가 된다.
+    const status: ViewStatus = review.status
 
     return c.json({
       id,
       status,
       reviewKey: review.reviewKey,
       patchId: review.patchId,
+      repoId: review.repoId,
+      trigger: review.trigger,
+      startedAt: review.startedAt,
       costUsd: (review.costUsd ?? 0) / 1_000_000,
-      statusDetail: review.statusDetail,
+      // 없는 값은 키를 만들지 않는다. `null` 을 실어 보내면 클라이언트가
+      // "값이 있다"로 읽고 빈 상자를 그린다.
+      ...omitNullish({
+        finishedAt: review.finishedAt,
+        durationMs: review.durationMs,
+        statusDetail: review.statusDetail,
+        toolsRan: review.toolsRan,
+        heldCount: review.heldCount,
+      }),
       // 필터는 severity 하나뿐이다 (research/04 정정 C).
       buckets: severityBuckets(findings),
       triage: triage(visible),
-      readiness: mergeReadiness({ findings: visible, runStatus: status, toolsRan: 0 }),
+      // **readiness 는 필터 전 전체를 본다.** 필터는 읽는 순서를 바꾸는 도구이고
+      // 판정을 바꾸는 도구가 아니다 — minor 만 골라 본 사용자에게 Ready 라고
+      // 말하면 critical 을 숨긴 채 머지를 권하는 셈이다.
+      readiness: mergeReadiness({
+        findings,
+        runStatus: status,
+        // 기록되지 않은 옛 리뷰는 0 이 아니라 모르는 것이다. 그때는 넘기지 않아
+        // confidence 가 medium 으로 내려간다 — 과신하지 않는 쪽으로 실패한다.
+        ...(review.toolsRan !== null ? { toolsRan: review.toolsRan } : {}),
+        ...(review.heldCount !== null ? { heldCount: review.heldCount } : {}),
+      }),
       total: findings.length,
       visible: visible.length,
     })
+  })
+
+  /**
+   * finding 무시. 같은 결함이 다음 리뷰에서 다시 와도 게시되지 않는다.
+   *
+   * id 는 라인 번호를 뺀 안정적 해시이므로 주변 편집에 흔들리지 않는다 (ADR-0007).
+   */
+  app.post('/api/findings/:findingId/dismiss', async (c) => {
+    const findingId = decodeURIComponent(c.req.param('findingId'))
+    const body = (await c.req.json().catch(() => ({}))) as { repoId?: string; reason?: string }
+    if (typeof body.repoId !== 'string' || body.repoId === '') {
+      return c.json({ error: 'repoId 가 필요하다' }, 400)
+    }
+    dismissFinding(db, {
+      findingId,
+      repoId: body.repoId,
+      ...(body.reason !== undefined && body.reason !== '' ? { reason: body.reason } : {}),
+    })
+    return c.json({ ok: true })
   })
 
   /** 진행 상황 SSE */
@@ -270,11 +429,26 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
   })
 
   // 정적 자산은 API 뒤에 둔다 — `/api/*` 가 SPA 폴백에 먹히면 안 된다.
-  if (opts.staticDir !== undefined) {
+  if (staticDir !== undefined) {
     const { serveStatic } = await import('@hono/node-server/serve-static')
-    app.use('/*', serveStatic({ root: opts.staticDir }))
+    app.use('/*', serveStatic({ root: staticDir }))
     // SPA 폴백
-    app.get('*', serveStatic({ path: 'index.html', root: opts.staticDir }))
+    app.get('*', serveStatic({ path: 'index.html', root: staticDir }))
+  } else {
+    // **조용히 404 를 주지 않는다.** 대시보드가 안 뜨는 이유를 브라우저에서
+    // 바로 읽을 수 있어야 한다 — 아니면 데몬이 고장 난 것으로 보인다.
+    app.get('/', (c) =>
+      c.text(
+        [
+          'Veriqo 데몬은 떠 있지만 대시보드가 빌드되지 않았다.',
+          '',
+          '  pnpm build:ui',
+          '',
+          `API 는 동작한다: http://${HOST}:${port}/api/health`,
+        ].join('\n'),
+        503,
+      ),
+    )
   }
 
   const server = serve({ fetch: app.fetch, hostname: HOST, port })
@@ -287,6 +461,9 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
   }
   const written = await writeDaemonInfo(info)
   log(`데몬 시작 http://${HOST}:${port} (기록: ${written})`)
+  if (staticDir === undefined && opts.noStatic !== true) {
+    log('대시보드가 빌드되지 않았다 — API 만 제공한다. `pnpm build:ui` 를 돌리라.')
+  }
 
   const close = async (): Promise<void> => {
     subscribers.clear()

@@ -21,6 +21,7 @@
     "@veriqo/commands": "workspace:*",
     "@veriqo/config": "workspace:*",
     "@veriqo/core": "workspace:*",
+    "@veriqo/dashboard": "workspace:*",
     "@veriqo/issues": "workspace:*",
     "@veriqo/security": "workspace:*",
     "@veriqo/store": "workspace:*",

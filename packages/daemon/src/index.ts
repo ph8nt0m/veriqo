@@ -21,9 +21,12 @@ export {
   writeDaemonInfo,
 } from './discovery.js'
 export {
+  bundledDashboardDir,
   checkOrigin,
   DaemonError,
   type DaemonHandle,
+  omitNullish,
+  type ReviewRequestBody,
   type ServerOptions,
   startDaemon,
 } from './server.js'

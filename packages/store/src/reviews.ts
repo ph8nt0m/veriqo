@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, notExists, sql } from 'drizzle-orm'
 import type { Db } from './db.js'
 import { dismissals, findings, rejectedCandidates, reviews } from './schema.js'
 
@@ -76,6 +76,10 @@ export type FinishInput = {
   outputTokens?: number
   cacheReadTokens?: number
   durationMs?: number
+  /** 실제로 돌아간 정적분석 도구 수. readiness confidence 의 근거다 */
+  toolsRan?: number
+  /** 게이트가 보류한 수 */
+  heldCount?: number
 }
 
 export function finishReview(db: Db, reviewId: number, input: FinishInput): void {
@@ -89,6 +93,8 @@ export function finishReview(db: Db, reviewId: number, input: FinishInput): void
       ...(input.outputTokens !== undefined ? { outputTokens: input.outputTokens } : {}),
       ...(input.cacheReadTokens !== undefined ? { cacheReadTokens: input.cacheReadTokens } : {}),
       ...(input.durationMs !== undefined ? { durationMs: input.durationMs } : {}),
+      ...(input.toolsRan !== undefined ? { toolsRan: input.toolsRan } : {}),
+      ...(input.heldCount !== undefined ? { heldCount: input.heldCount } : {}),
     })
     .where(eq(reviews.id, reviewId))
     .run()
@@ -196,15 +202,92 @@ export function isDismissed(db: Db, findingId: string): boolean {
   return db.select().from(dismissals).where(eq(dismissals.findingId, findingId)).get() !== undefined
 }
 
-/** 리포의 최근 리뷰 */
+/**
+ * 리포의 최근 리뷰. **최신이 먼저다.**
+ *
+ * `startedAt` 은 초 단위이므로 훅과 CLI 가 같은 초에 들어오면 동순위가 된다.
+ * 그때 SQLite 의 반환 순서는 보장되지 않는다 — 실측으로 6개 런이 **오래된
+ * 것부터** 나오는 것을 확인했다. 대시보드가 `[0]` 을 "가장 최근"으로 고르므로
+ * id 로 타이를 깨야 한다.
+ */
 export function recentReviews(db: Db, repoId: string, limit = 20): ReviewRow[] {
   return db
     .select()
     .from(reviews)
     .where(eq(reviews.repoId, repoId))
-    .orderBy(desc(reviews.startedAt))
+    .orderBy(desc(reviews.startedAt), desc(reviews.id))
     .limit(limit)
     .all()
+}
+
+/**
+ * 리뷰별 finding 개수를 severity 로 쪼개 센다. 목록 화면이 쓴다.
+ *
+ * 행마다 `activeFindings` 를 부르면 목록 한 번에 쿼리가 50번 난다. 그것보다
+ * **목록에 severity 분포가 보이는 것**이 중요하다 — 개수만 보이면 리뷰 하나를
+ * 열어 봐야 급한지 알 수 있다.
+ */
+export type ReviewFindingCount = { reviewId: number; severity: string; count: number }
+
+export function findingCounts(db: Db, reviewIds: readonly number[]): ReviewFindingCount[] {
+  if (reviewIds.length === 0) return []
+  return db
+    .select({
+      reviewId: findings.reviewId,
+      severity: findings.severity,
+      count: sql<number>`count(*)`,
+    })
+    .from(findings)
+    .where(
+      and(
+        inArray(findings.reviewId, [...reviewIds]),
+        // 무시한 finding 은 세지 않는다 — `activeFindings` 와 같은 규칙이다.
+        notExists(
+          db.select({ x: sql`1` }).from(dismissals).where(eq(dismissals.findingId, findings.id)),
+        ),
+      ),
+    )
+    .groupBy(findings.reviewId, findings.severity)
+    .all()
+}
+
+/**
+ * 리포별 요약. 대시보드의 리포 선택기가 쓴다.
+ *
+ * **마지막 런의 상태를 함께 준다.** 목록에서 `success` 아닌 런을 구분하지 못하면
+ * 사용자가 조용한 리포를 "문제 없음"으로 읽는다 (ADR-0020).
+ */
+export type RepoSummary = {
+  repoId: string
+  reviews: number
+  lastStartedAt: number
+  lastStatus: ReviewStatus
+}
+
+export function repoSummaries(db: Db): RepoSummary[] {
+  const grouped = db
+    .select({
+      repoId: reviews.repoId,
+      n: sql<number>`count(*)`,
+      last: sql<number>`max(${reviews.startedAt})`,
+    })
+    .from(reviews)
+    .groupBy(reviews.repoId)
+    .all()
+
+  const out: RepoSummary[] = []
+  for (const g of grouped) {
+    // 그룹이 있으면 행도 있다. 없으면 경합이므로 조용히 건너뛴다.
+    const last = recentReviews(db, g.repoId, 1)[0]
+    if (last === undefined) continue
+    out.push({
+      repoId: g.repoId,
+      reviews: g.n,
+      lastStartedAt: g.last,
+      lastStatus: last.status,
+    })
+  }
+  return out.sort((a, b) => b.lastStartedAt - a.lastStartedAt)
 }
 
 /**

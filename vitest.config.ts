@@ -17,7 +17,13 @@ export default defineConfig({
   resolve: { alias },
   test: {
     // 벤치마크 채점 로직도 테스트한다 — 기준선 수치 전부가 그 판정에 기댄다.
-    include: ['packages/*/src/**/*.test.ts', 'benchmarks/**/*.test.ts'],
+    // `.tsx` 도 본다 — 대시보드 컴포넌트를 `react-dom/server` 로 렌더해
+    // 런타임 크래시를 브라우저 없이 잡는다.
+    include: [
+      'packages/*/src/**/*.test.ts',
+      'packages/*/src/**/*.test.tsx',
+      'benchmarks/**/*.test.ts',
+    ],
     environment: 'node',
     coverage: {
       provider: 'v8',

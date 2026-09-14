@@ -54,6 +54,7 @@ const USAGE = `veriqo — 로컬 코드 리뷰
 veriqo daemon 전용:
   --port <n>             포트 (기본 7391, 점유 시 자동 증가)
   --static <경로>        대시보드 정적 자산 디렉터리
+                         (기본: 번들된 대시보드. pnpm build:ui 로 만든다)
 
 veriqo watch 전용:
   --interval <초>        폴링 간격 (기본 60)

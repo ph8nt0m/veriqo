@@ -1,6 +1,16 @@
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import {
+  closeDb,
+  type Db,
+  finishReview,
+  type NewFinding,
+  openDb,
+  saveFindings,
+  startReview,
+  upsertRepo,
+} from '@veriqo/store'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   configDir,
@@ -13,18 +23,72 @@ import {
   processAlive,
   writeDaemonInfo,
 } from './discovery.js'
-import { checkOrigin, DaemonError, startDaemon } from './server.js'
+import {
+  bundledDashboardDir,
+  checkOrigin,
+  DaemonError,
+  omitNullish,
+  startDaemon,
+} from './server.js'
 
-/** 테스트가 실제 사용자 설정을 건드리지 않게 XDG 를 갈아둔다 */
+/**
+ * 테스트가 실제 사용자 설정·DB 를 건드리지 않게 XDG 와 데이터 경로를 갈아둔다.
+ *
+ * `VERIQO_DATA_DIR` 까지 바꾸는 이유: 데몬은 `openDb()` 로 기본 경로를 열기
+ * 때문에, 바꾸지 않으면 테스트가 사용자의 리뷰 기록에 행을 쓴다.
+ */
 let saved: string | undefined
+let savedData: string | undefined
 beforeEach(async () => {
   saved = process.env.XDG_CONFIG_HOME
+  savedData = process.env.VERIQO_DATA_DIR
   process.env.XDG_CONFIG_HOME = await mkdtemp(join(tmpdir(), 'veriqo-xdg-'))
+  process.env.VERIQO_DATA_DIR = await mkdtemp(join(tmpdir(), 'veriqo-data-'))
 })
 afterEach(() => {
   if (saved === undefined) delete process.env.XDG_CONFIG_HOME
   else process.env.XDG_CONFIG_HOME = saved
+  if (savedData === undefined) delete process.env.VERIQO_DATA_DIR
+  else process.env.VERIQO_DATA_DIR = savedData
 })
+
+const REPO = 'github.com/acme/app'
+
+const findingRow = (over: Partial<NewFinding> = {}): NewFinding => ({
+  id: 'f1',
+  reviewId: 1,
+  file: 'src/a.ts',
+  lineStart: 10,
+  lineEnd: 12,
+  type: 'Potential issue',
+  severity: 'major',
+  category: 'functional correctness',
+  effortEffort: 'low',
+  effortReward: 'high',
+  confidence: 900,
+  verdict: 'CONFIRMED',
+  shortSummary: 'null 체크 누락',
+  summary: 'user 가 null 이면 크래시한다',
+  failureScenario: 'getUser() 가 null 을 반환하면 .name 접근에서 TypeError',
+  agentPrompt: 'src/a.ts 10-12 줄에서 null 을 확인하라',
+  provenance: { dimension: 'correctness' },
+  suggestedPatch: null,
+  comment: null,
+  estimatedReviewMinutes: null,
+  reachability: null,
+  exploitability: null,
+  ...over,
+})
+
+/** 데몬과 같은 DB 에 붙어 픽스처를 심는다. WAL 이므로 동시 접근이 된다 */
+function withFixtureDb<T>(fn: (db: Db) => T): T {
+  const db = openDb()
+  try {
+    return fn(db)
+  } finally {
+    closeDb(db)
+  }
+}
 
 describe('설정 경로', () => {
   it('XDG_CONFIG_HOME 을 존중한다', () => {
@@ -237,6 +301,463 @@ describe('서버 동작', () => {
       const text = new TextDecoder().decode(value)
       expect(text).toContain('event: ready')
       await reader.cancel()
+    } finally {
+      await handle.close()
+    }
+  })
+})
+
+describe('null 을 실어 보내지 않는다', () => {
+  it('null·undefined 키를 뺀다', () => {
+    expect(omitNullish({ a: 1, b: null, c: undefined, d: '' })).toEqual({ a: 1, d: '' })
+  })
+
+  it('0 과 false 는 남긴다 — 값이 있는 것이다', () => {
+    expect(omitNullish({ n: 0, f: false })).toEqual({ n: 0, f: false })
+  })
+
+  it('상태 부연이 없으면 키 자체가 없다', async () => {
+    // `statusDetail: null` 을 보내면 `statusDetail?: string` 인 클라이언트가
+    // "값이 있다"로 읽고 배너 아래에 빈 상자를 그린다 — 실측으로 확인했다.
+    const id = withFixtureDb((db) => {
+      const { review: r } = startReview(db, {
+        reviewKey: 'k1',
+        repoId: REPO,
+        patchId: 'p1',
+        trigger: 'cli',
+        provider: 'local-claude-code',
+      })
+      return r.id
+    })
+    const port = await findFreePort(DEFAULT_PORT + 1180)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, noStatic: true })
+    try {
+      const detail = (await (
+        await fetch(`http://${HOST}:${port}/api/reviews/${id}`)
+      ).json()) as Record<string, unknown>
+      for (const k of ['statusDetail', 'finishedAt', 'durationMs', 'toolsRan', 'heldCount']) {
+        expect(detail, k).not.toHaveProperty(k)
+      }
+
+      const url = `http://${HOST}:${port}/api/repos/${encodeURIComponent(REPO)}/reviews`
+      const list = (await (await fetch(url)).json()) as { reviews: Array<Record<string, unknown>> }
+      const row = list.reviews[0]
+      expect(row).toBeDefined()
+      for (const k of ['statusDetail', 'finishedAt', 'durationMs']) {
+        expect(row, k).not.toHaveProperty(k)
+      }
+      // 있는 값은 그대로 온다
+      expect(row?.startedAt).toBeTypeOf('number')
+    } finally {
+      await handle.close()
+    }
+  })
+})
+
+describe('세션 · CSRF 토큰 전달', () => {
+  it('같은 오리진 페이지에 토큰을 준다', async () => {
+    const port = await findFreePort(DEFAULT_PORT + 820)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, version: 'test', noStatic: true })
+    try {
+      const res = await fetch(`http://${HOST}:${port}/api/session`)
+      const body = (await res.json()) as { token: string; port: number; bundled: boolean }
+      expect(body.token).toBe(handle.info.token)
+      expect(body.port).toBe(port)
+      expect(body.bundled).toBe(false)
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('CORS 헤더를 붙이지 않는다 — 그것이 토큰 방어다', async () => {
+    // 남의 페이지는 요청을 보낼 수는 있어도 응답을 읽지 못해야 한다.
+    // `Access-Control-Allow-Origin` 이 붙는 순간 이 방어가 사라진다.
+    const port = await findFreePort(DEFAULT_PORT + 840)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, noStatic: true })
+    try {
+      const res = await fetch(`http://${HOST}:${port}/api/session`, {
+        headers: { Origin: 'https://evil.example' },
+      })
+      expect(res.headers.get('access-control-allow-origin')).toBeNull()
+      expect(res.headers.get('access-control-allow-credentials')).toBeNull()
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('세션에서 받은 토큰으로 쓰기가 통과한다', async () => {
+    const port = await findFreePort(DEFAULT_PORT + 860)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, noStatic: true })
+    try {
+      const s = (await (await fetch(`http://${HOST}:${port}/api/session`)).json()) as {
+        token: string
+      }
+      // repoId 가 없으면 400 이다 — 403(토큰 거부)이 아니어야 통과를 뜻한다.
+      const res = await fetch(`http://${HOST}:${port}/api/findings/abc/dismiss`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Veriqo-Token': s.token,
+          Origin: `http://${HOST}:${port}`,
+        },
+        body: '{}',
+      })
+      expect(res.status).toBe(400)
+    } finally {
+      await handle.close()
+    }
+  })
+})
+
+describe('캐시 정책', () => {
+  it('API 응답을 캐시하지 않는다', async () => {
+    // 브라우저가 옛 결과를 보여주면 고친 결함을 다시 보거나 새 결함을 못 본다.
+    const port = await findFreePort(DEFAULT_PORT + 880)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, noStatic: true })
+    try {
+      const res = await fetch(`http://${HOST}:${port}/api/health`)
+      expect(res.headers.get('cache-control')).toBe('no-store')
+    } finally {
+      await handle.close()
+    }
+  })
+})
+
+describe('대시보드 서브', () => {
+  it('빌드되지 않았으면 이유를 말한다 — 조용히 404 를 주지 않는다', async () => {
+    const port = await findFreePort(DEFAULT_PORT + 900)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, noStatic: true })
+    try {
+      const res = await fetch(`http://${HOST}:${port}/`)
+      expect(res.status).toBe(503)
+      expect(await res.text()).toContain('build:ui')
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('번들을 찾으면 index.html 을 서브한다', async () => {
+    const dir = bundledDashboardDir()
+    if (dir === undefined) {
+      // `pnpm build:ui` 를 아직 돌리지 않았다. 그 자체는 오류가 아니다.
+      expect(dir).toBeUndefined()
+      return
+    }
+    const port = await findFreePort(DEFAULT_PORT + 920)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port })
+    try {
+      const res = await fetch(`http://${HOST}:${port}/`)
+      expect(res.status).toBe(200)
+      expect(await res.text()).toContain('<div id="root">')
+      // API 가 SPA 폴백에 먹히지 않는다
+      expect((await fetch(`http://${HOST}:${port}/api/health`)).status).toBe(200)
+    } finally {
+      await handle.close()
+    }
+  })
+})
+
+describe('리포·런 목록', () => {
+  it('리뷰가 없으면 빈 목록이다', async () => {
+    const port = await findFreePort(DEFAULT_PORT + 940)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, noStatic: true })
+    try {
+      const body = (await (await fetch(`http://${HOST}:${port}/api/repos`)).json()) as {
+        repos: unknown[]
+      }
+      expect(body.repos).toEqual([])
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('경로를 모르는 리포는 path 를 주지 않는다', async () => {
+    // 빈 문자열을 주면 UI 가 리뷰 실행을 활성화하고 그 요청이 400 으로 죽는다.
+    withFixtureDb((db) => {
+      const { review: r } = startReview(db, {
+        reviewKey: 'k1',
+        repoId: REPO,
+        patchId: 'p1',
+        trigger: 'cli',
+        provider: 'local-claude-code',
+      })
+      finishReview(db, r.id, { status: 'success' })
+    })
+    const port = await findFreePort(DEFAULT_PORT + 960)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, noStatic: true })
+    try {
+      const body = (await (await fetch(`http://${HOST}:${port}/api/repos`)).json()) as {
+        repos: Array<{ repoId: string; path?: string; trusted: boolean }>
+      }
+      expect(body.repos[0]?.repoId).toBe(REPO)
+      expect(body.repos[0]).not.toHaveProperty('path')
+      expect(body.repos[0]?.trusted).toBe(false)
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('등록된 리포는 경로를 준다', async () => {
+    withFixtureDb((db) => {
+      upsertRepo(db, { repoId: REPO, path: '/tmp/app' })
+      const { review: r } = startReview(db, {
+        reviewKey: 'k1',
+        repoId: REPO,
+        patchId: 'p1',
+        trigger: 'cli',
+        provider: 'local-claude-code',
+      })
+      finishReview(db, r.id, { status: 'success' })
+    })
+    const port = await findFreePort(DEFAULT_PORT + 980)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, noStatic: true })
+    try {
+      const body = (await (await fetch(`http://${HOST}:${port}/api/repos`)).json()) as {
+        repos: Array<{ path?: string }>
+      }
+      expect(body.repos[0]?.path).toBe('/tmp/app')
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('런 목록에 severity 분포가 붙는다', async () => {
+    const reviewId = withFixtureDb((db) => {
+      const { review: r } = startReview(db, {
+        reviewKey: 'k1',
+        repoId: REPO,
+        patchId: 'p1',
+        trigger: 'cli',
+        provider: 'local-claude-code',
+      })
+      saveFindings(db, [
+        findingRow({ id: 'a', reviewId: r.id, severity: 'critical' }),
+        findingRow({ id: 'b', reviewId: r.id, severity: 'critical' }),
+        findingRow({ id: 'c', reviewId: r.id, severity: 'minor' }),
+      ])
+      finishReview(db, r.id, { status: 'success', toolsRan: 2, heldCount: 0 })
+      return r.id
+    })
+    const port = await findFreePort(DEFAULT_PORT + 1000)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, noStatic: true })
+    try {
+      const url = `http://${HOST}:${port}/api/repos/${encodeURIComponent(REPO)}/reviews`
+      const body = (await (await fetch(url)).json()) as {
+        reviews: Array<{
+          id: number
+          findings: number
+          bySeverity: Record<string, number>
+          status: string
+        }>
+      }
+      const row = body.reviews.find((x) => x.id === reviewId)
+      expect(row?.findings).toBe(3)
+      expect(row?.bySeverity.critical).toBe(2)
+      expect(row?.bySeverity.minor).toBe(1)
+      expect(row?.status).toBe('success')
+    } finally {
+      await handle.close()
+    }
+  })
+})
+
+describe('리뷰 상세 (판단 계층)', () => {
+  const seed = (over: { status?: 'running' | 'success'; toolsRan?: number } = {}): number =>
+    withFixtureDb((db) => {
+      const { review: r } = startReview(db, {
+        reviewKey: 'k1',
+        repoId: REPO,
+        patchId: 'p1',
+        trigger: 'cli',
+        provider: 'local-claude-code',
+      })
+      saveFindings(db, [
+        findingRow({ id: 'crit', reviewId: r.id, severity: 'critical' }),
+        findingRow({ id: 'min', reviewId: r.id, severity: 'minor' }),
+        findingRow({ id: 'plaus', reviewId: r.id, severity: 'major', verdict: 'PLAUSIBLE' }),
+      ])
+      if (over.status !== 'running') {
+        finishReview(db, r.id, {
+          status: 'success',
+          ...(over.toolsRan !== undefined ? { toolsRan: over.toolsRan } : {}),
+          heldCount: 0,
+        })
+      }
+      return r.id
+    })
+
+  it('진행 중 리뷰의 rationale 이 undefined 를 말하지 않는다', async () => {
+    // `running` 을 5상태로 캐스팅하면 `리뷰가 undefined 로 끝났다` 가 나왔다.
+    const id = seed({ status: 'running' })
+    const port = await findFreePort(DEFAULT_PORT + 1020)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, noStatic: true })
+    try {
+      const body = (await (await fetch(`http://${HOST}:${port}/api/reviews/${id}`)).json()) as {
+        status: string
+        readiness: { rationale: string; confidence: string }
+      }
+      expect(body.status).toBe('running')
+      expect(body.readiness.rationale).not.toContain('undefined')
+      expect(body.readiness.rationale).toContain('진행 중')
+      expect(body.readiness.confidence).toBe('low')
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('PLAUSIBLE 은 severity 와 무관하게 pending 이다', async () => {
+    const id = seed()
+    const port = await findFreePort(DEFAULT_PORT + 1040)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, noStatic: true })
+    try {
+      const body = (await (await fetch(`http://${HOST}:${port}/api/reviews/${id}`)).json()) as {
+        triage: Record<string, Array<{ id: string }>>
+      }
+      expect(body.triage.pending?.map((f) => f.id)).toEqual(['plaus'])
+      expect(body.triage.blockers?.map((f) => f.id)).toEqual(['crit'])
+      expect(body.triage.advisory?.map((f) => f.id)).toEqual(['min'])
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('필터는 판정을 바꾸지 않는다 — readiness 는 전체를 본다', async () => {
+    // minor 만 골라 본 사용자에게 Ready 라고 말하면 critical 을 숨긴 채
+    // 머지를 권하는 셈이다.
+    const id = seed({ toolsRan: 2 })
+    const port = await findFreePort(DEFAULT_PORT + 1060)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, noStatic: true })
+    try {
+      const url = `http://${HOST}:${port}/api/reviews/${id}?severity=minor`
+      const body = (await (await fetch(url)).json()) as {
+        readiness: { band: string }
+        triage: Record<string, unknown[]>
+        total: number
+        visible: number
+      }
+      expect(body.readiness.band).toBe('Blocked')
+      expect(body.total).toBe(3)
+      expect(body.visible).toBe(1)
+      expect(body.triage.blockers).toHaveLength(0)
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('근거 카운터가 기록됐으면 confidence 가 올라간다', async () => {
+    const id = seed({ toolsRan: 2 })
+    const port = await findFreePort(DEFAULT_PORT + 1080)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, noStatic: true })
+    try {
+      const body = (await (await fetch(`http://${HOST}:${port}/api/reviews/${id}`)).json()) as {
+        toolsRan: number
+        heldCount: number
+        readiness: { confidence: string }
+      }
+      expect(body.toolsRan).toBe(2)
+      expect(body.heldCount).toBe(0)
+      expect(body.readiness.confidence).toBe('high')
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('기록되지 않은 옛 리뷰는 과신하지 않는다', async () => {
+    // `toolsRan` 이 null 인 것은 "0개 돌았다"가 아니라 "모른다"다.
+    const id = seed()
+    const port = await findFreePort(DEFAULT_PORT + 1100)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, noStatic: true })
+    try {
+      const body = (await (await fetch(`http://${HOST}:${port}/api/reviews/${id}`)).json()) as {
+        readiness: { confidence: string }
+      }
+      expect(body.readiness.confidence).toBe('medium')
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('모르는 severity 필터는 무시한다 — 조용히 전부 걸러내지 않는다', async () => {
+    const id = seed()
+    const port = await findFreePort(DEFAULT_PORT + 1120)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, noStatic: true })
+    try {
+      const url = `http://${HOST}:${port}/api/reviews/${id}?severity=urgent`
+      const body = (await (await fetch(url)).json()) as { visible: number }
+      expect(body.visible).toBe(3)
+    } finally {
+      await handle.close()
+    }
+  })
+})
+
+describe('finding 무시', () => {
+  it('repoId 없이는 거부한다', async () => {
+    const port = await findFreePort(DEFAULT_PORT + 1140)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, noStatic: true })
+    try {
+      const res = await fetch(`http://${HOST}:${port}/api/findings/abc/dismiss`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Veriqo-Token': handle.info.token },
+        body: JSON.stringify({}),
+      })
+      expect(res.status).toBe(400)
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('무시한 finding 이 상세에서 사라진다', async () => {
+    const id = withFixtureDb((db) => {
+      const { review: r } = startReview(db, {
+        reviewKey: 'k1',
+        repoId: REPO,
+        patchId: 'p1',
+        trigger: 'cli',
+        provider: 'local-claude-code',
+      })
+      saveFindings(db, [
+        findingRow({ id: 'keep', reviewId: r.id }),
+        findingRow({ id: 'drop', reviewId: r.id }),
+      ])
+      finishReview(db, r.id, { status: 'success', toolsRan: 1, heldCount: 0 })
+      return r.id
+    })
+    const port = await findFreePort(DEFAULT_PORT + 1160)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, noStatic: true })
+    try {
+      const res = await fetch(`http://${HOST}:${port}/api/findings/drop/dismiss`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Veriqo-Token': handle.info.token },
+        body: JSON.stringify({ repoId: REPO, reason: '의도한 동작이다' }),
+      })
+      expect(res.status).toBe(200)
+
+      const body = (await (await fetch(`http://${HOST}:${port}/api/reviews/${id}`)).json()) as {
+        total: number
+        triage: Record<string, Array<{ id: string }>>
+      }
+      expect(body.total).toBe(1)
+      expect(body.triage.highPriority?.map((f) => f.id)).toEqual(['keep'])
     } finally {
       await handle.close()
     }

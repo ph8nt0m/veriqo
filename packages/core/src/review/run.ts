@@ -720,6 +720,10 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
       outputTokens: usage.outputTokens,
       cacheReadTokens: usage.cacheReadTokens,
       durationMs: Date.now() - started,
+      // readiness confidence 의 근거. 기록하지 않으면 대시보드가 정적분석이
+      // 실제로 돌았을 때도 "근거가 얕다"를 영구히 말한다.
+      toolsRan: analysis?.ran.length ?? 0,
+      heldCount: gated.held.length,
     })
   } catch (e) {
     // 실패한 리뷰는 `findReusable` 이 돌려주지 않으므로 재시도 대상으로 남는다.
