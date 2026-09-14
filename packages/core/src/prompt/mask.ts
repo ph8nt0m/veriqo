@@ -29,6 +29,7 @@ export type MaskKind =
   | 'OPENAI_KEY'
   | 'ANTHROPIC_KEY'
   | 'JWT'
+  | 'STRIPE_KEY'
   | 'URI_PASSWORD'
   | 'ASSIGNED_SECRET'
 
@@ -65,6 +66,9 @@ const PATTERNS: ReadonlyArray<{ kind: MaskKind; re: RegExp }> = [
   // OPENAI_KEY 로 표시된다 — 가려지긴 하지만 타입 보고가 틀린다.
   { kind: 'ANTHROPIC_KEY', re: /\bsk-ant-[A-Za-z0-9_-]{20,}\b/g },
   { kind: 'OPENAI_KEY', re: /\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b/g },
+  // Stripe. `sk_live_...` 는 전부 단어 문자라서 대입 규칙의 식별자 검사에
+  // 걸리지 않는다 — 형식을 아는 키는 형식으로 잡는 것이 맞다.
+  { kind: 'STRIPE_KEY', re: /\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}\b/g },
   // JWT — 세 구간 base64url. 헤더가 `eyJ`(= `{"`)로 시작하는 것만 본다.
   { kind: 'JWT', re: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g },
 ]
@@ -88,14 +92,68 @@ const ASSIGNED = new RegExp(
   'gi',
 )
 
+/**
+ * 이 값이 **리터럴 자격증명**인가.
+ *
+ * 키 이름만 보면 코드가 걸린다. 실측(P11 도그푸딩)에서 이것들이 마스킹됐다:
+ * ```
+ * outputTokens: usage.outputTokens          → 식별자 참조
+ * 'X-Veriqo-Token': handle.info.token       → 프로퍼티 접근
+ * const token = randomBytes(24).toString()  → `randomBytes(24` 까지 잘렸다
+ * ```
+ * 마지막 것은 **문법이 깨진 diff** 를 모델에 보냈다. 가려진 코드는 리뷰될 수
+ * 없고 깨진 코드는 리뷰어를 헷갈리게 한다 — 과대 마스킹이 과소 마스킹만큼 해롭다.
+ *
+ * @param quoted 따옴표에 싸여 있나. 소스 파일에서 **따옴표 없는 우변은 표현식**이다
+ * @param allowUnquoted 설정 파일인가. `.env` 의 `PASSWORD=hunter2hunter2` 는
+ *   따옴표가 없어도 리터럴이다
+ */
+export function looksLikeLiteralSecret(
+  value: string,
+  quoted: boolean,
+  allowUnquoted: boolean,
+): boolean {
+  // 보간은 언제나 표현식이다. 따옴표(백틱) 안이어도 그렇다.
+  if (value.includes('${')) return false
+  // 자격증명에 나오지 않는 코드 문자.
+  if (/[()[\]{}<>`$\\]/.test(value)) return false
+  if (quoted) return true
+  // 따옴표가 없다. 설정 파일이 아니면 코드이므로 가리지 않는다.
+  if (!allowUnquoted) return false
+  // 설정 파일이어도 점으로 이어진 식별자 사슬은 프로퍼티 접근이다.
+  return !/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/.test(value)
+}
+
+/**
+ * 따옴표 없는 값도 리터럴로 볼 파일인가.
+ *
+ * `.env`·YAML·ini 에서는 `PASSWORD=hunter2hunter2` 가 진짜 자격증명이다.
+ * 소스 파일에서 같은 모양은 **변수 참조**다. 확장자가 이 둘을 가른다 —
+ * 줄 내용으로 코드인지 판단하려 들면 언어마다 틀린다.
+ */
+export function isConfigPath(path: string): boolean {
+  const name = path.split('/').at(-1) ?? path
+  if (/^\.?env(\.|$)/i.test(name) || /\.env(\.|$)/i.test(name)) return true
+  return /\.(ya?ml|ini|properties|toml|cfg|conf|env|tfvars|dotenv)$/i.test(name)
+}
+
 /** URI 에 박힌 비밀번호. 사용자명은 남긴다 — 그것도 정보지만 자격증명은 아니다 */
 const URI_PASSWORD = /(\b[a-zA-Z][\w+.-]*:\/\/[^\s:/@]+:)([^\s@/]+)(@)/g
 
 /** 이미 마스킹된 표식. 두 번 가리지 않는다 */
 const ALREADY = /\*\*\*REDACTED_[A-Z_]+\*\*\*/
 
-export function maskSecrets(text: string): MaskResult {
+export type MaskOptions = {
+  /**
+   * 따옴표 없는 값도 자격증명으로 볼 것인가. 설정 파일에서만 켠다.
+   * **기본은 꺼짐** — 소스 코드를 가리는 것이 기본이 되면 안 된다.
+   */
+  allowUnquoted?: boolean
+}
+
+export function maskSecrets(text: string, opts: MaskOptions = {}): MaskResult {
   const counts = new Map<MaskKind, number>()
+  const allowUnquoted = opts.allowUnquoted === true
   let out = text
 
   const bump = (kind: MaskKind): void => {
@@ -118,6 +176,8 @@ export function maskSecrets(text: string): MaskResult {
 
   out = out.replace(ASSIGNED, (m, head: string, quote: string, value: string) => {
     if (ALREADY.test(value)) return m
+    // 리터럴이 아니면 코드다. 코드를 가리면 리뷰가 불가능해진다.
+    if (!looksLikeLiteralSecret(value, quote !== '', allowUnquoted)) return m
     bump('ASSIGNED_SECRET')
     return `${head}${quote}${marker('ASSIGNED_SECRET')}${quote}`
   })
@@ -158,21 +218,26 @@ export function formatMaskHits(hits: readonly MaskHit[]): string | undefined {
  * `patchId` 는 마스킹 **전** diff 로 계산해야 한다. 마스킹 결과가 캐시 키에
  * 섞이면 마스킹 규칙을 고칠 때마다 전체 캐시가 무효화된다.
  */
-export function maskFileDiffs<T extends { hunks: Array<{ lines: Array<{ text: string }> }> }>(
-  files: readonly T[],
-): { files: T[]; hits: MaskHit[] } {
+export function maskFileDiffs<
+  T extends { path?: string; hunks: Array<{ lines: Array<{ text: string }> }> },
+>(files: readonly T[]): { files: T[]; hits: MaskHit[] } {
   const total = new Map<MaskKind, number>()
-  const out = files.map((f) => ({
-    ...f,
-    hunks: f.hunks.map((h) => ({
-      ...h,
-      lines: h.lines.map((l) => {
-        const r = maskSecrets(l.text)
-        for (const hit of r.hits) total.set(hit.kind, (total.get(hit.kind) ?? 0) + hit.count)
-        return r.text === l.text ? l : { ...l, text: r.text }
-      }),
-    })),
-  })) as T[]
+  const out = files.map((f) => {
+    // 파일마다 판단이 다르다. `.env` 의 따옴표 없는 값은 리터럴이고
+    // `.ts` 의 따옴표 없는 우변은 표현식이다.
+    const opts: MaskOptions = { allowUnquoted: isConfigPath(f.path ?? '') }
+    return {
+      ...f,
+      hunks: f.hunks.map((h) => ({
+        ...h,
+        lines: h.lines.map((l) => {
+          const r = maskSecrets(l.text, opts)
+          for (const hit of r.hits) total.set(hit.kind, (total.get(hit.kind) ?? 0) + hit.count)
+          return r.text === l.text ? l : { ...l, text: r.text }
+        }),
+      })),
+    }
+  }) as T[]
   const hits = [...total.entries()]
     .map(([kind, count]) => ({ kind, count }))
     .sort((a, b) => (a.kind < b.kind ? -1 : 1))

@@ -98,8 +98,11 @@ export {
 } from './prompt/assemble.js'
 export {
   formatMaskHits,
+  isConfigPath,
+  looksLikeLiteralSecret,
   type MaskHit,
   type MaskKind,
+  type MaskOptions,
   type MaskResult,
   MIN_ASSIGNED_SECRET_LENGTH,
   marker as maskMarker,

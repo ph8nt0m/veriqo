@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   formatMaskHits,
+  isConfigPath,
   MIN_ASSIGNED_SECRET_LENGTH,
   marker,
   maskAll,
@@ -64,15 +65,59 @@ describe('알려진 자격증명 형식', () => {
 })
 
 describe('키 이름으로 판단하는 대입', () => {
-  it('시크릿처럼 생긴 키의 긴 값을 가린다', () => {
+  it('따옴표에 싸인 긴 리터럴을 가린다', () => {
     for (const line of [
-      'API_KEY=abcdefghijklmnopqrst',
       'const password = "abcdefghijklmnop"',
-      'client_secret: abcdefghijklmnopqr',
+      "apiKey: 'abcdefghijklmnopqr'",
       'AUTH_TOKEN = `abcdefghijklmnopqrs`',
     ]) {
       expect(maskSecrets(line).text, line).toContain(marker('ASSIGNED_SECRET'))
     }
+  })
+
+  it('설정 파일에서는 따옴표 없는 값도 가린다', () => {
+    for (const line of ['API_KEY=abcdefghijklmnopqrst', 'client_secret: abcdefghijklmnopqr']) {
+      expect(maskSecrets(line, { allowUnquoted: true }).text, line).toContain(
+        marker('ASSIGNED_SECRET'),
+      )
+    }
+  })
+
+  it('소스 파일의 따옴표 없는 우변은 표현식이다 — 가리지 않는다', () => {
+    // P11 도그푸딩이 잡은 과대 마스킹. 넷 다 코드였다.
+    for (const line of [
+      '        outputTokens: usage.outputTokens,',
+      "  headers: { 'X-Veriqo-Token': handle.info.token },",
+      "  const token = randomBytes(24).toString('hex')",
+      '  ...(input.cacheReadTokens !== undefined ? { cacheReadTokens: input.cacheReadTokens } : {}),',
+    ]) {
+      const r = maskSecrets(line)
+      expect(r.text, line).toBe(line)
+      expect(r.hits, line).toEqual([])
+    }
+  })
+
+  it('코드를 자르지 않는다 — 깨진 문법이 모델로 가면 안 된다', () => {
+    // 실측에서 `const token = ***REDACTED***).toString('hex')` 가 나갔다.
+    const line = "const token = randomBytes(24).toString('hex')"
+    expect(maskSecrets(line, { allowUnquoted: true }).text).toBe(line)
+  })
+
+  it('설정 파일이어도 프로퍼티 접근은 가리지 않는다', () => {
+    const line = 'api_key: process.env.SOMETHING_LONG'
+    expect(maskSecrets(line, { allowUnquoted: true }).text).toBe(line)
+  })
+
+  it('보간이 든 값은 표현식이다', () => {
+    const line = 'const token = `Bearer ${accessTokenValue}`'
+    expect(maskSecrets(line).text).toBe(line)
+  })
+
+  it('Stripe 키는 형식으로 잡는다 — 전부 단어 문자라 대입 규칙이 놓친다', () => {
+    const line = 'const secretKey = sk_' + 'live_4eC39HqLyjWDarjtT1zdp7dc'
+    const r = maskSecrets(line)
+    expect(r.text).toContain(marker('STRIPE_KEY'))
+    expect(r.text).not.toContain('4eC39HqLyjWDarjtT1zdp7dc')
   })
 
   it('짧은 값은 플레이스홀더로 보고 남긴다', () => {
@@ -139,7 +184,7 @@ describe('결정론과 멱등성', () => {
 
   it('원문 해시를 남기지 않는다 (해시도 유출 경로다)', () => {
     const secret = 'a'.repeat(40)
-    const out = maskSecrets(`SECRET=${secret}`).text
+    const out = maskSecrets(`SECRET=${secret}`, { allowUnquoted: true }).text
     expect(out).toContain('***REDACTED_ASSIGNED_SECRET***')
     // 표식 외에 원문 유래 문자열이 없다
     expect(out).not.toContain(secret.slice(0, 8))
@@ -182,18 +227,36 @@ describe('경계', () => {
   it(`대입 값 최소 길이는 ${MIN_ASSIGNED_SECRET_LENGTH} 이다`, () => {
     const short = 'x'.repeat(MIN_ASSIGNED_SECRET_LENGTH - 1)
     const long = 'x'.repeat(MIN_ASSIGNED_SECRET_LENGTH)
-    expect(maskSecrets(`TOKEN=${short}`).hits).toEqual([])
-    expect(maskSecrets(`TOKEN=${long}`).hits).toHaveLength(1)
+    expect(maskSecrets(`TOKEN=${short}`, { allowUnquoted: true }).hits).toEqual([])
+    expect(maskSecrets(`TOKEN=${long}`, { allowUnquoted: true }).hits).toHaveLength(1)
   })
 })
 
 describe('diff 마스킹', () => {
-  const diff = (text: string) => [{ path: 'a.ts', hunks: [{ lines: [{ kind: 'add', text }] }] }]
+  const diff = (text: string, path = '.env') => [
+    { path, hunks: [{ lines: [{ kind: 'add', text }] }] },
+  ]
+
+  it('파일 종류로 따옴표 없는 값을 가른다', () => {
+    // `.env` 의 `API_KEY=...` 는 리터럴이고 `.ts` 의 같은 모양은 변수 참조다.
+    const line = `API_KEY=${'a'.repeat(20)}`
+    expect(maskFileDiffs(diff(line, '.env')).hits).toHaveLength(1)
+    expect(maskFileDiffs(diff(line, 'src/a.ts')).hits).toEqual([])
+  })
+
+  it('설정 확장자를 알아본다', () => {
+    for (const p of ['.env', '.env.local', 'config/app.yaml', 'x.yml', 'a.ini', 'b.toml']) {
+      expect(isConfigPath(p), p).toBe(true)
+    }
+    for (const p of ['src/a.ts', 'App.tsx', 'main.py', 'README.md', 'environment.ts']) {
+      expect(isConfigPath(p), p).toBe(false)
+    }
+  })
 
   it('줄 텍스트만 바꾸고 구조를 보존한다', () => {
     // 구조를 건드리면 patchId 와 줄 번호가 어긋난다.
     const { files, hits } = maskFileDiffs(diff(`API_KEY=${'a'.repeat(20)}`))
-    expect(files[0]?.path).toBe('a.ts')
+    expect(files[0]?.path).toBe('.env')
     expect(files[0]?.hunks[0]?.lines[0]?.kind).toBe('add')
     expect(files[0]?.hunks[0]?.lines[0]?.text).toContain('***REDACTED_ASSIGNED_SECRET***')
     expect(hits).toEqual([{ kind: 'ASSIGNED_SECRET', count: 1 }])
