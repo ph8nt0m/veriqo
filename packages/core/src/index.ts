@@ -156,6 +156,12 @@ export {
   toFinding,
 } from './review/schema.js'
 export {
+  assembleSummaryPrompt,
+  parseSummaryOutput,
+  SUMMARY_OUTPUT_SCHEMA,
+  summarySuffix,
+} from './review/summarize.js'
+export {
   applyVerdict,
   assembleVerifyPrompt,
   parseVerifyOutput,
@@ -166,7 +172,18 @@ export {
   type VerifyVerdict,
   verifySuffix,
 } from './review/verify.js'
-
+export {
+  applySummary,
+  DEFAULT_SUMMARY_PLACEHOLDER,
+  DEFAULT_TITLE_PLACEHOLDER,
+  SUMMARY_BEGIN,
+  SUMMARY_END,
+  shouldWriteSummary,
+  shouldWriteTitle,
+  stripSummary,
+  summaryPlaceholder,
+  titlePlaceholder,
+} from './scm/description.js'
 export {
   decideCheck,
   GithubAdapter,
@@ -204,5 +221,19 @@ export {
   prSlug,
   type ScmAdapter,
 } from './scm/types.js'
+export {
+  type ChangedFilesRow,
+  FILE_CHANGE_LIMIT,
+  overFileLimit,
+  type Profile as ReviewProfile,
+  partitionByProfile,
+  profileOf,
+  type RenderWalkthroughOptions,
+  type ReviewEffort,
+  renderFullWalkthrough,
+  type SectionToggles,
+  togglesFrom,
+  type WalkthroughData,
+} from './scm/walkthrough.js'
 
 export const PACKAGE_NAME = '@veriqo/core' as const

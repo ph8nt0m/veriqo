@@ -35,10 +35,12 @@ import {
 } from '../prompt/assemble.js'
 import { REVIEW_TOOL_POLICY, runClaude } from '../provider/claude.js'
 import { didNoWork, type ProviderEvent } from '../provider/events.js'
+import type { WalkthroughData } from '../scm/walkthrough.js'
 import { runStaticAnalysis } from './analyze.js'
 import { languageInstruction } from './language.js'
 import { Semaphore } from './pool.js'
 import { parseReviewOutput, REVIEW_OUTPUT_SCHEMA, toFinding } from './schema.js'
+import { assembleSummaryPrompt, parseSummaryOutput, SUMMARY_OUTPUT_SCHEMA } from './summarize.js'
 import {
   applyVerdict,
   assembleVerifyPrompt,
@@ -105,6 +107,13 @@ export type ReviewRequest = {
    * 리뷰어가 중복 지적한다.
    */
   staticAnalysis?: boolean
+  /**
+   * 워크스루 내용을 함께 생성할지 (P10). 기본 false.
+   *
+   * 로컬 `veriqo review` 는 워크스루를 게시하지 않으므로 기본으로 만들지 않는다.
+   * `veriqo pr` 이 켠다. 차원들과 프리픽스를 공유하므로 추가 비용이 작다.
+   */
+  walkthrough?: boolean
 }
 
 export type ProgressEvent =
@@ -113,6 +122,7 @@ export type ProgressEvent =
   | { kind: 'dimension_start'; dimension: Dimension; prefixHash: string }
   | { kind: 'tool'; dimension: Dimension; name: string }
   | { kind: 'dimension_done'; dimension: Dimension; findings: number; rejected: number }
+  | { kind: 'walkthrough_done'; sections: number }
   | { kind: 'analysis'; line: string }
   | {
       kind: 'analysis_done'
@@ -153,6 +163,8 @@ export type ReviewResult = {
   /** 검증을 통과한 finding 중 CONFIRMED 수 */
   confirmedCount: number
   usage: ReviewUsage
+  /** `walkthrough: true` 일 때 생성된 워크스루 데이터 */
+  walkthroughData?: WalkthroughData
   /** dryRun 이면 조립된 프롬프트 */
   prompts?: Array<{ dimension: Dimension; prefixHash: string; full: string }>
 }
@@ -470,6 +482,7 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
   let finalFindings: Finding[] = []
   let rejectedTotal = 0
   let confirmed = 0
+  let walkthroughData: WalkthroughData | undefined
 
   /**
    * finding 하나를 적대적으로 검증한다 (ADR-0004 Stage 2).
@@ -583,12 +596,27 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     }
   }
 
+  /** 워크스루 생성. 차원과 같은 세마포어를 쓴다 */
+  const runWalkthrough = async (): Promise<void> => {
+    const prompt = assembleSummaryPrompt(pack, req.config)
+    const result = await callClaude('워크스루', prompt, SUMMARY_OUTPUT_SCHEMA)
+    const parsed = parseSummaryOutput(result.structuredOutput)
+    if ('error' in parsed) {
+      // 워크스루 실패가 리뷰를 막지 않는다 — finding 이 본체다.
+      req.onProgress?.({ kind: 'walkthrough_done', sections: 0 })
+      return
+    }
+    walkthroughData = parsed
+    req.onProgress?.({ kind: 'walkthrough_done', sections: Object.keys(parsed).length })
+  }
+
   try {
     // 차원을 병렬로 돌린다. 하나가 실패해도 나머지를 기다린 뒤 던진다 —
     // 즉시 던지면 아직 도는 claude 프로세스가 고아로 남는다.
-    const dimSettled = await Promise.allSettled(
-      dimensions.map((d) => sem.run(async () => await runDimension(d))),
-    )
+    const dimSettled = await Promise.allSettled([
+      ...dimensions.map((d) => sem.run(async () => await runDimension(d))),
+      ...(req.walkthrough === true ? [sem.run(async () => await runWalkthrough())] : []),
+    ])
     // 검증은 차원 실행 중에 이미 시작되었다. 여기서 마무리만 기다린다.
     const verifySettled = await Promise.allSettled(verifyTasks)
 
@@ -650,6 +678,7 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     verifyRejectedCount: verifyRejected,
     confirmedCount: confirmed,
     usage,
+    ...(walkthroughData !== undefined ? { walkthroughData } : {}),
   }
 }
 

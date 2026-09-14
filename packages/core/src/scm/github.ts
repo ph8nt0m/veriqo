@@ -208,6 +208,34 @@ export class GithubAdapter implements ScmAdapter {
     )
   }
 
+  async updatePrBody(pr: PrRef, body: string): Promise<void> {
+    await this.write(
+      [
+        'api',
+        '--method',
+        'PATCH',
+        `repos/${pr.owner}/${pr.repo}/pulls/${pr.number}`,
+        '-f',
+        `body=${body}`,
+      ],
+      'PR 설명 갱신',
+    )
+  }
+
+  async updatePrTitle(pr: PrRef, title: string): Promise<void> {
+    await this.write(
+      [
+        'api',
+        '--method',
+        'PATCH',
+        `repos/${pr.owner}/${pr.repo}/pulls/${pr.number}`,
+        '-f',
+        `title=${title}`,
+      ],
+      `PR 제목 갱신: ${title}`,
+    )
+  }
+
   async postInlineComments(pr: PrRef, findings: readonly Finding[]): Promise<PostResult> {
     const result: PostResult = { created: 0, skipped: 0, suggestionsSkipped: [] }
     if (findings.length === 0) return result

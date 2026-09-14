@@ -1,15 +1,20 @@
 import { formatIssue, loadConfig } from '@veriqo/config'
 import {
+  applySummary,
   decideCheck,
   GithubAdapter,
   type ProgressEvent,
   type PrRef,
   parsePrUrl,
+  partitionByProfile,
+  profileOf,
   ReviewError,
-  renderWalkthrough,
+  renderFullWalkthrough,
   repoIdentity,
   repoRoot,
   runReview,
+  shouldWriteSummary,
+  shouldWriteTitle,
 } from '@veriqo/core'
 import { closeDb, openDb } from '@veriqo/store'
 import type { CommandIo } from './review-command.js'
@@ -86,6 +91,8 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
       ...(flags.concurrency !== undefined ? { concurrency: flags.concurrency } : {}),
       ...(flags.model !== undefined ? { model: flags.model } : {}),
       ...(flags.effort !== undefined ? { effort: flags.effort as never } : {}),
+      // 게시하려면 워크스루 내용이 필요하다. 차원들과 프리픽스를 공유한다.
+      walkthrough: true,
       onProgress: (e: ProgressEvent) => {
         if (e.kind === 'dimension_done') {
           io.stderr(`${e.dimension} 완료 — finding ${e.findings}개`)
@@ -99,15 +106,39 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
 
     // 워크스루 → 인라인 → 상태 체크 순으로 올린다. 상태 체크를 마지막에 두는
     // 이유: 코멘트가 올라가기 전에 체크가 초록이면 사용자가 리뷰를 못 보고 머지한다.
-    const walkthrough = renderWalkthrough({
+    const walkthrough = renderFullWalkthrough({
       reviewKey: result.reviewKey,
       findings: result.findings,
       files: result.files,
       excludedCount: result.excluded.length,
+      config: config.config,
+      ...(result.walkthroughData !== undefined ? { data: result.walkthroughData } : {}),
     })
     await gh.upsertWalkthrough(pr, result.reviewKey, walkthrough)
 
-    const posted = await gh.postInlineComments(pr, result.findings)
+    // PR 설명에 요약을 쓴다 (research/02 §1-1 — 원래 설계에 없던 패리티 항목).
+    const summary = result.walkthroughData?.highLevelSummary
+    if (summary !== undefined && shouldWriteSummary(config.config, meta.body)) {
+      const nextBody = applySummary(meta.body, summary, config.config)
+      if (nextBody !== meta.body) await gh.updatePrBody(pr, nextBody)
+    }
+
+    // 제목은 **플레이스홀더일 때만** 건드린다 — 사용자가 쓴 제목을 덮어쓰면
+    // 되돌리기 번거롭다.
+    if (shouldWriteTitle(config.config, meta.title) && summary !== undefined) {
+      const firstLine = summary
+        .split('\n')
+        .find((l) => l.trim() !== '')
+        ?.trim()
+      if (firstLine !== undefined && gh.updatePrTitle !== undefined) {
+        await gh.updatePrTitle(pr, firstLine.replace(/^[-*]\s*/, '').slice(0, 120))
+      }
+    }
+
+    // `quiet` 은 낮은 심각도를 인라인에서 워크스루의 접힌 섹션으로 **옮긴다**.
+    // 버리는 것이 아니므로 인라인 대상만 줄인다 (ADR-0009).
+    const { inline } = partitionByProfile(result.findings, profileOf(config.config))
+    const posted = await gh.postInlineComments(pr, inline)
     io.stderr(`인라인: 신규 ${posted.created}개, 중복 건너뜀 ${posted.skipped}개`)
     for (const s of posted.suggestionsSkipped) {
       // 왜 제안이 안 붙었는지 말해 준다 — 틀린 제안보다 제안 없음이 낫지만

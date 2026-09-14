@@ -71,6 +71,13 @@ export interface ScmAdapter {
   fetchExistingComments(pr: PrRef): Promise<ExistingComment[]>
   /** PR 상단 **단일 코멘트를 갱신**한다. 새로 달지 않는다 */
   upsertWalkthrough(pr: PrRef, reviewKey: string, body: string): Promise<void>
+  /**
+   * PR 설명을 갱신한다. 요약을 설명에 쓰기 위한 것이다 (research/02 §1-1).
+   * 우리 구간만 교체하는 것은 호출자가 `applySummary` 로 한다.
+   */
+  updatePrBody(pr: PrRef, body: string): Promise<void>
+  /** 제목 자동생성. 플레이스홀더일 때만 부른다 */
+  updatePrTitle?(pr: PrRef, title: string): Promise<void>
   postInlineComments(pr: PrRef, findings: readonly Finding[]): Promise<PostResult>
   setStatusCheck(pr: PrRef, sha: string, check: CheckState): Promise<void>
   resolveThread?(nodeId: string): Promise<void>

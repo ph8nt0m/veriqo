@@ -319,6 +319,32 @@ describe('인라인 코멘트 게시', () => {
   })
 })
 
+describe('PR 설명·제목 갱신', () => {
+  it('설명을 PATCH 한다', async () => {
+    const { exe, argsLog } = await fakeGh({})
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    await gh.updatePrBody(PR, '새 설명')
+    const log = await readLog(argsLog)
+    expect(log).toContain('PATCH')
+    expect(log).toContain('pulls/7')
+    expect(log).toContain('새 설명')
+  })
+
+  it('제목을 PATCH 한다', async () => {
+    const { exe, argsLog } = await fakeGh({})
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    await gh.updatePrTitle(PR, '새 제목')
+    expect(await readLog(argsLog)).toContain('새 제목')
+  })
+
+  it('dry-run 은 설명을 쓰지 않는다', async () => {
+    const { exe, argsLog } = await fakeGh({})
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe, dryRun: true })
+    await gh.updatePrBody(PR, '새 설명')
+    expect(await readLog(argsLog)).not.toContain('PATCH')
+  })
+})
+
 describe('상태 체크', () => {
   it('neutral 을 success 로 보낸다 (GitHub commit status 에 neutral 이 없다)', async () => {
     const { exe, argsLog } = await fakeGh({})
