@@ -1,8 +1,12 @@
 import {
   blockingChecks,
   type CheckResult,
+  confirmHead,
+  evaluateApproval,
+  holdMessage,
   preMergeFrom,
   renderChecks,
+  requestChangesEnabled,
   requestedReviewersOnly,
   runPreMergeChecks,
   summarize,
@@ -12,6 +16,7 @@ import {
   applySummary,
   collectDiff,
   decideCheck,
+  type Finding,
   GithubAdapter,
   type ProgressEvent,
   type PrRef,
@@ -231,6 +236,12 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
           })
     await gh.setStatusCheck(pr, meta.headSha, check)
 
+    // Request Changes Workflow (ADR-0017 Part 2). **기본은 꺼져 있다** —
+    // 승인·변경요청을 자동 제출하는 것은 켜 놓고 잊으면 위험하다.
+    if (requestChangesEnabled(config.config)) {
+      await runApprovalWorkflow({ gh, pr, meta, result, checks, io })
+    }
+
     // 결함이 0개일 때 **그 0 이 무엇인지** 말한다. 후보가 없었던 것과
     // 전부 기각·보류된 것은 사용자에게 전혀 다른 정보다 (ADR-0009).
     const dropped = result.rejectedCount + result.held.length
@@ -252,6 +263,64 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
   } finally {
     closeDb(db)
   }
+}
+
+/**
+ * 승인 요건을 평가하고 제출한다 (ADR-0017 Part 2).
+ *
+ * **제출 직전에 HEAD 를 다시 확인한다.** 요건을 평가하는 동안 새 커밋이
+ * 들어오면 우리가 승인하는 것은 보지 않은 코드다.
+ *
+ * 보류할 때는 **이유와 다음 행동**을 남긴다. 승인이 안 된 이유를 모르면
+ * 사용자는 워크플로를 끈다.
+ */
+async function runApprovalWorkflow(input: {
+  gh: GithubAdapter
+  pr: PrRef
+  meta: { headSha: string }
+  result: { findings: readonly Finding[] }
+  checks: readonly CheckResult[]
+  io: CommandIo
+}): Promise<void> {
+  const { gh, pr, io } = input
+  const unresolved = (await gh.countUnresolvedThreads?.(pr)) ?? 0
+
+  const decision = evaluateApproval({
+    headSha: input.meta.headSha,
+    // 방금 이 head 를 리뷰했다.
+    reviewedShas: [input.meta.headSha],
+    lastRunStatus: 'success',
+    unresolvedThreads: unresolved,
+    checks: input.checks,
+  })
+
+  if (!decision.approve) {
+    io.stderr(holdMessage(decision.hold))
+    // 실행 가능한 지적이 있으면 변경을 요청한다. 보류 사유만으로는 작성자가
+    // 무엇을 고쳐야 할지 모른다.
+    if (input.result.findings.length > 0 && gh.requestChanges !== undefined) {
+      await gh.requestChanges(
+        pr,
+        [
+          `해결이 필요한 지적 ${input.result.findings.length}개가 있다.`,
+          '',
+          holdMessage(decision.hold),
+        ].join('\n'),
+      )
+    }
+    return
+  }
+
+  // **제출 직전 재확인.** 그 사이 새 커밋이 들어왔으면 승인하지 않는다.
+  const fresh = await gh.fetchPrMeta(pr)
+  const changed = confirmHead(input.meta.headSha, fresh.headSha)
+  if (changed !== undefined) {
+    io.stderr(holdMessage('head_changed'))
+    return
+  }
+
+  await gh.approvePr?.(pr, '승인 요건을 전부 충족했다.')
+  io.stderr('승인 제출')
 }
 
 /** 번호 또는 URL 을 PR 참조로 바꾼다 */
