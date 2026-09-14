@@ -330,20 +330,58 @@ describe('리뷰 파이프라인', () => {
     expect(r.findings[0]?.provenance.verifiedBy).toBe('adversarial')
   })
 
-  it('PLAUSIBLE 은 유지한다', async () => {
+  it('PLAUSIBLE 은 기본 게이트에서 보류된다 (ADR-0009)', async () => {
+    // 기본값은 조용한 쪽이다. 검증이 실행 경로를 확정하지 못한 것은 게시하지 않는다.
     const exe = await fakeClaude([CANDIDATE], { verdict: 'PLAUSIBLE', rebuttal: '경로 미확정' })
     const r = await run(exe, await repoWithChange())
-    expect(r.findings[0]?.verdict).toBe('PLAUSIBLE')
+    expect(r.findings).toHaveLength(0)
+    expect(r.held).toHaveLength(1)
+    expect(r.held[0]?.reason).toContain('PLAUSIBLE')
     expect(r.confirmedCount).toBe(0)
+  })
+
+  it('게이트를 완화하면 PLAUSIBLE 도 게시한다', async () => {
+    const exe = await fakeClaude([CANDIDATE], { verdict: 'PLAUSIBLE', rebuttal: '경로 미확정' })
+    const r = await run(exe, await repoWithChange(), { gate: { strictness: 1 } })
+    expect(r.findings).toHaveLength(1)
+    expect(r.findings[0]?.verdict).toBe('PLAUSIBLE')
+  })
+
+  it('검증을 끄면 PLAUSIBLE 보류가 적용되지 않는다', async () => {
+    // 검증 없이는 전부 PLAUSIBLE 이다. 보류하면 아무것도 안 나온다 — 고장이다.
+    const exe = await fakeClaude([CANDIDATE])
+    const r = await run(exe, await repoWithChange(), { verify: false })
+    expect(r.findings).toHaveLength(1)
   })
 
   it('검증 출력이 스키마를 어기면 finding 을 버리지 않는다', async () => {
     // 파싱 실패로 진짜 결함을 조용히 잃는 것이 오탐보다 나쁘다.
+    // 판정을 못 했으므로 PLAUSIBLE 로 남고, 기본 게이트가 그것을 보류한다 —
+    // 버려진 것이 아니라 `held` 에 이유와 함께 남는다.
     const exe = await fakeClaude([CANDIDATE], 'invalid')
-    const r = await run(exe, await repoWithChange())
+    const r = await run(exe, await repoWithChange(), { gate: { strictness: 1 } })
     expect(r.findings).toHaveLength(1)
     expect(r.findings[0]?.verdict).toBe('PLAUSIBLE')
     expect(r.verifyRejectedCount).toBe(0)
+  })
+
+  it('문서만 바뀌면 리뷰를 건너뛰고 이유를 남긴다', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'veriqo-docs-'))
+    const { git } = await import('../git/run.js')
+    await git(['init', '-q', '.'], { cwd: dir })
+    await git(['config', 'user.email', 't@t.t'], { cwd: dir })
+    await git(['config', 'user.name', 't'], { cwd: dir })
+    await writeFile(join(dir, 'README.md'), 'hello\n')
+    await git(['add', '-A'], { cwd: dir })
+    await git(['commit', '-qm', 'base'], { cwd: dir })
+    await writeFile(join(dir, 'README.md'), 'hello\nworld\n')
+
+    const exe = await fakeClaude([CANDIDATE])
+    const r = await run(exe, dir)
+    // 조용히 건너뛰지 않는다 — 리뷰가 안 돈 것과 결함이 없는 것은 다르다.
+    expect(r.skipped).toContain('문서만')
+    expect(r.findings).toHaveLength(0)
+    expect(r.usage.costUsd).toBe(0)
   })
 
   it('verify:false 면 검증을 돌리지 않는다', async () => {

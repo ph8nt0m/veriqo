@@ -76,6 +76,10 @@ export function renderText(result: ReviewResult, opts: RenderOptions = {}): stri
   const out: string[] = []
   const sorted = sortFindings(result.findings)
 
+  if (result.skipped !== undefined) {
+    return `리뷰를 건너뛰었다: ${result.skipped}`
+  }
+
   if (result.prompts !== undefined) {
     // --dry-run: 실제로 보낼 프롬프트를 그대로 보여준다.
     out.push(paint(`드라이런 — claude 를 호출하지 않았다`, ANSI.dim))
@@ -102,7 +106,12 @@ export function renderText(result: ReviewResult, opts: RenderOptions = {}): stri
   out.push('')
 
   if (sorted.length === 0) {
-    out.push('결함을 찾지 못했다.')
+    // 게이트가 보류한 것이 있으면 "결함 없음"이 아니다 — 구별해서 말한다.
+    out.push(
+      result.held.length > 0
+        ? `게시 기준을 넘은 결함이 없다 (게이트가 ${result.held.length}개 보류).`
+        : '결함을 찾지 못했다.',
+    )
   }
 
   for (const f of sorted) {
@@ -142,6 +151,18 @@ export function renderText(result: ReviewResult, opts: RenderOptions = {}): stri
       ANSI.dim,
     ),
   )
+  if (result.held.length > 0) {
+    out.push(paint(`게이트 보류 ${result.held.length}개:`, ANSI.dim))
+    for (const h of result.held.slice(0, 5)) {
+      out.push(
+        paint(
+          `  ${h.finding.file}:${h.finding.lineStart} ${h.finding.shortSummary} — ${h.reason}`,
+          ANSI.gray,
+        ),
+      )
+    }
+    if (result.held.length > 5) out.push(paint(`  … 외 ${result.held.length - 5}개`, ANSI.gray))
+  }
   if (result.rejectedCount > 0) {
     // 기각률이 낮으면 검증이 일하지 않는다는 신호다 (ADR-0004).
     const total = sorted.length + result.rejectedCount

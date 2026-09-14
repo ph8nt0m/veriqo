@@ -36,6 +36,11 @@ const USAGE = `veriqo — 로컬 코드 리뷰
   --dimension <이름>     차원을 골라 돌린다. 여러 번 쓸 수 있다 (기본: 6차원 전부)
   --no-verify            적대적 검증을 끈다. 빠르지만 오탐이 늘어난다
   --no-static-analysis   린터를 돌리지 않는다. 린터가 잡을 것도 Opus 가 찾아야 한다
+
+노이즈 게이트 (ADR-0009 — 기본값은 조용한 쪽이다):
+  --strictness <1|2|3>   1 관대 · 2 기본 · 3 엄격 (major 이상 + CONFIRMED 만)
+  --min-confidence <0~1> 확신 임계 (기본 0.7)
+  --no-skip-rules        문서·락파일만 바뀐 변경도 리뷰한다
   --concurrency <n>      동시에 띄우는 claude 프로세스 수 (기본 4)
   --cwd <경로>           이 디렉터리의 리포를 리뷰한다 (기본: 현재 디렉터리)
 
@@ -86,6 +91,9 @@ async function main(argv: string[]): Promise<number> {
         'no-static-analysis': { type: 'boolean' },
         cwd: { type: 'string' },
         'fail-on': { type: 'string' },
+        strictness: { type: 'string' },
+        'min-confidence': { type: 'string' },
+        'no-skip-rules': { type: 'boolean' },
         concurrency: { type: 'string' },
       },
     })
@@ -114,6 +122,23 @@ async function main(argv: string[]): Promise<number> {
   if (v['no-verify'] === true) flags.noVerify = true
   if (v['no-static-analysis'] === true) flags.noStaticAnalysis = true
   if (typeof v.cwd === 'string') flags.cwd = v.cwd
+  if (v['no-skip-rules'] === true) flags.noSkipRules = true
+  if (typeof v.strictness === 'string') {
+    const n = Number.parseInt(v.strictness, 10)
+    if (n !== 1 && n !== 2 && n !== 3) {
+      process.stderr.write(`--strictness 는 1 | 2 | 3 이어야 한다: ${v.strictness}\n`)
+      return 2
+    }
+    flags.strictness = n
+  }
+  if (typeof v['min-confidence'] === 'string') {
+    const x = Number.parseFloat(v['min-confidence'])
+    if (!Number.isFinite(x) || x < 0 || x > 1) {
+      process.stderr.write(`--min-confidence 는 0~1 이어야 한다: ${v['min-confidence']}\n`)
+      return 2
+    }
+    flags.minConfidence = x
+  }
   if (typeof v.concurrency === 'string') {
     const n = Number.parseInt(v.concurrency, 10)
     if (!Number.isInteger(n) || n < 1) {

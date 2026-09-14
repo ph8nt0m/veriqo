@@ -88,7 +88,17 @@ export {
   type SectionOrigin,
   withSuffix,
 } from './prompt/assemble.js'
-
+export {
+  formatMaskHits,
+  type MaskHit,
+  type MaskKind,
+  type MaskResult,
+  MIN_ASSIGNED_SECRET_LENGTH,
+  marker as maskMarker,
+  maskAll,
+  maskFileDiffs,
+  maskSecrets,
+} from './prompt/mask.js'
 export {
   buildArgs,
   type ClaudeOptions,
@@ -101,7 +111,6 @@ export {
   type ToolLockPolicy,
   toolLockViolation,
 } from './provider/claude.js'
-
 export {
   didNoWork,
   needsUserAction,
@@ -110,7 +119,6 @@ export {
   RETRY_CATEGORIES,
   type RetryCategory,
 } from './provider/events.js'
-
 export {
   type AnalyzeOptions,
   changedLineNumbers,
@@ -118,6 +126,19 @@ export {
   type StaticAnalysisResult,
   toolProfile,
 } from './review/analyze.js'
+export {
+  applyGate,
+  DEFAULT_MIN_CONFIDENCE,
+  DEFAULT_STRICTNESS,
+  formatHeld,
+  type GateConfig,
+  type GateResult,
+  type HeldFinding,
+  isBotAuthor,
+  type Strictness,
+  skipReason,
+  thresholdsFor,
+} from './review/gate.js'
 export { languageInstruction } from './review/language.js'
 export { mapPool, Semaphore } from './review/pool.js'
 export {

@@ -249,6 +249,7 @@ const result = (over: Partial<ReviewResult> = {}): ReviewResult => ({
   files: ['src/a.ts'],
   excluded: [],
   findings: [],
+  held: [],
   rejectedCount: 0,
   verifyRejectedCount: 0,
   confirmedCount: 0,

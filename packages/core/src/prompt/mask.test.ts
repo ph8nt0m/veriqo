@@ -1,0 +1,223 @@
+import { describe, expect, it } from 'vitest'
+import {
+  formatMaskHits,
+  MIN_ASSIGNED_SECRET_LENGTH,
+  marker,
+  maskAll,
+  maskFileDiffs,
+  maskSecrets,
+} from './mask.js'
+
+/**
+ * 과소 마스킹은 자격증명 유출이고, 과대 마스킹은 리뷰를 망친다.
+ * 두 방향의 테스트를 같은 무게로 쓴다.
+ */
+
+describe('알려진 자격증명 형식', () => {
+  it('개인키 블록을 통째로 가린다', () => {
+    const text = [
+      'const key = `',
+      '-----BEGIN RSA PRIVATE KEY-----',
+      'MIIEpAIBAAKCAQEA1234567890abcdef',
+      'ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ',
+      '-----END RSA PRIVATE KEY-----',
+      '`',
+    ].join('\n')
+    const r = maskSecrets(text)
+    // 조각으로 남으면 복원 가능할 수 있다
+    expect(r.text).not.toContain('MIIEpAIBAAKCAQEA')
+    expect(r.text).not.toContain('BEGIN RSA PRIVATE KEY')
+    expect(r.text).toContain(marker('PRIVATE_KEY'))
+    expect(r.hits).toEqual([{ kind: 'PRIVATE_KEY', count: 1 }])
+  })
+
+  it('AWS 액세스 키를 가린다', () => {
+    const r = maskSecrets('aws_access_key_id = AKIAIOSFODNN7EXAMPLE')
+    expect(r.text).not.toContain('AKIAIOSFODNN7EXAMPLE')
+  })
+
+  it('GitHub 토큰 두 형식을 가린다', () => {
+    const a = maskSecrets(`token: ghp_${'a'.repeat(36)}`)
+    expect(a.text).toContain(marker('GITHUB_TOKEN'))
+    const b = maskSecrets(`token: github_pat_${'b'.repeat(30)}`)
+    expect(b.text).toContain(marker('GITHUB_TOKEN'))
+  })
+
+  it('Slack·Google·OpenAI·Anthropic 키를 가린다', () => {
+    expect(maskSecrets(`x = 'xoxb-${'1'.repeat(20)}'`).text).toContain(marker('SLACK_TOKEN'))
+    expect(maskSecrets(`k = 'AIza${'C'.repeat(35)}'`).text).toContain(marker('GOOGLE_API_KEY'))
+    expect(maskSecrets(`k = 'sk-${'d'.repeat(30)}'`).text).toContain(marker('OPENAI_KEY'))
+    expect(maskSecrets(`k = 'sk-ant-${'e'.repeat(30)}'`).text).toContain(marker('ANTHROPIC_KEY'))
+  })
+
+  it('JWT 를 가린다', () => {
+    const jwt = `eyJhbGciOiJIUzI1NiJ9.${'a'.repeat(20)}.${'b'.repeat(20)}`
+    expect(maskSecrets(`const t = "${jwt}"`).text).toContain(marker('JWT'))
+  })
+
+  it('URI 의 비밀번호만 가리고 사용자명은 남긴다', () => {
+    const r = maskSecrets('postgres://appuser:sup3rs3cret@db.local:5432/app')
+    expect(r.text).toContain('appuser')
+    expect(r.text).not.toContain('sup3rs3cret')
+    expect(r.text).toContain('db.local:5432/app')
+  })
+})
+
+describe('키 이름으로 판단하는 대입', () => {
+  it('시크릿처럼 생긴 키의 긴 값을 가린다', () => {
+    for (const line of [
+      'API_KEY=abcdefghijklmnopqrst',
+      'const password = "abcdefghijklmnop"',
+      'client_secret: abcdefghijklmnopqr',
+      'AUTH_TOKEN = `abcdefghijklmnopqrs`',
+    ]) {
+      expect(maskSecrets(line).text, line).toContain(marker('ASSIGNED_SECRET'))
+    }
+  })
+
+  it('짧은 값은 플레이스홀더로 보고 남긴다', () => {
+    // `PASSWORD=changeme` 를 가리면 리뷰어가 그걸 지적할 수 없다.
+    const r = maskSecrets('PASSWORD=changeme')
+    expect(r.text).toContain('changeme')
+    expect(r.hits).toEqual([])
+  })
+
+  it('빈 값을 남긴다', () => {
+    expect(maskSecrets('SECRET=""').text).toContain('SECRET=""')
+  })
+
+  it('시크릿과 무관한 키는 건드리지 않는다', () => {
+    const code = 'const userName = "abcdefghijklmnopqrstuvwxyz"'
+    expect(maskSecrets(code).text).toBe(code)
+  })
+})
+
+describe('과대 마스킹을 하지 않는다', () => {
+  it('평범한 코드를 그대로 둔다', () => {
+    const code = [
+      'export function sum(xs: number[]): number {',
+      '  return xs.reduce((a, b) => a + b, 0)',
+      '}',
+    ].join('\n')
+    expect(maskSecrets(code).text).toBe(code)
+  })
+
+  it('해시·체크섬을 가리지 않는다', () => {
+    // 엔트로피만으로 판단하면 이런 것이 다 걸려 리뷰가 불가능해진다.
+    const code = 'const sha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"'
+    expect(maskSecrets(code).text).toBe(code)
+  })
+
+  it('base64 데이터 리터럴을 가리지 않는다', () => {
+    const code = 'const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8"'
+    expect(maskSecrets(code).text).toBe(code)
+  })
+
+  it('UUID 를 가리지 않는다', () => {
+    const code = "const id = '550e8400-e29b-41d4-a716-446655440000'"
+    expect(maskSecrets(code).text).toBe(code)
+  })
+
+  it('URL 을 그대로 둔다 (비밀번호가 없으면)', () => {
+    const code = "fetch('https://api.example.com/v1/users?limit=100')"
+    expect(maskSecrets(code).text).toBe(code)
+  })
+})
+
+describe('결정론과 멱등성', () => {
+  it('같은 입력이 같은 출력을 낸다 (캐시 프리픽스 유지)', () => {
+    const text = `key = ghp_${'z'.repeat(36)}`
+    expect(maskSecrets(text).text).toBe(maskSecrets(text).text)
+  })
+
+  it('두 번 마스킹해도 표식이 겹치지 않는다', () => {
+    const once = maskSecrets(`API_KEY=${'q'.repeat(20)}`).text
+    const twice = maskSecrets(once)
+    expect(twice.text).toBe(once)
+    expect(twice.hits).toEqual([])
+  })
+
+  it('원문 해시를 남기지 않는다 (해시도 유출 경로다)', () => {
+    const secret = 'a'.repeat(40)
+    const out = maskSecrets(`SECRET=${secret}`).text
+    expect(out).toContain('***REDACTED_ASSIGNED_SECRET***')
+    // 표식 외에 원문 유래 문자열이 없다
+    expect(out).not.toContain(secret.slice(0, 8))
+  })
+})
+
+describe('보고', () => {
+  it('무엇을 몇 개 가렸는지 센다', () => {
+    const r = maskSecrets(`a = ghp_${'a'.repeat(36)}\nb = ghp_${'b'.repeat(36)}`)
+    expect(r.hits).toEqual([{ kind: 'GITHUB_TOKEN', count: 2 }])
+  })
+
+  it('보고 순서가 결정론적이다', () => {
+    const text = `k = AKIAIOSFODNN7EXAMPLE\nt = ghp_${'a'.repeat(36)}`
+    expect(maskSecrets(text).hits.map((h) => h.kind)).toEqual(['AWS_ACCESS_KEY', 'GITHUB_TOKEN'])
+  })
+
+  it('여러 조각을 합쳐 보고한다', () => {
+    const r = maskAll([`x = ghp_${'a'.repeat(36)}`, `y = ghp_${'b'.repeat(36)}`])
+    expect(r.hits).toEqual([{ kind: 'GITHUB_TOKEN', count: 2 }])
+    expect(r.texts).toHaveLength(2)
+  })
+
+  it('사용자에게 보여줄 한 줄을 만든다 (조용히 지우지 않는다)', () => {
+    const line = formatMaskHits([{ kind: 'GITHUB_TOKEN', count: 2 }])
+    expect(line).toContain('GITHUB_TOKEN×2')
+    expect(line).toContain('모델로 보내지 않는다')
+  })
+
+  it('가린 것이 없으면 보고하지 않는다', () => {
+    expect(formatMaskHits([])).toBeUndefined()
+  })
+})
+
+describe('경계', () => {
+  it('빈 문자열을 다룬다', () => {
+    expect(maskSecrets('').text).toBe('')
+  })
+
+  it(`대입 값 최소 길이는 ${MIN_ASSIGNED_SECRET_LENGTH} 이다`, () => {
+    const short = 'x'.repeat(MIN_ASSIGNED_SECRET_LENGTH - 1)
+    const long = 'x'.repeat(MIN_ASSIGNED_SECRET_LENGTH)
+    expect(maskSecrets(`TOKEN=${short}`).hits).toEqual([])
+    expect(maskSecrets(`TOKEN=${long}`).hits).toHaveLength(1)
+  })
+})
+
+describe('diff 마스킹', () => {
+  const diff = (text: string) => [{ path: 'a.ts', hunks: [{ lines: [{ kind: 'add', text }] }] }]
+
+  it('줄 텍스트만 바꾸고 구조를 보존한다', () => {
+    // 구조를 건드리면 patchId 와 줄 번호가 어긋난다.
+    const { files, hits } = maskFileDiffs(diff(`API_KEY=${'a'.repeat(20)}`))
+    expect(files[0]?.path).toBe('a.ts')
+    expect(files[0]?.hunks[0]?.lines[0]?.kind).toBe('add')
+    expect(files[0]?.hunks[0]?.lines[0]?.text).toContain('***REDACTED_ASSIGNED_SECRET***')
+    expect(hits).toEqual([{ kind: 'ASSIGNED_SECRET', count: 1 }])
+  })
+
+  it('가릴 것이 없으면 원본 줄 객체를 그대로 쓴다', () => {
+    const input = diff('const a = 1')
+    const { files, hits } = maskFileDiffs(input)
+    expect(files[0]?.hunks[0]?.lines[0]).toBe(input[0]?.hunks[0]?.lines[0])
+    expect(hits).toEqual([])
+  })
+
+  it('입력을 변경하지 않는다', () => {
+    const input = diff(`SECRET=${'z'.repeat(20)}`)
+    const before = input[0]?.hunks[0]?.lines[0]?.text
+    maskFileDiffs(input)
+    expect(input[0]?.hunks[0]?.lines[0]?.text).toBe(before)
+  })
+
+  it('여러 파일의 적중을 합친다', () => {
+    const { hits } = maskFileDiffs([
+      ...diff(`A_TOKEN=${'a'.repeat(20)}`),
+      ...diff(`B_TOKEN=${'b'.repeat(20)}`),
+    ])
+    expect(hits).toEqual([{ kind: 'ASSIGNED_SECRET', count: 2 }])
+  })
+})

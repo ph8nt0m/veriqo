@@ -33,10 +33,12 @@ import {
   type Dimension,
   type RuleEntry,
 } from '../prompt/assemble.js'
+import { formatMaskHits, maskFileDiffs } from '../prompt/mask.js'
 import { REVIEW_TOOL_POLICY, runClaude } from '../provider/claude.js'
 import { didNoWork, type ProviderEvent } from '../provider/events.js'
 import type { WalkthroughData } from '../scm/walkthrough.js'
 import { runStaticAnalysis } from './analyze.js'
+import { applyGate, type GateConfig, type HeldFinding, skipReason } from './gate.js'
 import { languageInstruction } from './language.js'
 import { Semaphore } from './pool.js'
 import { parseReviewOutput, REVIEW_OUTPUT_SCHEMA, toFinding } from './schema.js'
@@ -114,6 +116,10 @@ export type ReviewRequest = {
    * `veriqo pr` 이 켠다. 차원들과 프리픽스를 공유하므로 추가 비용이 작다.
    */
   walkthrough?: boolean
+  /** 게시 게이트 설정 (ADR-0009 §4). 기본은 조용한 쪽이다 */
+  gate?: GateConfig
+  /** 문서·락파일만 바뀐 변경도 리뷰한다 */
+  noSkipRules?: boolean
 }
 
 export type ProgressEvent =
@@ -122,6 +128,9 @@ export type ProgressEvent =
   | { kind: 'dimension_start'; dimension: Dimension; prefixHash: string }
   | { kind: 'tool'; dimension: Dimension; name: string }
   | { kind: 'dimension_done'; dimension: Dimension; findings: number; rejected: number }
+  | { kind: 'masked'; line: string }
+  | { kind: 'skipped'; reason: string }
+  | { kind: 'gated'; posted: number; held: number }
   | { kind: 'walkthrough_done'; sections: number }
   | { kind: 'analysis'; line: string }
   | {
@@ -165,6 +174,10 @@ export type ReviewResult = {
   usage: ReviewUsage
   /** `walkthrough: true` 일 때 생성된 워크스루 데이터 */
   walkthroughData?: WalkthroughData
+  /** 게이트가 보류한 것과 이유. 버리지만 **왜 버렸는지는 남긴다** */
+  held: HeldFinding[]
+  /** 리뷰를 건너뛴 이유. 있으면 findings 는 비어 있다 */
+  skipped?: string
   /** dryRun 이면 조립된 프롬프트 */
   prompts?: Array<{ dimension: Dimension; prefixHash: string; full: string }>
 }
@@ -265,6 +278,30 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     throw new ReviewError(`변경된 파일 ${all.length}개가 모두 경로 필터에 걸렸다: ${patterns}`)
   }
 
+  // 문서·락파일만 바뀌면 리뷰할 것이 없다 (ADR-0009 §1).
+  // **조용히 건너뛰지 않는다** — 이유를 결과에 담아 호출자가 알린다.
+  if (req.noSkipRules !== true) {
+    const skip = skipReason(files.map((f) => f.path))
+    if (skip !== undefined) {
+      req.onProgress?.({ kind: 'skipped', reason: skip })
+      return {
+        reviewId: 0,
+        patchId: patchId(files),
+        reviewKey: '',
+        fromCache: false,
+        files: files.map((f) => f.path),
+        excluded,
+        findings: [],
+        held: [],
+        rejectedCount: 0,
+        verifyRejectedCount: 0,
+        confirmedCount: 0,
+        usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0 },
+        skipped: skip,
+      }
+    }
+  }
+
   const pid = patchId(files)
   const rules = rulesFromConfig(
     req.config,
@@ -302,8 +339,17 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     })
   }
 
+  // **모델로 나가기 직전에 마스킹한다** (ADR-0010 §4). "로컬"이 "아무것도
+  // 나가지 않는다"는 뜻이 아니다 — 추론은 모델 제공자로 간다.
+  //
+  // `patchId` 는 이미 위에서 **마스킹 전** diff 로 계산했다. 마스킹 결과가 캐시
+  // 키에 섞이면 마스킹 규칙을 고칠 때마다 전체 캐시가 무효화된다.
+  const masked = maskFileDiffs(files)
+  const maskLine = formatMaskHits(masked.hits)
+  if (maskLine !== undefined) req.onProgress?.({ kind: 'masked', line: maskLine })
+
   const pack: ContextPack = {
-    files,
+    files: masked.files,
     rules,
     referenceDocs: [],
     linterDiagnostics: analysis?.diagnostics ?? [],
@@ -320,6 +366,7 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
       files: files.map((f) => f.path),
       excluded,
       findings: [],
+      held: [],
       rejectedCount: 0,
       verifyRejectedCount: 0,
       confirmedCount: 0,
@@ -347,6 +394,8 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
         files: files.map((f) => f.path),
         excluded,
         findings: rows.map(rowToFinding),
+        // 캐시된 리뷰는 이미 게이트를 통과한 것만 저장되어 있다.
+        held: [],
         rejectedCount: 0,
         verifyRejectedCount: 0,
         confirmedCount: rows.filter((r) => r.verdict === 'CONFIRMED').length,
@@ -483,6 +532,7 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
   let rejectedTotal = 0
   let confirmed = 0
   let walkthroughData: WalkthroughData | undefined
+  let heldFindings: HeldFinding[] = []
 
   /**
    * finding 하나를 적대적으로 검증한다 (ADR-0004 Stage 2).
@@ -634,7 +684,17 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     )
     rejectedTotal = schemaRejected + verifyRejected
     confirmed = collected.filter((f) => f.verdict === 'CONFIRMED').length
-    finalFindings = collected
+
+    // 게시 게이트 (ADR-0009 §4). **게이트는 버리고 profile 은 재배치한다** —
+    // 여기서 보류한 것은 워크스루의 접힌 섹션에도 나오지 않는다.
+    const gated = applyGate(collected, {
+      ...req.gate,
+      // 검증을 껐으면 전부 PLAUSIBLE 이므로 PLAUSIBLE 보류를 적용할 수 없다.
+      verificationRan: verifyEnabled,
+    })
+    finalFindings = gated.post
+    heldFindings = gated.held
+    req.onProgress?.({ kind: 'gated', posted: gated.post.length, held: gated.held.length })
 
     saveFindings(
       db,
@@ -674,6 +734,7 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     files: files.map((f) => f.path),
     excluded,
     findings: finalFindings,
+    held: heldFindings,
     rejectedCount: rejectedTotal,
     verifyRejectedCount: verifyRejected,
     confirmedCount: confirmed,

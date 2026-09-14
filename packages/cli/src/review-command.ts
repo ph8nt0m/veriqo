@@ -40,6 +40,10 @@ export type ReviewFlags = {
   noVerify?: boolean
   /** 정적분석을 끈다 */
   noStaticAnalysis?: boolean
+  strictness?: 1 | 2 | 3
+  minConfidence?: number
+  /** 문서·락파일만 바뀐 변경도 리뷰한다 */
+  noSkipRules?: boolean
   concurrency?: number
   dimensions?: string[]
 }
@@ -78,6 +82,13 @@ function progressLine(e: ProgressEvent): string | undefined {
       return undefined // 툴 호출은 너무 잦다. 카운트만 마지막에 낸다
     case 'dimension_done':
       return `${e.dimension} 완료 — finding ${e.findings}개${e.rejected > 0 ? `, 스키마 위반 ${e.rejected}개` : ''}`
+    case 'masked':
+      return e.line
+    case 'skipped':
+      // 리뷰가 안 돈 것과 결함이 없는 것은 다르다 (ADR-0020).
+      return `리뷰를 건너뛴다: ${e.reason}`
+    case 'gated':
+      return e.held === 0 ? undefined : `게이트: ${e.posted}개 게시, ${e.held}개 보류`
     case 'analysis':
       return `정적분석 ${e.line}`
     case 'analysis_done':
@@ -134,6 +145,15 @@ export async function reviewCommand(flags: ReviewFlags, io: CommandIo): Promise<
       ...(flags.force === true ? { force: true } : {}),
       ...(flags.noVerify === true ? { verify: false } : {}),
       ...(flags.noStaticAnalysis === true ? { staticAnalysis: false } : {}),
+      ...(flags.noSkipRules === true ? { noSkipRules: true } : {}),
+      ...(flags.strictness !== undefined || flags.minConfidence !== undefined
+        ? {
+            gate: {
+              ...(flags.strictness !== undefined ? { strictness: flags.strictness } : {}),
+              ...(flags.minConfidence !== undefined ? { minConfidence: flags.minConfidence } : {}),
+            },
+          }
+        : {}),
       ...(flags.concurrency !== undefined ? { concurrency: flags.concurrency } : {}),
       ...(flags.dimensions !== undefined ? { dimensions: parseDimensions(flags.dimensions) } : {}),
       ...(flags.model !== undefined ? { model: flags.model } : {}),
