@@ -1,4 +1,12 @@
 import {
+  applySkip,
+  type CheckResult,
+  postMergeFrom,
+  preMergeFrom,
+  runPreMergeChecks,
+  summarize,
+} from '@veriqo/checks'
+import {
   buildHandlers,
   type CommandServices,
   type CommentLike,
@@ -9,7 +17,15 @@ import {
   pollCommands,
 } from '@veriqo/commands'
 import { formatWithProvenance, loadConfig } from '@veriqo/config'
-import { GithubAdapter, type PrRef, ReviewError, repoIdentity, repoRoot } from '@veriqo/core'
+import {
+  baseRefFor,
+  collectDiff,
+  GithubAdapter,
+  type PrRef,
+  ReviewError,
+  repoIdentity,
+  repoRoot,
+} from '@veriqo/core'
 import { closeDb, getPrState, markProcessed, openDb, processedIds, setPrState } from '@veriqo/store'
 import { ownerRepoFrom } from './post-command.js'
 import type { CommandIo } from './review-command.js'
@@ -55,6 +71,99 @@ export function buildServices(deps: ServiceDeps): CommandServices {
       // `0` 도 `무제한` 도 거짓이다.
       note: 'Claude 구독 한도는 수치로 노출되지 않는다. `claude` CLI 가 한도에 걸리면 리뷰가 `rate_limited` 로 끝나고 그 사실이 런 목록에 남는다.',
     }),
+    runChecks: async () => {
+      const meta = await deps.gh.fetchPrMeta(deps.pr)
+      const config = await loadConfig({ repoRoot: deps.repoRoot })
+      const preMerge = preMergeFrom(config.config)
+      if (Object.keys(preMerge).length === 0) {
+        return { summary: '설정된 pre-merge 체크가 없다', blocking: 0 }
+      }
+      const run = await runPreMergeChecks({
+        cwd: deps.repoRoot,
+        config: preMerge,
+        pr: {
+          title: meta.title,
+          description: meta.body,
+          linkedIssues: meta.linkedIssues,
+          files: await collectDiff(deps.repoRoot, { base: baseRefFor(meta.baseRef) }),
+        },
+      })
+      // 무시 상태를 결과에 반영한다 — 무시했는데 다시 막으면 언블록이 무의미하다.
+      const state = getPrState(deps.db, deps.repoId, deps.pr.number)
+      const results: CheckResult[] = run.results.map((r) =>
+        state?.checksIgnored === true && r.status === 'error' ? { ...r, ignored: true } : r,
+      )
+      return {
+        summary: summarize(results),
+        blocking: results.filter((r) => r.status === 'error' && r.ignored !== true).length,
+      }
+    },
+
+    evaluateCheck: async ({ name, instructions, mode }) => {
+      const meta = await deps.gh.fetchPrMeta(deps.pr)
+      // **저장하지 않는다.** 이 한 번의 시험을 위해 임시 설정을 만든다.
+      const run = await runPreMergeChecks({
+        cwd: deps.repoRoot,
+        config: {
+          custom_checks: [{ name, instructions, ...(mode !== undefined ? { mode } : {}) }],
+        },
+        pr: {
+          title: meta.title,
+          description: meta.body,
+          linkedIssues: meta.linkedIssues,
+          files: await collectDiff(deps.repoRoot, { base: baseRefFor(meta.baseRef) }),
+        },
+      })
+      const r = run.results[0]
+      if (r === undefined) {
+        return {
+          status: 'inconclusive',
+          explanation: run.configIssues.join('; ') || '돌지 않았다',
+        }
+      }
+      return { status: r.status, explanation: r.explanation }
+    },
+
+    ignoreChecks: async ({ by }) => {
+      const meta = await deps.gh.fetchPrMeta(deps.pr)
+      const config = await loadConfig({ repoRoot: deps.repoRoot })
+      const preMerge = preMergeFrom(config.config)
+      if (Object.keys(preMerge).length === 0) return { ignored: 0 }
+
+      const run = await runPreMergeChecks({
+        cwd: deps.repoRoot,
+        config: preMerge,
+        pr: {
+          title: meta.title,
+          description: meta.body,
+          linkedIssues: meta.linkedIssues,
+          files: await collectDiff(deps.repoRoot, { base: baseRefFor(meta.baseRef) }),
+        },
+      })
+      const failing = run.results.filter((r) => r.status === 'error').length
+      if (failing === 0) return { ignored: 0 }
+      setPrState(deps.db, deps.repoId, deps.pr.number, {
+        checksIgnored: true,
+        checksIgnoredBy: by,
+      })
+      return { ignored: failing }
+    },
+
+    skipPostMerge: async ({ names }) => {
+      const config = await loadConfig({ repoRoot: deps.repoRoot })
+      const actions = postMergeFrom(config.config)
+      // 이름 정확 일치를 **설정된 액션에 대해** 확인한다. 상태에만 적어 두면
+      // 오타를 영영 못 잡는다.
+      const selections = actions.map((a) => ({ name: a.name, applicable: true, reason: '' }))
+      const applied = applySkip(selections, names)
+      const skipped = applied.selections.filter((s) => s.skipped === true).map((s) => s.name)
+      setPrState(deps.db, deps.repoId, deps.pr.number, {
+        skippedActions: skipped,
+        skipAllActions: names.length === 0,
+      })
+      return { skipped: skipped.length, unmatched: applied.unmatched }
+    },
+
     configurationText: async () => {
       const config = await loadConfig({ repoRoot: deps.repoRoot })
       return ['```yaml', formatWithProvenance(config.config, config.provenance), '```'].join('\n')

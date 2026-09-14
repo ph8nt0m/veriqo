@@ -123,6 +123,42 @@ describe('PR 상태', () => {
   })
 })
 
+describe('체크 오버라이드 (마이그레이션 4)', () => {
+  it('무시 상태와 누가 했는지를 남긴다', () => {
+    // `override_requested_reviewers_only` 감사를 위해 사람이 필요하다.
+    setPrState(db, REPO, 7, { checksIgnored: true, checksIgnoredBy: 'dongjun' })
+    const s = getPrState(db, REPO, 7)
+    expect(s?.checksIgnored).toBe(true)
+    expect(s?.checksIgnoredBy).toBe('dongjun')
+  })
+
+  it('기본은 무시하지 않음이다', () => {
+    setPrState(db, REPO, 7, { paused: true })
+    expect(getPrState(db, REPO, 7)?.checksIgnored).toBe(false)
+  })
+
+  it('건너뛸 액션 이름을 배열로 둔다', () => {
+    setPrState(db, REPO, 7, { skippedActions: ['Deploy Docs', 'Notify'] })
+    expect(getPrState(db, REPO, 7)?.skippedActions).toEqual(['Deploy Docs', 'Notify'])
+  })
+
+  it('빈 배열과 전부 건너뜀을 구분한다', () => {
+    // `skip post-merge actions` 를 이름 없이 쓰면 전부다. 빈 배열과 다르다.
+    setPrState(db, REPO, 7, { skippedActions: [], skipAllActions: true })
+    const s = getPrState(db, REPO, 7)
+    expect(s?.skippedActions).toEqual([])
+    expect(s?.skipAllActions).toBe(true)
+  })
+
+  it('부분 갱신이 다른 오버라이드를 지우지 않는다', () => {
+    setPrState(db, REPO, 7, { checksIgnored: true, checksIgnoredBy: 'a' })
+    setPrState(db, REPO, 7, { skipAllActions: true })
+    const s = getPrState(db, REPO, 7)
+    expect(s?.checksIgnored).toBe(true)
+    expect(s?.skipAllActions).toBe(true)
+  })
+})
+
 describe('정리', () => {
   it('닫힌 PR 의 기록을 지운다', () => {
     markProcessed(db, { commentId: 1, kind: 'issue', repoId: REPO, prNumber: 7 })

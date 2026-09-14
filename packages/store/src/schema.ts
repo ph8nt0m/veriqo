@@ -323,6 +323,17 @@ export const prState = sqliteTable(
     ignored: integer('ignored', { mode: 'boolean' }).notNull().default(false),
     /** ignore 를 마지막으로 본 시점의 head */
     ignoreHeadSha: text('ignore_head_sha'),
+    /**
+     * `@veriqo ignore pre-merge checks` 로 언블록했나 (ADR-0017).
+     * **이 PR 에만** 적용된다 — 설정을 바꾸는 것이 아니다.
+     */
+    checksIgnored: integer('checks_ignored', { mode: 'boolean' }).notNull().default(false),
+    /** 누가 무시했나. `override_requested_reviewers_only` 감사를 위해 남긴다 */
+    checksIgnoredBy: text('checks_ignored_by'),
+    /** 건너뛴 post-merge 액션 이름. JSON 배열. 빈 배열은 "전부 건너뜀"이 아니다 */
+    skippedActions: text('skipped_actions', { mode: 'json' }).$type<string[]>(),
+    /** 액션을 전부 건너뛰나 (`skip post-merge actions` 를 이름 없이 썼다) */
+    skipAllActions: integer('skip_all_actions', { mode: 'boolean' }).notNull().default(false),
     updatedAt: integer('updated_at').notNull().$defaultFn(now),
   },
   (t) => [primaryKey({ columns: [t.repoId, t.prNumber] })],

@@ -14,6 +14,12 @@ importers:
       '@types/node':
         specifier: ^24.10.0
         version: 24.13.4
+      '@veriqo/checks':
+        specifier: workspace:*
+        version: link:packages/checks
+      '@veriqo/commands':
+        specifier: workspace:*
+        version: link:packages/commands
       '@veriqo/config':
         specifier: workspace:*
         version: link:packages/config

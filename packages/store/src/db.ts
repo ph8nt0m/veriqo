@@ -262,6 +262,18 @@ const MIGRATIONS: Migration[] = [
       )`,
     ],
   },
+  {
+    version: 4,
+    name: 'check_overrides',
+    // 체크 무시와 액션 건너뛰기는 **이 PR 에만** 적용된다. 설정이 아니라
+    // PR 상태이므로 여기 둔다 (ADR-0017).
+    up: [
+      'ALTER TABLE pr_state ADD COLUMN checks_ignored INTEGER NOT NULL DEFAULT 0',
+      'ALTER TABLE pr_state ADD COLUMN checks_ignored_by TEXT',
+      'ALTER TABLE pr_state ADD COLUMN skipped_actions TEXT',
+      'ALTER TABLE pr_state ADD COLUMN skip_all_actions INTEGER NOT NULL DEFAULT 0',
+    ],
+  },
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)?.version ?? 0

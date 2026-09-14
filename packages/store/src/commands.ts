@@ -90,6 +90,13 @@ export type PrStatePatch = {
   ignored?: boolean
   /** `ignore` 를 마지막으로 본 시점의 head */
   ignoreHeadSha?: string
+  /** 실패한 pre-merge 체크를 무시했나 */
+  checksIgnored?: boolean
+  checksIgnoredBy?: string
+  /** 건너뛸 post-merge 액션 이름 */
+  skippedActions?: string[]
+  /** 액션을 전부 건너뛰나 */
+  skipAllActions?: boolean
 }
 
 /**
@@ -109,6 +116,10 @@ export function setPrState(
     ...(patch.paused !== undefined ? { paused: patch.paused } : {}),
     ...(patch.ignored !== undefined ? { ignored: patch.ignored } : {}),
     ...(patch.ignoreHeadSha !== undefined ? { ignoreHeadSha: patch.ignoreHeadSha } : {}),
+    ...(patch.checksIgnored !== undefined ? { checksIgnored: patch.checksIgnored } : {}),
+    ...(patch.checksIgnoredBy !== undefined ? { checksIgnoredBy: patch.checksIgnoredBy } : {}),
+    ...(patch.skippedActions !== undefined ? { skippedActions: patch.skippedActions } : {}),
+    ...(patch.skipAllActions !== undefined ? { skipAllActions: patch.skipAllActions } : {}),
     updatedAt: now,
   }
   return db
@@ -118,7 +129,11 @@ export function setPrState(
       prNumber,
       paused: patch.paused ?? false,
       ignored: patch.ignored ?? false,
+      checksIgnored: patch.checksIgnored ?? false,
+      skipAllActions: patch.skipAllActions ?? false,
       ...(patch.ignoreHeadSha !== undefined ? { ignoreHeadSha: patch.ignoreHeadSha } : {}),
+      ...(patch.checksIgnoredBy !== undefined ? { checksIgnoredBy: patch.checksIgnoredBy } : {}),
+      ...(patch.skippedActions !== undefined ? { skippedActions: patch.skippedActions } : {}),
       updatedAt: now,
     })
     .onConflictDoUpdate({ target: [prState.repoId, prState.prNumber], set })

@@ -25,6 +25,8 @@
   "devDependencies": {
     "@biomejs/biome": "^2.4.0",
     "@types/node": "^24.10.0",
+    "@veriqo/checks": "workspace:*",
+    "@veriqo/commands": "workspace:*",
     "@veriqo/config": "workspace:*",
     "@veriqo/core": "workspace:*",
     "@veriqo/store": "workspace:*",
