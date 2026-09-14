@@ -8,6 +8,14 @@
  * 독립적이어야 같은 핸들러를 셋 다 쓸 수 있다 (ADR-0003).
  */
 
+export {
+  type CommandContext,
+  type CommandResult,
+  type DispatchOptions,
+  dispatch,
+  type Handler,
+  type HandlerMap,
+} from './dispatch.js'
 export { type Flags, parseFlags, tokenize, unknownFlagMessage } from './flags.js'
 export { helpText } from './help.js'
 export {
