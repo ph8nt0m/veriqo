@@ -167,4 +167,42 @@ export {
   verifySuffix,
 } from './review/verify.js'
 
+export {
+  decideCheck,
+  GithubAdapter,
+  GithubError,
+  type GithubOptions,
+  parsePrUrl,
+} from './scm/github.js'
+export {
+  buildSuggestion,
+  patchApplies,
+  patchToSuggestion,
+  type SuggestionResult,
+} from './scm/patch.js'
+export {
+  FINDING_MARKER,
+  findingMarker,
+  type RenderCommentOptions,
+  readMarker,
+  renderInlineComment,
+  renderRateLimitComment,
+  renderWalkthrough,
+  sortForDisplay,
+  WALKTHROUGH_MARKER,
+  type WalkthroughInput,
+  walkthroughMarker,
+} from './scm/render.js'
+export {
+  type CheckState,
+  type ExistingComment,
+  type PostResult,
+  // SCM 이 돌려주는 PR 정보. 컨텍스트 팩의 `PrMeta`(assemble.ts)와 다른 타입이다 —
+  // 전자는 API 응답, 후자는 프롬프트에 넣을 것.
+  type PrMeta as ScmPrMeta,
+  type PrRef,
+  prSlug,
+  type ScmAdapter,
+} from './scm/types.js'
+
 export const PACKAGE_NAME = '@veriqo/core' as const

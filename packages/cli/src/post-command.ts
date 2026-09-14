@@ -1,0 +1,151 @@
+import { formatIssue, loadConfig } from '@veriqo/config'
+import {
+  decideCheck,
+  GithubAdapter,
+  type ProgressEvent,
+  type PrRef,
+  parsePrUrl,
+  ReviewError,
+  renderWalkthrough,
+  repoIdentity,
+  repoRoot,
+  runReview,
+} from '@veriqo/core'
+import { closeDb, openDb } from '@veriqo/store'
+import type { CommandIo } from './review-command.js'
+
+/**
+ * `veriqo pr <번호|URL>` — PR 을 리뷰하고 결과를 게시한다 (ADR-0013).
+ *
+ * **`--dry-run` 이 기본이 아니다.** 게시는 명시적 행동이어야 하지만, 매번
+ * `--post` 를 요구하면 실수로 안 올리는 일이 더 잦다. 대신 게시 **전에** 무엇을
+ * 올릴지 stderr 로 보여주고, `--dry-run` 으로 쓰기를 완전히 막을 수 있게 한다.
+ */
+
+export type PostFlags = {
+  /** PR 번호 또는 웹 URL */
+  target: string
+  /** SCM 에 아무것도 쓰지 않는다 */
+  dryRun?: boolean
+  force?: boolean
+  model?: string
+  effort?: string
+  concurrency?: number
+  noVerify?: boolean
+  noStaticAnalysis?: boolean
+  /** 이 severity 이상이면 체크를 failure 로 만든다 */
+  failOn?: 'critical' | 'major' | 'minor'
+  cwd?: string
+}
+
+/** `owner/repo` 를 리포 식별자에서 뽑는다. `github.com/owner/repo` 형태다 */
+export function ownerRepoFrom(repoId: string): { owner: string; repo: string } | undefined {
+  const parts = repoId.split('/')
+  if (parts.length < 3) return undefined
+  const owner = parts[parts.length - 2]
+  const repo = parts[parts.length - 1]
+  if (owner === undefined || repo === undefined || owner === '' || repo === '') return undefined
+  return { owner, repo }
+}
+
+export async function postCommand(flags: PostFlags, io: CommandIo): Promise<number> {
+  const cwd = flags.cwd ?? process.cwd()
+  const root = await repoRoot(cwd)
+  if (root === undefined) throw new ReviewError(`git 리포가 아니다: ${cwd}`)
+
+  const repoId = await repoIdentity(root)
+  const pr = await resolvePr(flags.target, repoId)
+
+  const config = await loadConfig({ repoRoot: root })
+  for (const issue of config.issues) io.stderr(`설정: ${formatIssue(issue)}`)
+
+  const gh = new GithubAdapter({
+    repoRoot: root,
+    ...(flags.dryRun === true ? { dryRun: true } : {}),
+    onLog: (l) => io.stderr(`게시: ${l}`),
+  })
+
+  // PR 메타를 먼저 읽는다 — headSha 가 상태 체크 대상이고, 링크된 이슈가
+  // intent-gap 차원의 입력이다 (ADR-0004).
+  const meta = await gh.fetchPrMeta(pr)
+  io.stderr(
+    `PR #${meta.number} "${meta.title}" (base ${meta.baseRef}, head ${meta.headSha.slice(0, 8)})`,
+  )
+
+  const db = openDb()
+  try {
+    const result = await runReview(db, {
+      cwd: root,
+      repoId,
+      // PR 리뷰는 base 와의 merge-base 부터 본다 (ADR-0003).
+      scope: { base: meta.baseRef },
+      config: config.config,
+      ...(flags.force === true ? { force: true } : {}),
+      ...(flags.noVerify === true ? { verify: false } : {}),
+      ...(flags.noStaticAnalysis === true ? { staticAnalysis: false } : {}),
+      ...(flags.concurrency !== undefined ? { concurrency: flags.concurrency } : {}),
+      ...(flags.model !== undefined ? { model: flags.model } : {}),
+      ...(flags.effort !== undefined ? { effort: flags.effort as never } : {}),
+      onProgress: (e: ProgressEvent) => {
+        if (e.kind === 'dimension_done') {
+          io.stderr(`${e.dimension} 완료 — finding ${e.findings}개`)
+        }
+        if (e.kind === 'analysis_done' && e.ran.length > 0) {
+          io.stderr(`정적분석 ${e.ran.join(', ')} · 진단 ${e.diagnostics}개`)
+        }
+        if (e.kind === 'cached') io.stderr(`캐시 재사용 — 리뷰 #${e.reviewId}`)
+      },
+    })
+
+    // 워크스루 → 인라인 → 상태 체크 순으로 올린다. 상태 체크를 마지막에 두는
+    // 이유: 코멘트가 올라가기 전에 체크가 초록이면 사용자가 리뷰를 못 보고 머지한다.
+    const walkthrough = renderWalkthrough({
+      reviewKey: result.reviewKey,
+      findings: result.findings,
+      files: result.files,
+      excludedCount: result.excluded.length,
+    })
+    await gh.upsertWalkthrough(pr, result.reviewKey, walkthrough)
+
+    const posted = await gh.postInlineComments(pr, result.findings)
+    io.stderr(`인라인: 신규 ${posted.created}개, 중복 건너뜀 ${posted.skipped}개`)
+    for (const s of posted.suggestionsSkipped) {
+      // 왜 제안이 안 붙었는지 말해 준다 — 틀린 제안보다 제안 없음이 낫지만
+      // 이유를 숨기면 버그처럼 보인다.
+      io.stderr(`제안 생략 ${s.findingId.slice(0, 8)}: ${s.reason}`)
+    }
+
+    const check = decideCheck(result.findings, {
+      ...(flags.failOn !== undefined ? { failOnSeverity: flags.failOn } : {}),
+    })
+    await gh.setStatusCheck(pr, meta.headSha, check)
+
+    io.stdout(
+      [
+        `${result.findings.length}개 finding 게시 완료 (${check.state})`,
+        `리뷰 #${result.reviewId} · $${result.usage.costUsd.toFixed(4)}`,
+      ].join('\n'),
+    )
+    return 0
+  } finally {
+    closeDb(db)
+  }
+}
+
+/** 번호 또는 URL 을 PR 참조로 바꾼다 */
+async function resolvePr(target: string, repoId: string): Promise<PrRef> {
+  const fromUrl = parsePrUrl(target)
+  if (fromUrl !== undefined) return fromUrl
+
+  const num = Number.parseInt(target, 10)
+  if (!Number.isInteger(num) || num < 1) {
+    throw new ReviewError(`PR 번호나 URL 이어야 한다: ${target}`)
+  }
+  const or = ownerRepoFrom(repoId)
+  if (or === undefined) {
+    throw new ReviewError(
+      `리포 식별자에서 owner/repo 를 뽑을 수 없다 (${repoId}). PR URL 을 직접 주라`,
+    )
+  }
+  return { ...or, number: num }
+}

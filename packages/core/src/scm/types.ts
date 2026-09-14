@@ -1,0 +1,77 @@
+import type { Finding } from '../finding.js'
+
+/**
+ * SCM 어댑터 인터페이스 (ADR-0013).
+ *
+ * **v1 은 GitHub 만 구현한다.** 인터페이스를 먼저 세워 교체 지점을 한 군데로
+ * 묶되, 4종 동시 지원은 v1 에서 잘못된 투자다 — Veriqo 는 아직 GitHub 에서도
+ * 증명하지 못했다.
+ */
+
+export type PrRef = {
+  owner: string
+  repo: string
+  number: number
+}
+
+export function prSlug(pr: PrRef): string {
+  return `${pr.owner}/${pr.repo}#${pr.number}`
+}
+
+export type PrMeta = {
+  number: number
+  title: string
+  body: string
+  /** 최신 커밋 SHA. 상태 체크를 여기에 붙인다 */
+  headSha: string
+  baseRef: string
+  /** 링크된 이슈. intent-gap 차원이 쓴다 (ADR-0004) */
+  linkedIssues: Array<{ ref: string; title: string; body: string }>
+}
+
+/** 이미 달려 있는 코멘트. 중복 억제에 쓴다 (ADR-0009) */
+export type ExistingComment = {
+  /** REST id */
+  id: number
+  /** GraphQL node id. 스레드 resolve 에 필요하다 */
+  nodeId?: string
+  /** 인라인 코멘트만 가진다 */
+  path?: string
+  line?: number
+  body: string
+  kind: 'review' | 'issue'
+}
+
+/**
+ * 상태 체크 3상태 (ADR-0013, Bugbot 시맨틱).
+ *
+ * `failure` 는 **설정으로 켜야** 나온다 — 기본은 발견이 있어도 `neutral` 이다.
+ * 리뷰 도구가 기본으로 머지를 막으면 사람들이 도구를 끈다.
+ */
+export type CheckState = {
+  state: 'success' | 'neutral' | 'failure'
+  /** 체크 목록에 보이는 한 줄 */
+  description: string
+  /** 상세로 연결할 URL. 대시보드가 있으면 그쪽 */
+  targetUrl?: string
+}
+
+export type PostResult = {
+  /** 새로 만든 인라인 코멘트 수 */
+  created: number
+  /** 이미 있어서 건너뛴 수 */
+  skipped: number
+  /** suggestion 을 붙이지 못한 수와 사유 */
+  suggestionsSkipped: Array<{ findingId: string; reason: string }>
+}
+
+export interface ScmAdapter {
+  readonly id: 'github' | 'gitlab' | 'bitbucket' | 'azure-devops'
+  fetchPrMeta(pr: PrRef): Promise<PrMeta>
+  fetchExistingComments(pr: PrRef): Promise<ExistingComment[]>
+  /** PR 상단 **단일 코멘트를 갱신**한다. 새로 달지 않는다 */
+  upsertWalkthrough(pr: PrRef, reviewKey: string, body: string): Promise<void>
+  postInlineComments(pr: PrRef, findings: readonly Finding[]): Promise<PostResult>
+  setStatusCheck(pr: PrRef, sha: string, check: CheckState): Promise<void>
+  resolveThread?(nodeId: string): Promise<void>
+}

@@ -5,6 +5,7 @@
  * 호출할 수 있도록 라이브러리 형태로 내보낸다.
  */
 
+export { ownerRepoFrom, type PostFlags, postCommand } from './post-command.js'
 export {
   type CommandIo,
   formatError,

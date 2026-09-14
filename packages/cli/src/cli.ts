@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util'
+import { type PostFlags, postCommand } from './post-command.js'
 import { formatError, type ReviewFlags, reviewCommand } from './review-command.js'
 
 /**
@@ -12,7 +13,8 @@ import { formatError, type ReviewFlags, reviewCommand } from './review-command.j
 const USAGE = `veriqo — 로컬 코드 리뷰
 
 사용법:
-  veriqo review [옵션]
+  veriqo review [옵션]          로컬 변경을 리뷰한다 (게시하지 않는다)
+  veriqo pr <번호|URL> [옵션]   PR 을 리뷰하고 결과를 게시한다
 
 스코프 (ADR-0003):
   --base <브랜치>        이 브랜치와의 merge-base 부터 비교 (기본: 기본 브랜치 자동 감지)
@@ -36,6 +38,12 @@ const USAGE = `veriqo — 로컬 코드 리뷰
   --no-static-analysis   린터를 돌리지 않는다. 린터가 잡을 것도 Opus 가 찾아야 한다
   --concurrency <n>      동시에 띄우는 claude 프로세스 수 (기본 4)
   --cwd <경로>           이 디렉터리의 리포를 리뷰한다 (기본: 현재 디렉터리)
+
+veriqo pr 전용:
+  --dry-run              SCM 에 아무것도 쓰지 않는다. 무엇을 올릴지만 보여준다
+  --fail-on <severity>   critical | major | minor — 이 이상이면 체크를 failure 로
+                         (기본은 발견이 있어도 통과시킨다 — 도구가 머지를 막으면
+                          사람들이 도구를 끈다)
 `
 
 async function main(argv: string[]): Promise<number> {
@@ -44,7 +52,7 @@ async function main(argv: string[]): Promise<number> {
     process.stdout.write(USAGE)
     return command === undefined ? 1 : 0
   }
-  if (command !== 'review') {
+  if (command !== 'review' && command !== 'pr') {
     process.stderr.write(`알 수 없는 커맨드: ${command}\n\n${USAGE}`)
     return 1
   }
@@ -58,7 +66,8 @@ async function main(argv: string[]): Promise<number> {
   try {
     parsed = parseArgs({
       args: argv.slice(1),
-      allowPositionals: false,
+      // `pr` 은 대상(번호·URL)을 positional 로 받는다.
+      allowPositionals: command === 'pr',
       options: {
         base: { type: 'string' },
         'base-commit': { type: 'string' },
@@ -76,6 +85,7 @@ async function main(argv: string[]): Promise<number> {
         'no-verify': { type: 'boolean' },
         'no-static-analysis': { type: 'boolean' },
         cwd: { type: 'string' },
+        'fail-on': { type: 'string' },
         concurrency: { type: 'string' },
       },
     })
@@ -115,10 +125,38 @@ async function main(argv: string[]): Promise<number> {
   // 색은 명시 요청 또는 TTY 일 때만. 파이프로 넘기면 끈다.
   flags.color = v.color === true || (v.color === undefined && process.stdout.isTTY === true)
 
-  return await reviewCommand(flags, {
-    stdout: (s) => process.stdout.write(`${s}\n`),
-    stderr: (s) => process.stderr.write(`${s}\n`),
-  })
+  const io = {
+    stdout: (s: string) => process.stdout.write(`${s}\n`),
+    stderr: (s: string) => process.stderr.write(`${s}\n`),
+  }
+
+  if (command === 'pr') {
+    const target = parsed.positionals[0]
+    if (target === undefined) {
+      process.stderr.write(`veriqo pr 은 PR 번호나 URL 이 필요하다\n\n${USAGE}`)
+      return 2
+    }
+    const failOn = v['fail-on']
+    if (failOn !== undefined && !['critical', 'major', 'minor'].includes(String(failOn))) {
+      process.stderr.write(`--fail-on 은 critical | major | minor 여야 한다: ${String(failOn)}\n`)
+      return 2
+    }
+    const postFlags: PostFlags = { target }
+    if (flags.dryRun === true) postFlags.dryRun = true
+    if (flags.force === true) postFlags.force = true
+    if (flags.noVerify === true) postFlags.noVerify = true
+    if (flags.noStaticAnalysis === true) postFlags.noStaticAnalysis = true
+    if (flags.model !== undefined) postFlags.model = flags.model
+    if (flags.effort !== undefined) postFlags.effort = flags.effort
+    if (flags.concurrency !== undefined) postFlags.concurrency = flags.concurrency
+    if (flags.cwd !== undefined) postFlags.cwd = flags.cwd
+    if (typeof failOn === 'string') {
+      postFlags.failOn = failOn as 'critical' | 'major' | 'minor'
+    }
+    return await postCommand(postFlags, io)
+  }
+
+  return await reviewCommand(flags, io)
 }
 
 main(process.argv.slice(2))

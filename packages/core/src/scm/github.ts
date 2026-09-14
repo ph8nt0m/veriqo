@@ -1,0 +1,355 @@
+import { execFile } from 'node:child_process'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+import type { Finding } from '../finding.js'
+import { buildSuggestion } from './patch.js'
+import { FINDING_MARKER, readMarker, renderInlineComment, WALKTHROUGH_MARKER } from './render.js'
+import type { CheckState, ExistingComment, PostResult, PrMeta, PrRef, ScmAdapter } from './types.js'
+
+const exec = promisify(execFile)
+
+/**
+ * GitHub 어댑터 — `gh` CLI 경유 (ADR-0013).
+ *
+ * **토큰을 읽거나 저장하지 않는다.** 사용자가 이미 `gh auth login` 한 상태를
+ * 쓴다. ADR-0001 의 `claude` 취급과 같은 원칙이다: 자격증명은 사용자 것이고
+ * Veriqo 를 통과하지 않는다.
+ *
+ * `dryRun` 이면 **어떤 쓰기도 하지 않는다.** CI 도입 평가에 필수이고,
+ * 잘못 붙는 코멘트는 되돌리기 번거롭다.
+ */
+
+export type GithubOptions = {
+  /** 리포 루트. `git apply --check` 에 쓴다 */
+  repoRoot: string
+  /** 쓰기를 전부 막는다. 무엇을 보낼지 로그로만 낸다 */
+  dryRun?: boolean
+  /** `enable_prompt_for_ai_agents`. 기본 true */
+  promptForAiAgents?: boolean
+  /** `gh` 대신 쓸 실행 파일. 테스트에서 가짜로 바꾼다 */
+  executable?: string
+  onLog?: (line: string) => void
+}
+
+export class GithubError extends Error {
+  constructor(
+    message: string,
+    readonly stderr: string,
+  ) {
+    super(message)
+    this.name = 'GithubError'
+  }
+}
+
+/** 웹 URL 에서 PR 참조를 뽑는다 */
+export function parsePrUrl(url: string): PrRef | undefined {
+  const m = /github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/.exec(url)
+  const [, owner, repo, num] = m ?? []
+  if (owner === undefined || repo === undefined || num === undefined) return undefined
+  return { owner, repo, number: Number.parseInt(num, 10) }
+}
+
+export class GithubAdapter implements ScmAdapter {
+  readonly id = 'github' as const
+
+  constructor(private readonly opts: GithubOptions) {}
+
+  private get gh(): string {
+    return this.opts.executable ?? 'gh'
+  }
+
+  private async run(args: readonly string[]): Promise<string> {
+    try {
+      const { stdout } = await exec(this.gh, [...args], {
+        maxBuffer: 64 * 1024 * 1024,
+        shell: false,
+      })
+      return stdout
+    } catch (e) {
+      const err = e as { stderr?: string; code?: number | string; message?: string }
+      if (err.code === 'ENOENT') {
+        throw new GithubError(
+          [
+            `\`${this.gh}\` 를 찾을 수 없다.`,
+            'GitHub CLI 를 설치하고 로그인하라: https://cli.github.com',
+            'Veriqo 는 토큰을 읽거나 저장하지 않는다 — 이미 인증된 gh 를 호출할 뿐이다.',
+          ].join('\n'),
+          '',
+        )
+      }
+      throw new GithubError(
+        `gh ${args[0] ?? ''} 실패: ${(err.stderr ?? err.message ?? '').split('\n')[0] ?? ''}`,
+        err.stderr ?? '',
+      )
+    }
+  }
+
+  private async json<T>(args: readonly string[]): Promise<T> {
+    const out = await this.run(args)
+    try {
+      return JSON.parse(out) as T
+    } catch {
+      throw new GithubError(`gh 출력이 JSON 이 아니다: ${out.slice(0, 200)}`, '')
+    }
+  }
+
+  /** 쓰기 작업. dryRun 이면 내용만 로그로 낸다 */
+  private async write(args: readonly string[], what: string): Promise<void> {
+    if (this.opts.dryRun === true) {
+      this.opts.onLog?.(`[dry-run] ${what}`)
+      return
+    }
+    await this.run(args)
+    this.opts.onLog?.(what)
+  }
+
+  async fetchPrMeta(pr: PrRef): Promise<PrMeta> {
+    type Raw = {
+      number: number
+      title: string
+      body: string | null
+      headRefOid: string
+      baseRefName: string
+      closingIssuesReferences?: Array<{ number: number; title: string; body: string | null }>
+    }
+    const raw = await this.json<Raw>([
+      'pr',
+      'view',
+      String(pr.number),
+      '--repo',
+      `${pr.owner}/${pr.repo}`,
+      '--json',
+      'number,title,body,headRefOid,baseRefName,closingIssuesReferences',
+    ])
+    return {
+      number: raw.number,
+      title: raw.title,
+      body: raw.body ?? '',
+      headSha: raw.headRefOid,
+      baseRef: raw.baseRefName,
+      linkedIssues: (raw.closingIssuesReferences ?? []).map((i) => ({
+        ref: `#${i.number}`,
+        title: i.title,
+        body: i.body ?? '',
+      })),
+    }
+  }
+
+  async fetchExistingComments(pr: PrRef): Promise<ExistingComment[]> {
+    const base = `repos/${pr.owner}/${pr.repo}`
+    type Review = {
+      id: number
+      node_id?: string
+      path?: string
+      line?: number | null
+      body: string
+    }
+    type Issue = { id: number; node_id?: string; body: string }
+
+    // 두 종류를 모두 본다: 인라인은 review comments, 워크스루는 issue comments.
+    const [reviews, issues] = await Promise.all([
+      this.json<Review[]>(['api', '--paginate', `${base}/pulls/${pr.number}/comments`]),
+      this.json<Issue[]>(['api', '--paginate', `${base}/issues/${pr.number}/comments`]),
+    ])
+
+    const out: ExistingComment[] = []
+    for (const r of reviews) {
+      const item: ExistingComment = { id: r.id, body: r.body, kind: 'review' }
+      if (r.node_id !== undefined) item.nodeId = r.node_id
+      if (r.path !== undefined) item.path = r.path
+      if (r.line !== undefined && r.line !== null) item.line = r.line
+      out.push(item)
+    }
+    for (const i of issues) {
+      const item: ExistingComment = { id: i.id, body: i.body, kind: 'issue' }
+      if (i.node_id !== undefined) item.nodeId = i.node_id
+      out.push(item)
+    }
+    return out
+  }
+
+  async upsertWalkthrough(pr: PrRef, reviewKey: string, body: string): Promise<void> {
+    // 본문의 마커가 멱등성의 전부다. 없거나 어긋나면 다음 리뷰가 이 코멘트를
+    // 찾지 못해 **중복 코멘트를 만든다** — 조용히 지나가면 안 된다.
+    const embedded = readMarker(body, WALKTHROUGH_MARKER)
+    if (embedded === undefined) {
+      throw new GithubError(
+        '워크스루 본문에 마커가 없다. 다음 리뷰가 이 코멘트를 갱신하지 못하고 중복을 만든다',
+        '',
+      )
+    }
+    if (embedded !== reviewKey) {
+      throw new GithubError(
+        `본문 마커(${embedded})가 reviewKey(${reviewKey})와 다르다 — 렌더러와 호출자가 어긋났다`,
+        '',
+      )
+    }
+
+    const base = `repos/${pr.owner}/${pr.repo}`
+    const existing = await this.fetchExistingComments(pr)
+    // 마커가 있는 우리 코멘트를 찾는다. reviewKey 가 달라도 **같은 코멘트를
+    // 갱신한다** — PR 하나에 워크스루는 하나다.
+    const mine = existing.find(
+      (c) => c.kind === 'issue' && readMarker(c.body, WALKTHROUGH_MARKER) !== undefined,
+    )
+
+    if (mine !== undefined) {
+      await this.write(
+        ['api', '--method', 'PATCH', `${base}/issues/comments/${mine.id}`, '-f', `body=${body}`],
+        `워크스루 갱신 (코멘트 ${mine.id})`,
+      )
+      return
+    }
+    await this.write(
+      ['api', '--method', 'POST', `${base}/issues/${pr.number}/comments`, '-f', `body=${body}`],
+      '워크스루 신규 게시',
+    )
+  }
+
+  async postInlineComments(pr: PrRef, findings: readonly Finding[]): Promise<PostResult> {
+    const result: PostResult = { created: 0, skipped: 0, suggestionsSkipped: [] }
+    if (findings.length === 0) return result
+
+    const existing = await this.fetchExistingComments(pr)
+    const posted = new Set(
+      existing
+        .map((c) => readMarker(c.body, FINDING_MARKER))
+        .filter((id): id is string => id !== undefined),
+    )
+
+    const meta = await this.fetchPrMeta(pr)
+    const comments: Array<Record<string, unknown>> = []
+
+    for (const f of findings) {
+      if (posted.has(f.id)) {
+        // 재리뷰에서 같은 finding 을 두 번 달지 않는다 (ADR-0009).
+        result.skipped += 1
+        continue
+      }
+      const suggestion = await buildSuggestion(this.opts.repoRoot, f)
+      if (!suggestion.ok && f.suggestedPatch !== undefined) {
+        result.suggestionsSkipped.push({ findingId: f.id, reason: suggestion.reason })
+      }
+      const body = renderInlineComment(f, {
+        ...(this.opts.promptForAiAgents !== undefined
+          ? { promptForAiAgents: this.opts.promptForAiAgents }
+          : {}),
+        ...(suggestion.ok ? { suggestion: suggestion.suggestion } : {}),
+      })
+
+      const comment: Record<string, unknown> = {
+        path: f.file,
+        body,
+        // **new 쪽에 앵커한다.** RIGHT 가 아니면 삭제된 줄에 달려 제안이 무의미해진다.
+        side: 'RIGHT',
+        line: f.lineEnd,
+      }
+      // 여러 줄이면 start_line 을 준다. 같으면 주지 않는다 (API 가 거부한다).
+      if (f.lineEnd > f.lineStart) {
+        comment.start_line = f.lineStart
+        comment.start_side = 'RIGHT'
+      }
+      comments.push(comment)
+    }
+
+    if (comments.length === 0) return result
+
+    // **리뷰 하나로 묶어 보낸다.** 코멘트마다 API 를 때리면 레이트리밋에 닿고
+    // 부분 실패 시 절반만 게시된 애매한 상태가 남는다 (ADR-0013).
+    //
+    // 중첩 배열은 `-f` 필드로 표현할 수 없고 `--input -` 은 stdin 을 요구한다
+    // (execFile 로는 줄 수 없다) → 임시 파일로 넘긴다.
+    const payload = JSON.stringify({
+      commit_id: meta.headSha,
+      event: 'COMMENT',
+      comments,
+    })
+    const dir = await mkdtemp(join(tmpdir(), 'veriqo-gh-'))
+    const file = join(dir, 'review.json')
+    try {
+      await writeFile(file, payload)
+      await this.write(
+        [
+          'api',
+          '--method',
+          'POST',
+          `repos/${pr.owner}/${pr.repo}/pulls/${pr.number}/reviews`,
+          '--input',
+          file,
+        ],
+        `인라인 코멘트 ${comments.length}개 게시`,
+      )
+    } finally {
+      await rm(dir, { recursive: true, force: true }).catch(() => {})
+    }
+    result.created = comments.length
+    return result
+  }
+
+  async setStatusCheck(pr: PrRef, sha: string, check: CheckState): Promise<void> {
+    // commit status API 를 쓴다 — 사용자 토큰으로 동작하고 브랜치 보호에 걸 수 있다.
+    // check runs 는 GitHub App 토큰을 요구한다 (ADR-0013 의 프라이버시 경계).
+    const state = check.state === 'neutral' ? 'success' : check.state
+    const args = [
+      'api',
+      '--method',
+      'POST',
+      `repos/${pr.owner}/${pr.repo}/statuses/${sha}`,
+      '-f',
+      `state=${state}`,
+      '-f',
+      `description=${check.description.slice(0, 140)}`,
+      '-f',
+      'context=veriqo/review',
+    ]
+    if (check.targetUrl !== undefined) args.push('-f', `target_url=${check.targetUrl}`)
+    await this.write(args, `상태 체크 ${check.state} — ${check.description}`)
+  }
+
+  async resolveThread(nodeId: string): Promise<void> {
+    const query = `mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}`
+    await this.write(
+      ['api', 'graphql', '-f', `query=${query}`, '-F', `id=${nodeId}`],
+      `스레드 resolve (${nodeId})`,
+    )
+  }
+}
+
+/**
+ * 상태 체크를 결정한다 (ADR-0013).
+ *
+ * 기본은 발견이 있어도 `neutral` 이다 — 리뷰 도구가 기본으로 머지를 막으면
+ * 사람들이 도구를 끈다. `failOn` 을 넘기면 그 severity 이상에서 `failure` 다.
+ */
+export function decideCheck(
+  findings: readonly Finding[],
+  opts: { failOnSeverity?: 'critical' | 'major' | 'minor'; unresolvedCount?: number } = {},
+): CheckState {
+  const unresolved = opts.unresolvedCount ?? 0
+  if (findings.length === 0 && unresolved === 0) {
+    return { state: 'success', description: '지적할 결함을 찾지 못했다' }
+  }
+
+  const rank = { critical: 3, major: 2, minor: 1 } as const
+  const threshold = opts.failOnSeverity === undefined ? undefined : rank[opts.failOnSeverity]
+  if (threshold !== undefined) {
+    const worst = Math.max(
+      0,
+      ...findings.map((f) =>
+        f.severity === 'critical' ? 3 : f.severity === 'major' ? 2 : f.severity === 'minor' ? 1 : 0,
+      ),
+    )
+    if (worst >= threshold) {
+      return {
+        state: 'failure',
+        description: `finding ${findings.length}개 — ${opts.failOnSeverity} 이상이 있다`,
+      }
+    }
+  }
+  return {
+    state: 'neutral',
+    description: `finding ${findings.length}개${unresolved > 0 ? `, 미해결 ${unresolved}개` : ''}`,
+  }
+}

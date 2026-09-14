@@ -1,0 +1,381 @@
+import { chmod, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import type { Finding } from '../finding.js'
+import { decideCheck, GithubAdapter, parsePrUrl } from './github.js'
+import { findingMarker, walkthroughMarker } from './render.js'
+import type { PrRef } from './types.js'
+
+const PR: PrRef = { owner: 'acme', repo: 'app', number: 7 }
+
+const finding = (over: Partial<Finding> = {}): Finding => ({
+  id: 'f1',
+  file: 'src/a.ts',
+  lineStart: 10,
+  lineEnd: 10,
+  type: 'Potential issue',
+  severity: 'major',
+  category: 'functional correctness',
+  effort: { effort: 'low', reward: 'high' },
+  confidence: 0.9,
+  verdict: 'CONFIRMED',
+  shortSummary: 's',
+  summary: 'summary',
+  failureScenario: 'fs',
+  agentPrompt: 'ap',
+  provenance: { dimension: 'correctness' },
+  ...over,
+})
+
+/**
+ * 가짜 `gh`. 호출 인자를 파일에 기록하고, 요청 경로에 따라 정해진 JSON 을 낸다.
+ * 실제 GitHub 에 아무것도 쓰지 않고 어댑터 동작을 검증한다.
+ */
+async function fakeGh(responses: {
+  prView?: unknown
+  reviewComments?: unknown
+  issueComments?: unknown
+}): Promise<{ exe: string; argsLog: string; inputs: string }> {
+  const dir = await mkdtemp(join(tmpdir(), 'veriqo-fakegh-'))
+  const exe = join(dir, 'gh')
+  const argsLog = join(dir, 'args.txt')
+  const inputs = join(dir, 'inputs.txt')
+  const prView = JSON.stringify(
+    responses.prView ?? {
+      number: 7,
+      title: 'PR 제목',
+      body: 'PR 본문',
+      headRefOid: 'deadbeef',
+      baseRefName: 'main',
+      closingIssuesReferences: [],
+    },
+  )
+  const reviewComments = JSON.stringify(responses.reviewComments ?? [])
+  const issueComments = JSON.stringify(responses.issueComments ?? [])
+
+  await writeFile(
+    exe,
+    [
+      '#!/bin/sh',
+      `echo "$@" >> ${argsLog}`,
+      '# --input 파일 내용을 따로 기록한다',
+      'prev=""',
+      'for a in "$@"; do',
+      `  if [ "$prev" = "--input" ]; then cat "$a" >> ${inputs}; fi`,
+      '  prev="$a"',
+      'done',
+      'case "$*" in',
+      `  *"pr view"*) cat <<'J1'`,
+      prView,
+      'J1',
+      '    ;;',
+      `  *pulls/7/comments*) cat <<'J2'`,
+      reviewComments,
+      'J2',
+      '    ;;',
+      `  *issues/7/comments*) cat <<'J3'`,
+      issueComments,
+      'J3',
+      '    ;;',
+      '  *) echo "{}" ;;',
+      'esac',
+      '',
+    ].join('\n'),
+  )
+  await chmod(exe, 0o755)
+  return { exe, argsLog, inputs }
+}
+
+const readLog = async (p: string): Promise<string> => await readFile(p, 'utf8').catch(() => '')
+
+describe('PR URL 파싱', () => {
+  it('웹 URL 에서 참조를 뽑는다', () => {
+    expect(parsePrUrl('https://github.com/acme/app/pull/42')).toEqual({
+      owner: 'acme',
+      repo: 'app',
+      number: 42,
+    })
+  })
+
+  it('PR URL 이 아니면 undefined', () => {
+    expect(parsePrUrl('https://github.com/acme/app/issues/42')).toBeUndefined()
+    expect(parsePrUrl('아무 문자열')).toBeUndefined()
+  })
+})
+
+describe('PR 메타 조회', () => {
+  it('제목·본문·headSha·링크된 이슈를 읽는다', async () => {
+    const { exe } = await fakeGh({
+      prView: {
+        number: 7,
+        title: '제목',
+        body: '본문',
+        headRefOid: 'abc123',
+        baseRefName: 'main',
+        closingIssuesReferences: [{ number: 3, title: '이슈', body: '이슈 본문' }],
+      },
+    })
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    const meta = await gh.fetchPrMeta(PR)
+    expect(meta.headSha).toBe('abc123')
+    expect(meta.linkedIssues).toEqual([{ ref: '#3', title: '이슈', body: '이슈 본문' }])
+  })
+
+  it('본문이 null 이어도 빈 문자열로 다룬다', async () => {
+    const { exe } = await fakeGh({
+      prView: { number: 7, title: 't', body: null, headRefOid: 'x', baseRefName: 'main' },
+    })
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    expect((await gh.fetchPrMeta(PR)).body).toBe('')
+  })
+})
+
+describe('기존 코멘트 조회', () => {
+  it('인라인과 이슈 코멘트를 모두 모은다', async () => {
+    const { exe } = await fakeGh({
+      reviewComments: [{ id: 1, node_id: 'n1', path: 'a.ts', line: 5, body: '인라인' }],
+      issueComments: [{ id: 2, node_id: 'n2', body: '워크스루' }],
+    })
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    const all = await gh.fetchExistingComments(PR)
+    expect(all).toHaveLength(2)
+    expect(all.find((c) => c.kind === 'review')?.path).toBe('a.ts')
+    expect(all.find((c) => c.kind === 'issue')?.nodeId).toBe('n2')
+  })
+
+  it('line 이 null 이면 넣지 않는다', async () => {
+    const { exe } = await fakeGh({
+      reviewComments: [{ id: 1, path: 'a.ts', line: null, body: 'x' }],
+    })
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    expect((await gh.fetchExistingComments(PR))[0]).not.toHaveProperty('line')
+  })
+})
+
+describe('워크스루 upsert', () => {
+  it('마커가 있는 코멘트를 PATCH 한다 (새로 달지 않는다)', async () => {
+    const { exe, argsLog } = await fakeGh({
+      issueComments: [{ id: 555, body: `기존 내용\n${walkthroughMarker('old-key')}` }],
+    })
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    await gh.upsertWalkthrough(PR, 'new-key', `새 본문\n${walkthroughMarker('new-key')}`)
+    const log = await readLog(argsLog)
+    expect(log).toContain('PATCH')
+    expect(log).toContain('issues/comments/555')
+    expect(log).not.toContain('POST repos/acme/app/issues/7/comments')
+  })
+
+  it('마커가 없으면 새로 POST 한다', async () => {
+    const { exe, argsLog } = await fakeGh({ issueComments: [{ id: 1, body: '남의 코멘트' }] })
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    await gh.upsertWalkthrough(PR, 'k', `본문\n${walkthroughMarker('k')}`)
+    const log = await readLog(argsLog)
+    expect(log).toContain('POST')
+    expect(log).toContain('issues/7/comments')
+  })
+
+  it('reviewKey 가 달라도 같은 코멘트를 갱신한다 (PR 당 워크스루는 하나)', async () => {
+    const { exe, argsLog } = await fakeGh({
+      issueComments: [{ id: 99, body: walkthroughMarker('완전히-다른-키') }],
+    })
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    await gh.upsertWalkthrough(PR, 'k', `본문\n${walkthroughMarker('k')}`)
+    expect(await readLog(argsLog)).toContain('issues/comments/99')
+  })
+
+  it('본문에 마커가 없으면 거부한다', async () => {
+    // 마커 없는 코멘트는 다음 리뷰가 찾지 못해 중복을 만든다.
+    const { exe } = await fakeGh({})
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    await expect(gh.upsertWalkthrough(PR, 'k', '마커 없는 본문')).rejects.toThrow(/마커가 없다/)
+  })
+
+  it('본문 마커와 reviewKey 가 다르면 거부한다', async () => {
+    const { exe } = await fakeGh({})
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    await expect(gh.upsertWalkthrough(PR, 'k', walkthroughMarker('다른-키'))).rejects.toThrow(
+      /어긋났다/,
+    )
+  })
+
+  it('dry-run 은 아무것도 쓰지 않는다', async () => {
+    const { exe, argsLog } = await fakeGh({})
+    const logs: string[] = []
+    const gh = new GithubAdapter({
+      repoRoot: '/tmp',
+      executable: exe,
+      dryRun: true,
+      onLog: (l) => logs.push(l),
+    })
+    await gh.upsertWalkthrough(PR, 'k', `본문\n${walkthroughMarker('k')}`)
+    // 읽기는 했지만 쓰기 호출은 없다
+    expect(await readLog(argsLog)).not.toContain('POST')
+    expect(logs.some((l) => l.startsWith('[dry-run]'))).toBe(true)
+  })
+})
+
+describe('인라인 코멘트 게시', () => {
+  it('리뷰 하나로 묶어 보낸다', async () => {
+    // 코멘트마다 API 를 때리면 레이트리밋에 닿고 절반만 게시된 상태가 남는다.
+    const { exe, argsLog, inputs } = await fakeGh({})
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    const r = await gh.postInlineComments(PR, [finding({ id: 'a' }), finding({ id: 'b' })])
+    expect(r.created).toBe(2)
+    const log = await readLog(argsLog)
+    expect(log).toContain('pulls/7/reviews')
+    // 리뷰 API 호출은 한 번뿐이다
+    expect(log.split('\n').filter((l) => l.includes('pulls/7/reviews'))).toHaveLength(1)
+
+    const payload = JSON.parse(await readLog(inputs)) as {
+      commit_id: string
+      event: string
+      comments: Array<{ path: string; side: string; line: number }>
+    }
+    expect(payload.commit_id).toBe('deadbeef')
+    expect(payload.event).toBe('COMMENT')
+    expect(payload.comments).toHaveLength(2)
+  })
+
+  it('new 쪽(RIGHT)에 앵커한다', async () => {
+    // LEFT 면 삭제된 줄에 달려 제안이 무의미해진다.
+    const { exe, inputs } = await fakeGh({})
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    await gh.postInlineComments(PR, [finding()])
+    const payload = JSON.parse(await readLog(inputs)) as {
+      comments: Array<{ side: string; line: number; start_line?: number }>
+    }
+    expect(payload.comments[0]?.side).toBe('RIGHT')
+    expect(payload.comments[0]?.line).toBe(10)
+    // 한 줄이면 start_line 을 주지 않는다 (API 가 거부한다)
+    expect(payload.comments[0]).not.toHaveProperty('start_line')
+  })
+
+  it('여러 줄이면 start_line 을 준다', async () => {
+    const { exe, inputs } = await fakeGh({})
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    await gh.postInlineComments(PR, [finding({ lineStart: 10, lineEnd: 14 })])
+    const payload = JSON.parse(await readLog(inputs)) as {
+      comments: Array<{ start_line?: number; start_side?: string; line: number }>
+    }
+    expect(payload.comments[0]?.start_line).toBe(10)
+    expect(payload.comments[0]?.start_side).toBe('RIGHT')
+    expect(payload.comments[0]?.line).toBe(14)
+  })
+
+  it('이미 달린 finding 은 건너뛴다', async () => {
+    // 재리뷰에서 같은 지적을 두 번 달지 않는다 (ADR-0009).
+    const { exe } = await fakeGh({
+      reviewComments: [{ id: 1, path: 'src/a.ts', line: 10, body: findingMarker('a') }],
+    })
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    const r = await gh.postInlineComments(PR, [finding({ id: 'a' }), finding({ id: 'b' })])
+    expect(r.created).toBe(1)
+    expect(r.skipped).toBe(1)
+  })
+
+  it('전부 이미 달려 있으면 API 를 호출하지 않는다', async () => {
+    const { exe, argsLog } = await fakeGh({
+      reviewComments: [{ id: 1, path: 'src/a.ts', line: 10, body: findingMarker('a') }],
+    })
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    const r = await gh.postInlineComments(PR, [finding({ id: 'a' })])
+    expect(r.created).toBe(0)
+    expect(await readLog(argsLog)).not.toContain('pulls/7/reviews')
+  })
+
+  it('finding 이 없으면 아무것도 하지 않는다', async () => {
+    const { exe, argsLog } = await fakeGh({})
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    expect(await gh.postInlineComments(PR, [])).toEqual({
+      created: 0,
+      skipped: 0,
+      suggestionsSkipped: [],
+    })
+    expect(await readLog(argsLog)).toBe('')
+  })
+
+  it('제안 패치가 관문을 통과하지 못하면 사유를 남긴다', async () => {
+    const { exe } = await fakeGh({})
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    const r = await gh.postInlineComments(PR, [
+      finding({ suggestedPatch: '적용되지 않는 쓰레기 패치' }),
+    ])
+    expect(r.suggestionsSkipped).toHaveLength(1)
+    expect(r.suggestionsSkipped[0]?.findingId).toBe('f1')
+  })
+
+  it('제안 패치가 없으면 사유를 남기지 않는다', async () => {
+    const { exe } = await fakeGh({})
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    expect((await gh.postInlineComments(PR, [finding()])).suggestionsSkipped).toEqual([])
+  })
+
+  it('dry-run 은 리뷰를 보내지 않는다', async () => {
+    const { exe, argsLog } = await fakeGh({})
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe, dryRun: true })
+    await gh.postInlineComments(PR, [finding()])
+    expect(await readLog(argsLog)).not.toContain('POST')
+  })
+})
+
+describe('상태 체크', () => {
+  it('neutral 을 success 로 보낸다 (GitHub commit status 에 neutral 이 없다)', async () => {
+    const { exe, argsLog } = await fakeGh({})
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    await gh.setStatusCheck(PR, 'sha1', { state: 'neutral', description: 'finding 3개' })
+    const log = await readLog(argsLog)
+    expect(log).toContain('state=success')
+    expect(log).toContain('context=veriqo/review')
+  })
+
+  it('failure 는 그대로 보낸다', async () => {
+    const { exe, argsLog } = await fakeGh({})
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    await gh.setStatusCheck(PR, 'sha1', { state: 'failure', description: 'critical' })
+    expect(await readLog(argsLog)).toContain('state=failure')
+  })
+
+  it('설명을 140자로 자른다', async () => {
+    const { exe, argsLog } = await fakeGh({})
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    await gh.setStatusCheck(PR, 'sha1', { state: 'success', description: 'x'.repeat(300) })
+    const log = await readLog(argsLog)
+    expect(log).toContain('x'.repeat(140))
+    expect(log).not.toContain('x'.repeat(141))
+  })
+})
+
+describe('체크 상태 결정', () => {
+  it('finding 이 없으면 success', () => {
+    expect(decideCheck([]).state).toBe('success')
+  })
+
+  it('finding 이 있으면 기본은 neutral (머지를 막지 않는다)', () => {
+    // 리뷰 도구가 기본으로 머지를 막으면 사람들이 도구를 끈다.
+    expect(decideCheck([finding({ severity: 'critical' })]).state).toBe('neutral')
+  })
+
+  it('failOn 을 넘기면 그 이상에서 failure', () => {
+    const fs = [finding({ severity: 'critical' })]
+    expect(decideCheck(fs, { failOnSeverity: 'critical' }).state).toBe('failure')
+    expect(decideCheck(fs, { failOnSeverity: 'major' }).state).toBe('failure')
+  })
+
+  it('임계값보다 낮으면 neutral 이다', () => {
+    const fs = [finding({ severity: 'minor' })]
+    expect(decideCheck(fs, { failOnSeverity: 'critical' }).state).toBe('neutral')
+  })
+
+  it('미해결 이전 코멘트가 있으면 success 가 아니다', () => {
+    expect(decideCheck([], { unresolvedCount: 2 }).state).toBe('neutral')
+    expect(decideCheck([], { unresolvedCount: 2 }).description).toContain('미해결 2개')
+  })
+})
+
+describe('gh 부재 처리', () => {
+  it('설치·로그인을 안내하고 대리 인증을 시도하지 않는다', async () => {
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: '/nonexistent/gh-xyz' })
+    await expect(gh.fetchPrMeta(PR)).rejects.toThrow(/설치하고 로그인/)
+  })
+})
