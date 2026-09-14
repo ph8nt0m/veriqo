@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util'
+import { type HookFlags, hookCommand, type TrustFlags, trustCommand } from './admin-commands.js'
 import { type PostFlags, postCommand } from './post-command.js'
 import { formatError, type ReviewFlags, reviewCommand } from './review-command.js'
 
@@ -15,6 +16,8 @@ const USAGE = `veriqo — 로컬 코드 리뷰
 사용법:
   veriqo review [옵션]          로컬 변경을 리뷰한다 (게시하지 않는다)
   veriqo pr <번호|URL> [옵션]   PR 을 리뷰하고 결과를 게시한다
+  veriqo install-hook [옵션]    pre-push 훅을 설치한다 (기본 비차단)
+  veriqo trust [리포] [옵션]    리포를 신뢰 목록에 넣는다
 
 스코프 (ADR-0003):
   --base <브랜치>        이 브랜치와의 merge-base 부터 비교 (기본: 기본 브랜치 자동 감지)
@@ -44,6 +47,15 @@ const USAGE = `veriqo — 로컬 코드 리뷰
   --concurrency <n>      동시에 띄우는 claude 프로세스 수 (기본 4)
   --cwd <경로>           이 디렉터리의 리포를 리뷰한다 (기본: 현재 디렉터리)
 
+veriqo install-hook 전용:
+  --blocking             리뷰 결과가 나쁘면 푸시를 막는다 (기본: 막지 않는다 —
+                         훅이 푸시를 막으면 --no-verify 가 습관이 된다)
+  --uninstall            veriqo 구간만 제거한다. 훅 파일은 남긴다
+
+veriqo trust 전용:
+  --list                 등록된 리포와 신뢰 상태를 나열한다
+  --revoke               신뢰를 해제한다
+
 veriqo pr 전용:
   --dry-run              SCM 에 아무것도 쓰지 않는다. 무엇을 올릴지만 보여준다
   --fail-on <severity>   critical | major | minor — 이 이상이면 체크를 failure 로
@@ -57,7 +69,8 @@ async function main(argv: string[]): Promise<number> {
     process.stdout.write(USAGE)
     return command === undefined ? 1 : 0
   }
-  if (command !== 'review' && command !== 'pr') {
+  const KNOWN = ['review', 'pr', 'install-hook', 'trust']
+  if (!KNOWN.includes(command)) {
     process.stderr.write(`알 수 없는 커맨드: ${command}\n\n${USAGE}`)
     return 1
   }
@@ -71,8 +84,8 @@ async function main(argv: string[]): Promise<number> {
   try {
     parsed = parseArgs({
       args: argv.slice(1),
-      // `pr` 은 대상(번호·URL)을 positional 로 받는다.
-      allowPositionals: command === 'pr',
+      // `pr` 과 `trust` 는 대상을 positional 로 받는다.
+      allowPositionals: command === 'pr' || command === 'trust',
       options: {
         base: { type: 'string' },
         'base-commit': { type: 'string' },
@@ -94,6 +107,10 @@ async function main(argv: string[]): Promise<number> {
         strictness: { type: 'string' },
         'min-confidence': { type: 'string' },
         'no-skip-rules': { type: 'boolean' },
+        blocking: { type: 'boolean' },
+        uninstall: { type: 'boolean' },
+        list: { type: 'boolean' },
+        revoke: { type: 'boolean' },
         concurrency: { type: 'string' },
       },
     })
@@ -153,6 +170,32 @@ async function main(argv: string[]): Promise<number> {
   const io = {
     stdout: (s: string) => process.stdout.write(`${s}\n`),
     stderr: (s: string) => process.stderr.write(`${s}\n`),
+  }
+
+  if (command === 'install-hook') {
+    const hookFlags: HookFlags = {}
+    if (flags.cwd !== undefined) hookFlags.cwd = flags.cwd
+    if (v.blocking === true) hookFlags.blocking = true
+    if (v.uninstall === true) hookFlags.uninstall = true
+    const failOn = v['fail-on']
+    if (typeof failOn === 'string') {
+      if (!['critical', 'major', 'minor'].includes(failOn)) {
+        process.stderr.write(`--fail-on 은 critical | major | minor 여야 한다: ${failOn}\n`)
+        return 2
+      }
+      hookFlags.failOn = failOn as 'critical' | 'major' | 'minor'
+    }
+    return await hookCommand(hookFlags, io)
+  }
+
+  if (command === 'trust') {
+    const trustFlags: TrustFlags = {}
+    if (flags.cwd !== undefined) trustFlags.cwd = flags.cwd
+    if (v.list === true) trustFlags.list = true
+    if (v.revoke === true) trustFlags.revoke = true
+    const target = parsed.positionals[0]
+    if (target !== undefined) trustFlags.target = target
+    return await trustCommand(trustFlags, io)
   }
 
   if (command === 'pr') {

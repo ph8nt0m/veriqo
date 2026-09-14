@@ -68,7 +68,15 @@ export {
   repoIdentity,
   repoRoot,
 } from './git/run.js'
-
+export {
+  type HookOptions,
+  hookBlock,
+  hooksDir,
+  type InstallResult,
+  installPrePushHook,
+  isHookInstalled,
+  uninstallPrePushHook,
+} from './hook.js'
 export {
   type AssembledPrompt,
   type AssembleOptions,
@@ -256,5 +264,11 @@ export {
   togglesFrom,
   type WalkthroughData,
 } from './scm/walkthrough.js'
+export {
+  RISKY_REPO_FILES,
+  scanRiskyFiles,
+  type TrustFinding,
+  trustWarning,
+} from './trust.js'
 
 export const PACKAGE_NAME = '@veriqo/core' as const

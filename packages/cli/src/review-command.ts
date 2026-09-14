@@ -10,10 +10,13 @@ import {
   repoRoot,
   runReview,
   type ScopeFlags,
+  scanRiskyFiles,
   ToolLockError,
+  trustWarning,
   validateScope,
 } from '@veriqo/core'
-import { closeDb, openDb } from '@veriqo/store'
+import { closeDb, openDb, upsertRepo } from '@veriqo/store'
+import { trustStateOf } from './admin-commands.js'
 
 /**
  * `veriqo review` (ADR-0003 · 0007).
@@ -131,10 +134,22 @@ export async function reviewCommand(flags: ReviewFlags, io: CommandIo): Promise<
   for (const issue of config.issues) io.stderr(`설정: ${formatIssue(issue)}`)
 
   const repoId = await repoIdentity(root)
+
+  // 신뢰 목록에 없는 리포에 실행 가능 설정이 있으면 알린다 (ADR-0010).
+  // **거부하지 않는다** — 격리가 실제로 동작하므로 거부는 과잉이고, 거부하면
+  // 사용자가 신뢰 목록을 형식적으로 채우게 된다.
+  const risky = await scanRiskyFiles(root)
+  if (risky.length > 0) {
+    const warn = trustWarning({ files: risky, trusted: trustStateOf(repoId).trusted }, repoId)
+    if (warn !== undefined) io.stderr(warn)
+  }
+
   const toolCounts = new Map<string, number>()
 
   // dryRun 은 DB 를 열지 않는다 — 부작용 없이 프롬프트만 보려는 모드다.
   const db = flags.dryRun === true ? undefined : openDb()
+  // 리포를 등록해 둔다 — 신뢰 상태와 리뷰 이력이 붙을 대상이다.
+  if (db !== undefined) upsertRepo(db, { repoId, path: root })
   try {
     const result = await runReview(db, {
       cwd: root,

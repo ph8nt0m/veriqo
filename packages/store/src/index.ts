@@ -16,6 +16,14 @@ export {
   SCHEMA_VERSION,
 } from './db.js'
 export {
+  findRepo,
+  isTrusted,
+  listRepos,
+  type RepoRow,
+  setTrusted,
+  upsertRepo,
+} from './repos.js'
+export {
   activeFindings,
   cancelStaleRunning,
   deleteReview,

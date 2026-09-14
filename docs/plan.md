@@ -657,9 +657,28 @@ diff 는 모델 제공자로 나가는데 마스킹이 **구현되어 있지 않
   남긴다 — 리뷰가 안 돈 것과 결함이 없는 것은 다르다 (ADR-0020 5상태).
 - `--strictness` · `--min-confidence` · `--no-skip-rules` 플래그.
 
+### 진행 2차: `install-hook` + `trust`
+
+`core/src/{hook,trust}.ts` · `store/src/repos.ts` · `cli/src/admin-commands.ts`,
+**누적 732 테스트**
+
+- **`veriqo install-hook` 은 기본 비차단이다.** 훅이 푸시를 막으면 `--no-verify`
+  가 습관이 되고 그러면 훅이 있으나 없으나 같아진다. `--blocking` 으로 막을 수 있다.
+- **남의 훅을 덮어쓰지 않는다.** 마커로 감싼 우리 구간만 교체하거나 기존 훅 뒤에
+  붙인다. 4회 설치해도 블록이 하나만 남음을 테스트로 단정한다. `--uninstall` 은
+  우리 구간만 지우고 훅 파일은 남긴다.
+- `core.hooksPath` 설정과 워크트리를 `git rev-parse --git-path hooks` 로 반영한다.
+- 훅은 `command -v veriqo` 로 먼저 확인한다 — 훅이 커밋된 리포를 다른 머신에서
+  클론했을 때 푸시가 깨지면 안 된다.
+- **`veriqo trust` 는 리뷰를 거부하지 않는다.** P4 실측으로 `--safe-mode` 등이
+  훅·MCP 를 실제로 격리한다는 것을 확인했으므로 거부는 과잉이고, 거부하면
+  사용자가 신뢰 목록을 형식적으로 채운다. 대신 **경고에 "무엇이 막혀 있는지"를
+  함께 쓴다** — "위험하다"만 말하면 무엇을 해야 할지 모르고 불필요하게 겁을 준다.
+- 등록되지 않은 리포는 신뢰하지 않는다 (fail-closed).
+
 **남은 것**: 데몬(Hono·SSE·포트 자동 할당) · CLI→데몬 위임 · `veriqo watch`
-(폴링 + superseded 처리) · `veriqo install-hook` · 트리거 게이팅 ·
-대시보드 티어 A · `veriqo trust`.
+(폴링 + superseded 처리) · 트리거 게이팅(라벨·작성자·브랜치·draft) ·
+대시보드 티어 A.
 
 > **여기서 멈춰도 충분히 쓸 수 있다** — CodeRabbit 대체가 성립한다.
 
