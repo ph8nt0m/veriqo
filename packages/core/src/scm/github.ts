@@ -184,14 +184,24 @@ export class GithubAdapter implements ScmAdapter {
 
   async fetchExistingComments(pr: PrRef): Promise<ExistingComment[]> {
     const base = `repos/${pr.owner}/${pr.repo}`
+    type User = { login?: string; type?: string }
     type Review = {
       id: number
       node_id?: string
       path?: string
       line?: number | null
       body: string
+      user?: User
+      created_at?: string
+      in_reply_to_id?: number
     }
-    type Issue = { id: number; node_id?: string; body: string }
+    type Issue = {
+      id: number
+      node_id?: string
+      body: string
+      user?: User
+      created_at?: string
+    }
 
     // 두 종류를 모두 본다: 인라인은 review comments, 워크스루는 issue comments.
     const [reviews, issues] = await Promise.all([
@@ -205,11 +215,14 @@ export class GithubAdapter implements ScmAdapter {
       if (r.node_id !== undefined) item.nodeId = r.node_id
       if (r.path !== undefined) item.path = r.path
       if (r.line !== undefined && r.line !== null) item.line = r.line
+      applyAuthor(item, r.user, r.created_at)
+      if (r.in_reply_to_id !== undefined) item.inReplyToId = r.in_reply_to_id
       out.push(item)
     }
     for (const i of issues) {
       const item: ExistingComment = { id: i.id, body: i.body, kind: 'issue' }
       if (i.node_id !== undefined) item.nodeId = i.node_id
+      applyAuthor(item, i.user, i.created_at)
       out.push(item)
     }
     return out
@@ -396,6 +409,23 @@ export class GithubAdapter implements ScmAdapter {
  * 기본은 발견이 있어도 `neutral` 이다 — 리뷰 도구가 기본으로 머지를 막으면
  * 사람들이 도구를 끈다. `failOn` 을 넘기면 그 severity 이상에서 `failure` 다.
  */
+/**
+ * 작성자 정보를 옮긴다.
+ *
+ * GitHub 은 봇을 `user.type === 'Bot'` 으로 알린다. 로그인 이름의 `[bot]`
+ * 접미사로 추측하는 것보다 정확하다 — `listOpenPrs` 가 `author.is_bot` 을 쓰는
+ * 것과 같은 이유다.
+ */
+function applyAuthor(
+  item: ExistingComment,
+  user: { login?: string; type?: string } | undefined,
+  createdAt: string | undefined,
+): void {
+  if (user?.login !== undefined) item.author = user.login
+  if (user?.type !== undefined) item.authorIsBot = user.type === 'Bot'
+  if (createdAt !== undefined) item.createdAt = createdAt
+}
+
 export function decideCheck(
   findings: readonly Finding[],
   opts: { failOnSeverity?: 'critical' | 'major' | 'minor'; unresolvedCount?: number } = {},

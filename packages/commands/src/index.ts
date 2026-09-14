@@ -9,6 +9,14 @@
  */
 
 export {
+  type CommentLike,
+  type Detected,
+  type DetectOptions,
+  detectCommands,
+  ownCommentIds,
+  siteOf,
+} from './detect.js'
+export {
   type CommandContext,
   type CommandResult,
   type DispatchOptions,

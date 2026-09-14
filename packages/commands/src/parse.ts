@@ -45,6 +45,14 @@ export type ParseOptions = {
    * 우리 코멘트에 달린 답글은 맥락상 우리에게 온 것이므로 기본으로 읽는다.
    */
   autoReply?: boolean
+  /**
+   * 이 자리가 **겸하는** 다른 자리.
+   *
+   * 우리 리뷰 코멘트에 달린 답글은 `veriqo_comment_reply` 이면서 동시에
+   * `review_thread_reply` 다. 하나만 고르면 `local commit`(우리 코멘트 답글
+   * 전용)과 `autofix`(스레드 답글 허용)가 같은 자리에서 둘 다 되지 못한다.
+   */
+  alsoAllow?: readonly CommandSite[]
 }
 
 /** 코드 펜스 안의 내용은 명령으로 보지 않는다 — 예시를 붙여 넣었을 뿐일 수 있다 */
@@ -107,7 +115,9 @@ export function parseCommand(text: string, opts: ParseOptions): ParseResult {
     // 따옴표 안의 대소문자가 흐트러진다 — `--name "A"` 는 정확 일치여야 한다.
     const args = sliceArgs(rest, alias)
 
-    if (!spec.sites.includes(opts.site)) {
+    const allowedHere =
+      spec.sites.includes(opts.site) || (opts.alsoAllow ?? []).some((s) => spec.sites.includes(s))
+    if (!allowedHere) {
       return { kind: 'wrong_site', name: spec.name, allowed: spec.sites, got: opts.site }
     }
     if (spec.requiresArgs === true && args === '') {

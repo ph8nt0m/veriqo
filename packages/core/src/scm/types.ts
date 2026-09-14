@@ -29,12 +29,28 @@ export type PrMeta = {
   linkedIssues: Array<{ ref: string; title: string; body: string }>
 }
 
-/** 이미 달려 있는 코멘트. 중복 억제에 쓴다 (ADR-0009) */
+/**
+ * 이미 달려 있는 코멘트. 중복 억제(ADR-0009)와 **명령 감지**(ADR-0016)가 쓴다.
+ *
+ * 명령 감지에 필요한 것이 세 가지 더 있다:
+ * - `author` — **우리 코멘트에 우리가 반응하면 무한 루프가 된다**
+ * - `createdAt` — 폴링이 이미 본 것을 다시 읽지 않게 한다
+ * - `inReplyToId` — 스레드 답글인지 최상위인지가 명령의 의미를 바꾼다
+ *   (`autofix` 는 답글이면 그 스레드만, 최상위면 전체)
+ */
 export type ExistingComment = {
   /** REST id */
   id: number
   /** GraphQL node id. 스레드 resolve 에 필요하다 */
   nodeId?: string
+  /** 작성자 로그인. 우리 코멘트를 걸러내는 데 쓴다 */
+  author?: string
+  /** 봇이 쓴 것인가. 로그인 이름 추측보다 정확하다 */
+  authorIsBot?: boolean
+  /** ISO 시각. 폴링이 이미 본 것을 건너뛴다 */
+  createdAt?: string
+  /** 인라인 코멘트가 답글이면 부모의 REST id */
+  inReplyToId?: number
   /** 인라인 코멘트만 가진다 */
   path?: string
   line?: number
