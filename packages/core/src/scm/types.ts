@@ -97,4 +97,17 @@ export interface ScmAdapter {
   postInlineComments(pr: PrRef, findings: readonly Finding[]): Promise<PostResult>
   setStatusCheck(pr: PrRef, sha: string, check: CheckState): Promise<void>
   resolveThread?(nodeId: string): Promise<void>
+  /** PR 대화에 코멘트를 단다. 명령 응답이 쓴다 (ADR-0016) */
+  postComment?(pr: PrRef, body: string): Promise<void>
+  /**
+   * 리뷰 스레드에 답글을 단다.
+   *
+   * 명령이 스레드 안에서 왔으면 **그 스레드에 답해야** 한다. PR 대화에 답하면
+   * 어느 지적에 대한 답인지 알 수 없다.
+   */
+  replyToReviewComment?(pr: PrRef, inReplyToId: number, body: string): Promise<void>
+  /** 열린 리뷰 스레드를 전부 resolve 한다. 처리한 수를 돌려준다 */
+  resolveAllThreads?(pr: PrRef): Promise<number>
+  /** PR 을 승인한다 */
+  approvePr?(pr: PrRef, body?: string): Promise<void>
 }

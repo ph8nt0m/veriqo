@@ -21,7 +21,9 @@ export {
   type Detected,
   type DetectOptions,
   detectCommands,
+  NONE_PROCESSED,
   ownCommentIds,
+  type ProcessedIds,
   siteOf,
 } from './detect.js'
 export {
@@ -60,6 +62,12 @@ export {
   stripFences,
   wrongSiteMessage,
 } from './parse.js'
+export {
+  DEFAULT_COMMAND_INTERVAL_SECONDS,
+  type PollDeps,
+  type PollOutcome,
+  pollCommands,
+} from './poll.js'
 export {
   ALIASES_LONGEST_FIRST,
   COMMANDS,

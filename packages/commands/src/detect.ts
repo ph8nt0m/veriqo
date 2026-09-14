@@ -17,11 +17,22 @@ export type CommentLike = {
   inReplyToId?: number
 }
 
+/**
+ * 이미 처리한 코멘트 id — **종류별로 나눈다.**
+ *
+ * GitHub 의 issue comment 와 review comment 는 id 공간이 다르다. 한 집합에
+ * 섞으면 issue 500 을 처리했다는 이유로 review 500 을 건너뛰고, 사용자는
+ * 명령이 삼켜진 것을 보게 된다.
+ */
+export type ProcessedIds = Readonly<Record<'review' | 'issue', ReadonlySet<number>>>
+
+export const NONE_PROCESSED: ProcessedIds = { review: new Set(), issue: new Set() }
+
 export type DetectOptions = {
   /** 우리 봇 계정의 로그인. **우리 코멘트에 우리가 반응하면 무한 루프다** */
   selfLogin: string
-  /** 이미 처리한 코멘트 id. 멱등성의 전부다 */
-  processed?: ReadonlySet<number>
+  /** 이미 처리한 코멘트. 멱등성의 전부다 */
+  processed?: ProcessedIds
   /** 우리가 쓴 코멘트 id. 답글의 자리를 가리는 데 쓴다 */
   ownCommentIds?: ReadonlySet<number>
   /** 봇이 쓴 명령도 받을 것인가. 기본 false — 봇끼리 명령을 주고받으면 멈추지 않는다 */
@@ -63,13 +74,13 @@ export function siteOf(
  * 거르는 순서는 **싼 것부터**다: 이미 처리한 것 → 우리 것 → 봇 → 빈 본문.
  */
 export function detectCommands(comments: readonly CommentLike[], opts: DetectOptions): Detected[] {
-  const processed = opts.processed ?? new Set<number>()
+  const processed = opts.processed ?? NONE_PROCESSED
   const own = opts.ownCommentIds ?? new Set<number>()
   const self = opts.selfLogin.toLowerCase()
 
   const out: Detected[] = []
   for (const c of comments) {
-    if (processed.has(c.id)) continue
+    if (processed[c.kind].has(c.id)) continue
     // 우리 코멘트에 우리가 반응하면 무한 루프가 된다.
     if (c.author !== undefined && c.author.toLowerCase() === self) continue
     if (c.authorIsBot === true && opts.includeBots !== true) continue

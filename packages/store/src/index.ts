@@ -5,6 +5,18 @@
  */
 
 export {
+  type CommentKind,
+  forgetPrs,
+  getPrState,
+  isProcessed,
+  markProcessed,
+  type ProcessedComment,
+  type PrStatePatch,
+  type PrStateRow,
+  processedIds,
+  setPrState,
+} from './commands.js'
+export {
   appliedMigrations,
   blobsDir,
   closeDb,
@@ -56,6 +68,8 @@ export {
   dismissals,
   feedback,
   findings,
+  processedComments,
+  prState,
   rejectedCandidates,
   repos,
   reviews,

@@ -233,6 +233,35 @@ const MIGRATIONS: Migration[] = [
       'ALTER TABLE reviews ADD COLUMN held_count INTEGER',
     ],
   },
+  {
+    version: 3,
+    name: 'command_surface',
+    up: [
+      // `kind` 를 키에 넣는다 — issue comment 와 review comment 의 id 공간이
+      // 다르므로 숫자만으로는 충돌할 수 있다.
+      `CREATE TABLE IF NOT EXISTS processed_comments (
+        comment_id INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        repo_id TEXT NOT NULL,
+        pr_number INTEGER NOT NULL,
+        command TEXT,
+        acted INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (kind, comment_id)
+      )`,
+      'CREATE INDEX IF NOT EXISTS processed_pr ON processed_comments (repo_id, pr_number)',
+
+      `CREATE TABLE IF NOT EXISTS pr_state (
+        repo_id TEXT NOT NULL,
+        pr_number INTEGER NOT NULL,
+        paused INTEGER NOT NULL DEFAULT 0,
+        ignored INTEGER NOT NULL DEFAULT 0,
+        ignore_head_sha TEXT,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (repo_id, pr_number)
+      )`,
+    ],
+  },
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)?.version ?? 0

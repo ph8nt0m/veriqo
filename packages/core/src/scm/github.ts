@@ -374,6 +374,100 @@ export class GithubAdapter implements ScmAdapter {
     return result
   }
 
+  /** PR 대화에 코멘트를 단다. 명령 응답이 쓴다 */
+  async postComment(pr: PrRef, body: string): Promise<void> {
+    await this.write(
+      [
+        'api',
+        `repos/${pr.owner}/${pr.repo}/issues/${pr.number}/comments`,
+        '--method',
+        'POST',
+        '-f',
+        `body=${body}`,
+      ],
+      `#${pr.number} 코멘트`,
+    )
+  }
+
+  /**
+   * 리뷰 스레드에 답글을 단다.
+   *
+   * `in_reply_to` 로 부모를 지정해야 **그 스레드**에 붙는다. 지정하지 않으면
+   * 새 스레드가 열려 어느 지적에 대한 답인지 알 수 없다.
+   */
+  async replyToReviewComment(pr: PrRef, inReplyToId: number, body: string): Promise<void> {
+    await this.write(
+      [
+        'api',
+        `repos/${pr.owner}/${pr.repo}/pulls/${pr.number}/comments/${inReplyToId}/replies`,
+        '--method',
+        'POST',
+        '-f',
+        `body=${body}`,
+      ],
+      `#${pr.number} 스레드 답글`,
+    )
+  }
+
+  /**
+   * 열린 리뷰 스레드를 전부 resolve 한다.
+   *
+   * **이것은 수락이 아니다** — 머지 블로커만 치운다 (ADR-0008). 호출자가 그
+   * 사실을 사용자에게 말해야 한다.
+   */
+  async resolveAllThreads(pr: PrRef): Promise<number> {
+    type Node = { id: string; isResolved: boolean }
+    type Raw = {
+      data: { repository: { pullRequest: { reviewThreads: { nodes: Node[] } } } }
+    }
+    const query = `query($owner:String!,$repo:String!,$number:Int!){
+      repository(owner:$owner,name:$repo){
+        pullRequest(number:$number){
+          reviewThreads(first:100){ nodes { id isResolved } }
+        }
+      }
+    }`
+    const raw = await this.json<Raw>([
+      'api',
+      'graphql',
+      '-f',
+      `query=${query}`,
+      '-F',
+      `owner=${pr.owner}`,
+      '-F',
+      `repo=${pr.repo}`,
+      '-F',
+      `number=${pr.number}`,
+    ])
+    const open = raw.data.repository.pullRequest.reviewThreads.nodes.filter((n) => !n.isResolved)
+    let done = 0
+    for (const n of open) {
+      // 하나가 실패해도 나머지를 계속 처리한다 — 부분 성공이 전부 실패보다 낫다.
+      try {
+        await this.resolveThread(n.id)
+        done += 1
+      } catch (e) {
+        this.opts.onLog?.(`스레드 ${n.id} resolve 실패: ${e instanceof Error ? e.message : e}`)
+      }
+    }
+    return done
+  }
+
+  async approvePr(pr: PrRef, body?: string): Promise<void> {
+    await this.write(
+      [
+        'pr',
+        'review',
+        String(pr.number),
+        '--repo',
+        `${pr.owner}/${pr.repo}`,
+        '--approve',
+        ...(body !== undefined && body !== '' ? ['--body', body] : []),
+      ],
+      `#${pr.number} 승인`,
+    )
+  }
+
   async setStatusCheck(pr: PrRef, sha: string, check: CheckState): Promise<void> {
     // commit status API 를 쓴다 — 사용자 토큰으로 동작하고 브랜치 보호에 걸 수 있다.
     // check runs 는 GitHub App 토큰을 요구한다 (ADR-0013 의 프라이버시 경계).

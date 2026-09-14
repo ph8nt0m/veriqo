@@ -1,0 +1,141 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import {
+  forgetPrs,
+  getPrState,
+  isProcessed,
+  markProcessed,
+  processedIds,
+  setPrState,
+} from './commands.js'
+import { closeDb, type Db, openDb } from './db.js'
+
+let db: Db
+let dir: string
+const REPO = 'github.com/acme/app'
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'veriqo-cmd-'))
+  db = openDb({ path: join(dir, 'test.db') })
+})
+afterEach(async () => {
+  closeDb(db)
+  await rm(dir, { recursive: true, force: true })
+})
+
+describe('처리한 코멘트', () => {
+  it('기록하고 다시 읽는다', () => {
+    markProcessed(db, {
+      commentId: 11,
+      kind: 'issue',
+      repoId: REPO,
+      prNumber: 7,
+      command: 'review',
+      acted: true,
+    })
+    expect(isProcessed(db, 'issue', 11)).toBe(true)
+    expect(processedIds(db, REPO, 7).issue.has(11)).toBe(true)
+  })
+
+  it('종류가 다르면 같은 id 라도 다른 코멘트다', () => {
+    // GitHub 의 issue comment 와 review comment 는 id 공간이 다르다.
+    // 섞으면 처리하지 않은 명령을 처리한 것으로 보고 조용히 무시한다.
+    markProcessed(db, { commentId: 500, kind: 'issue', repoId: REPO, prNumber: 7 })
+    expect(isProcessed(db, 'issue', 500)).toBe(true)
+    expect(isProcessed(db, 'review', 500)).toBe(false)
+
+    const ids = processedIds(db, REPO, 7)
+    expect(ids.issue.has(500)).toBe(true)
+    expect(ids.review.has(500)).toBe(false)
+  })
+
+  it('두 번 기록해도 첫 기록이 남는다', () => {
+    // 재시도가 `acted` 를 뒤집으면 "무엇을 했나"가 흐려진다.
+    markProcessed(db, {
+      commentId: 11,
+      kind: 'issue',
+      repoId: REPO,
+      prNumber: 7,
+      command: 'review',
+      acted: true,
+    })
+    markProcessed(db, {
+      commentId: 11,
+      kind: 'issue',
+      repoId: REPO,
+      prNumber: 7,
+      command: 'pause',
+      acted: false,
+    })
+    const rows = db.$client
+      .prepare('SELECT command, acted FROM processed_comments WHERE comment_id = 11')
+      .all() as Array<{ command: string; acted: number }>
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.command).toBe('review')
+    expect(rows[0]?.acted).toBe(1)
+  })
+
+  it('다른 PR 의 기록을 섞지 않는다', () => {
+    markProcessed(db, { commentId: 1, kind: 'issue', repoId: REPO, prNumber: 7 })
+    markProcessed(db, { commentId: 2, kind: 'issue', repoId: REPO, prNumber: 8 })
+    expect([...processedIds(db, REPO, 7).issue]).toEqual([1])
+  })
+
+  it('없는 PR 은 빈 집합이다', () => {
+    const ids = processedIds(db, REPO, 99)
+    expect(ids.issue.size).toBe(0)
+    expect(ids.review.size).toBe(0)
+  })
+})
+
+describe('PR 상태', () => {
+  it('없으면 undefined 다 — 기본값을 추측하지 않는다', () => {
+    expect(getPrState(db, REPO, 7)).toBeUndefined()
+  })
+
+  it('부분 갱신이 다른 필드를 지우지 않는다', () => {
+    // `pause` 명령과 설명의 `ignore` 감지가 서로 다른 경로로 들어온다.
+    setPrState(db, REPO, 7, { paused: true })
+    setPrState(db, REPO, 7, { ignored: true, ignoreHeadSha: 'abc123' })
+    const s = getPrState(db, REPO, 7)
+    expect(s?.paused).toBe(true)
+    expect(s?.ignored).toBe(true)
+    expect(s?.ignoreHeadSha).toBe('abc123')
+  })
+
+  it('되돌릴 수 있다', () => {
+    setPrState(db, REPO, 7, { paused: true })
+    setPrState(db, REPO, 7, { paused: false })
+    expect(getPrState(db, REPO, 7)?.paused).toBe(false)
+  })
+
+  it('PR 마다 따로 둔다', () => {
+    setPrState(db, REPO, 7, { paused: true })
+    expect(getPrState(db, REPO, 8)).toBeUndefined()
+  })
+
+  it('갱신 시각을 올린다', () => {
+    const a = setPrState(db, REPO, 7, { paused: true })
+    const b = setPrState(db, REPO, 7, { paused: false })
+    expect(b.updatedAt).toBeGreaterThanOrEqual(a.updatedAt)
+  })
+})
+
+describe('정리', () => {
+  it('닫힌 PR 의 기록을 지운다', () => {
+    markProcessed(db, { commentId: 1, kind: 'issue', repoId: REPO, prNumber: 7 })
+    markProcessed(db, { commentId: 2, kind: 'issue', repoId: REPO, prNumber: 8 })
+    setPrState(db, REPO, 7, { paused: true })
+
+    expect(forgetPrs(db, REPO, [7])).toBe(1)
+    expect(isProcessed(db, 'issue', 1)).toBe(false)
+    expect(isProcessed(db, 'issue', 2)).toBe(true)
+    expect(getPrState(db, REPO, 7)).toBeUndefined()
+  })
+
+  it('빈 목록에 쿼리를 날리지 않는다', () => {
+    expect(forgetPrs(db, REPO, [])).toBe(0)
+  })
+})

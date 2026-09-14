@@ -280,6 +280,54 @@ export const agentTranscripts = sqliteTable(
   (t) => [index('transcripts_review').on(t.reviewId)],
 )
 
+/**
+ * 처리한 `@veriqo` 명령 코멘트 (ADR-0016).
+ *
+ * **`kind` 를 키에 넣는다.** GitHub 의 issue comment 와 review comment 는 id
+ * 공간이 다르므로 숫자만으로는 충돌할 수 있다. 충돌하면 처리하지 않은 명령을
+ * 처리했다고 보고 조용히 무시한다 — 명령이 안 먹는 가장 나쁜 실패 양식이다.
+ */
+export const processedComments = sqliteTable(
+  'processed_comments',
+  {
+    commentId: integer('comment_id').notNull(),
+    kind: text('kind', { enum: ['review', 'issue'] }).notNull(),
+    repoId: text('repo_id').notNull(),
+    prNumber: integer('pr_number').notNull(),
+    /** 처리한 명령 이름. 자연어 질의면 null */
+    command: text('command'),
+    /** 부수효과를 냈나. 안내만 돌려준 것과 구분한다 */
+    acted: integer('acted', { mode: 'boolean' }).notNull().default(false),
+    createdAt: integer('created_at').notNull().$defaultFn(now),
+  },
+  (t) => [
+    primaryKey({ columns: [t.kind, t.commentId] }),
+    index('processed_pr').on(t.repoId, t.prNumber),
+  ],
+)
+
+/**
+ * PR 별 자동 리뷰 상태 (ADR-0016).
+ *
+ * `ignoreHeadSha` 가 핵심이다: `ignore` 를 지운 순간이 아니라 **다음 커밋부터**
+ * 재개해야 하므로, 마지막으로 ignore 를 본 시점의 head 를 기억한다.
+ */
+export const prState = sqliteTable(
+  'pr_state',
+  {
+    repoId: text('repo_id').notNull(),
+    prNumber: integer('pr_number').notNull(),
+    /** `@veriqo pause` 로 멈춰 있나 */
+    paused: integer('paused', { mode: 'boolean' }).notNull().default(false),
+    /** 설명에 `@veriqo ignore` 가 있나 */
+    ignored: integer('ignored', { mode: 'boolean' }).notNull().default(false),
+    /** ignore 를 마지막으로 본 시점의 head */
+    ignoreHeadSha: text('ignore_head_sha'),
+    updatedAt: integer('updated_at').notNull().$defaultFn(now),
+  },
+  (t) => [primaryKey({ columns: [t.repoId, t.prNumber] })],
+)
+
 export const schema = {
   repos,
   reviews,
@@ -290,4 +338,6 @@ export const schema = {
   dismissals,
   securityLearnings,
   agentTranscripts,
+  processedComments,
+  prState,
 }

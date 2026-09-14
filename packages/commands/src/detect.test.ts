@@ -71,8 +71,20 @@ describe('명령 감지', () => {
   })
 
   it('이미 처리한 코멘트를 다시 처리하지 않는다', () => {
-    const got = detectCommands([c({ id: 5 })], { selfLogin: SELF, processed: new Set([5]) })
+    const got = detectCommands([c({ id: 5 })], {
+      selfLogin: SELF,
+      processed: { issue: new Set([5]), review: new Set() },
+    })
     expect(got).toEqual([])
+  })
+
+  it('종류가 다르면 같은 id 라도 막지 않는다', () => {
+    // issue 500 을 처리했다고 review 500 을 건너뛰면 명령이 삼켜진다.
+    const got = detectCommands([c({ id: 500, kind: 'review' })], {
+      selfLogin: SELF,
+      processed: { issue: new Set([500]), review: new Set() },
+    })
+    expect(got).toHaveLength(1)
   })
 
   it('봇의 명령은 기본으로 무시한다', () => {
