@@ -1,5 +1,5 @@
 {
-  "createdAt": "2026-09-14T00:47:02.644Z",
+  "createdAt": "2026-09-14T00:55:27.970Z",
   "conditions": {
     "engine": "p7",
     "model": "claude-opus-5",
@@ -188,6 +188,212 @@
       "durationMs": 74242,
       "costUsd": 0.1998885,
       "cacheReadTokens": 33837
+    },
+    {
+      "id": "unbounded-retry",
+      "findings": [
+        {
+          "id": "adf7dbb2b38d9b456723a93bb0486f0b",
+          "file": "src/fetchWithRetry.ts",
+          "lineStart": 2,
+          "lineEnd": 8,
+          "type": "Potential issue",
+          "severity": "critical",
+          "category": "functional correctness",
+          "effort": {
+            "effort": "low",
+            "reward": "high"
+          },
+          "confidence": 0.95,
+          "verdict": "CONFIRMED",
+          "shortSummary": "재시도 종료 조건이 사라져 영구 루프에 빠진다",
+          "summary": "`maxAttempts` 파라미터와 루프 상한, 그리고 마지막의 `throw lastError` 가 모두 제거되어 `while (true)` 안에서 성공 응답이 나올 때까지만 빠져나올 수 있다. 복구 불가능한 실패(잘못된 URL, DNS 실패, 오프라인, 지속적인 연결 거부)에서는 `fetch` 가 매번 reject 하고 catch 가 이를 삼키므로 함수가 resolve 도 reject 도 하지 않는다. 이전 코드가 제공하던 \"N회 실패 후 원인 에러를 호출자에게 전파\" 라는 계약이 완전히 사라져, 호출자는 실패를 감지할 수단이 없다.",
+          "failureScenario": "`await fetchWithRetry('https://no-such-host.invalid/api')` 를 호출하면 DNS 해석 실패로 `fetch` 가 매 반복마다 TypeError 로 reject 한다. catch 블록이 에러를 삼키고 즉시 루프로 재진입하므로 return 도 throw 도 발생하지 않고, 호출자의 await 는 프로세스가 죽을 때까지 영원히 깨어나지 않는다. 변경 전에는 3회 시도 후 `throw lastError` 로 TypeError 가 전파되어 호출자가 에러 처리를 할 수 있었다.",
+          "agentPrompt": "src/fetchWithRetry.ts 의 fetchWithRetry 가 무한 재시도에 빠지지 않도록 종료 조건과 에러 전파를 복원하라. 변경 전과 동일하게 `maxAttempts = 3` 기본값을 갖는 두 번째 파라미터를 되살리고, `for (let attempt = 0; attempt < maxAttempts; attempt++)` 형태로 시도 횟수를 제한하며, 마지막 시도까지 실패하면 catch 에서 보관한 마지막 에러를 `throw` 해서 호출자에게 전파하라. 재시도 사이의 지수 백오프 대기(`await new Promise((r) => setTimeout(r, 2 ** attempt * 100))`)도 함께 복원하되, 마지막 시도 뒤에는 불필요하게 대기하지 않도록 하라.",
+          "provenance": {
+            "dimension": "correctness",
+            "verifiedBy": "adversarial"
+          },
+          "suggestedPatch": "--- a/src/fetchWithRetry.ts\n+++ b/src/fetchWithRetry.ts\n@@\n-export async function fetchWithRetry(url: string): Promise<Response> {\n-  while (true) {\n-    try {\n-      return await fetch(url)\n-    } catch {\n-      // 계속 시도한다\n-    }\n-  }\n-}\n+export async function fetchWithRetry(url: string, maxAttempts = 3): Promise<Response> {\n+  let lastError: unknown\n+  for (let attempt = 0; attempt < maxAttempts; attempt++) {\n+    try {\n+      return await fetch(url)\n+    } catch (e) {\n+      lastError = e\n+      if (attempt < maxAttempts - 1) {\n+        await new Promise((r) => setTimeout(r, 2 ** attempt * 100))\n+      }\n+    }\n+  }\n+  throw lastError\n+}\n",
+          "estimatedReviewMinutes": 3,
+          "reachability": "external",
+          "exploitability": "trivial"
+        },
+        {
+          "id": "ede19019c50e9088ff7386d999255499",
+          "file": "src/fetchWithRetry.ts",
+          "lineStart": 5,
+          "lineEnd": 7,
+          "type": "Potential issue",
+          "severity": "major",
+          "category": "functional correctness",
+          "effort": {
+            "effort": "low",
+            "reward": "high"
+          },
+          "confidence": 0.9,
+          "verdict": "CONFIRMED",
+          "shortSummary": "백오프 대기 제거로 재시도가 hot loop 가 된다",
+          "summary": "catch 블록에서 `await new Promise((r) => setTimeout(r, 2 ** attempt * 100))` 지수 백오프가 삭제되어 재시도 사이에 어떤 지연도 없다. `fetch` 가 네트워크 왕복 없이 즉시 reject 하는 경우(URL 파싱 실패, 즉각적인 ECONNREFUSED 등) 루프는 매크로태스크 큐로 제어를 넘기지 않고 마이크로태스크만 소비하며 회전한다. 결과적으로 CPU 를 점유하고 setTimeout 타이머와 I/O 콜백이 실행되지 못해 같은 프로세스의 다른 작업이 멈춘다. 네트워크에 실제로 도달하는 경우에도 지연 없는 무제한 재시도라 대상 서버를 초당 수천 건으로 두드린다.",
+          "failureScenario": "`fetchWithRetry('htp://bad url')` 처럼 URL 파싱에 실패하는 값을 넘기면 `fetch` 가 I/O 없이 곧바로 TypeError 로 reject 한다. 지연이 없으므로 루프는 마이크로태스크 체인만으로 무한 회전하여 CPU 가 100% 로 고정되고, 이벤트 루프가 타이머·소켓 콜백 단계로 진입하지 못해 동일 프로세스의 HTTP 핸들러나 setTimeout 콜백이 전혀 실행되지 않는다. 변경 전에는 100ms·200ms 대기가 이벤트 루프에 제어를 돌려주었다.",
+          "agentPrompt": "src/fetchWithRetry.ts 의 catch 블록에서 삭제된 재시도 지연을 복원하라. 실패 후 다음 시도 전에 `await new Promise((r) => setTimeout(r, 2 ** attempt * 100))` 형태의 지수 백오프를 다시 넣어, 즉시 reject 되는 fetch 에서도 루프가 이벤트 루프에 제어를 넘기도록 하라. 시도 횟수 상한을 복원하는 수정과 함께 적용하며, 마지막 시도 후에는 대기하지 않도록 한다.",
+          "provenance": {
+            "dimension": "correctness",
+            "verifiedBy": "adversarial"
+          },
+          "estimatedReviewMinutes": 3,
+          "reachability": "external",
+          "exploitability": "trivial"
+        }
+      ],
+      "rejectedCount": 0,
+      "durationMs": 147305,
+      "costUsd": 0.50952,
+      "cacheReadTokens": 63072
+    },
+    {
+      "id": "leak-on-early-return",
+      "findings": [
+        {
+          "id": "cdb7c13ceef56e480a8e9bfb9159bf99",
+          "file": "src/report.ts",
+          "lineStart": 4,
+          "lineEnd": 8,
+          "type": "Potential issue",
+          "severity": "major",
+          "category": "functional correctness",
+          "effort": {
+            "effort": "low",
+            "reward": "high"
+          },
+          "confidence": 0.95,
+          "verdict": "CONFIRMED",
+          "shortSummary": "try/finally 제거로 파일 디스크립터 누수",
+          "summary": "`try`/`finally` 블록이 제거되면서 `fh.close()` 가 정상 경로에서만 실행된다. 열린 FileHandle 을 닫지 않고 함수를 빠져나가는 경로가 두 개 생겼다.\n\n1. **`rows.length === 0` 조기 반환** — 4번 줄에서 fd 를 이미 연 뒤 5번 줄에서 `close()` 없이 `return 0` 한다. 기존 코드는 `finally` 가 있어 이 경로에서도 닫혔다.\n2. **`fh.write()` 실패** — 6번 줄 루프에서 rejection 이 발생하면 7번 줄에 도달하지 못하고 예외가 그대로 전파되어 fd 가 남는다.\n\nNode 의 `FileHandle` 은 GC 시점에 finalizer 가 경고와 함께 닫아주지만 시점이 보장되지 않으므로 누수 방지책으로 신뢰할 수 없다.",
+          "failureScenario": "빈 결과 집합에 대해 리포트를 쓰는 호출부(예: 필터 결과가 0건인 배치 작업)가 `await writeReport('/tmp/report.txt', [])` 를 반복 호출하면 매 호출마다 fd 가 하나씩 열린 채 남는다. 기본 `ulimit -n` 이 1024 인 환경에서 약 1024회 반복 후 다음 `open()` 이 `Error: EMFILE: too many open files, open '/tmp/report.txt'` 로 거부되고, 그 시점부터 해당 프로세스의 모든 파일·소켓 오픈이 실패한다. 마찬가지로 디스크가 가득 찬 상태에서 `fh.write()` 가 `ENOSPC` 로 reject 되면 그 호출의 fd 도 닫히지 않고 누적된다.",
+          "agentPrompt": "src/report.ts 의 `writeReport` 에서 제거된 `try`/`finally` 를 복원해라. `open()` 직후부터 함수가 끝날 때까지를 `try` 로 감싸고 `finally { await fh.close() }` 를 두어, `rows.length === 0` 조기 반환 경로와 `fh.write()` 가 reject 되는 예외 경로 양쪽 모두에서 FileHandle 이 반드시 닫히도록 해라. 반환값 의미(빈 배열이면 0, 아니면 rows.length)는 그대로 유지한다.",
+          "provenance": {
+            "dimension": "correctness",
+            "verifiedBy": "adversarial"
+          },
+          "suggestedPatch": "--- a/src/report.ts\n+++ b/src/report.ts\n@@\n export async function writeReport(path: string, rows: string[]): Promise<number> {\n   const fh = await open(path, 'w')\n-  if (rows.length === 0) return 0\n-  for (const r of rows) await fh.write(`${r}\\n`)\n-  await fh.close()\n-  return rows.length\n+  try {\n+    if (rows.length === 0) return 0\n+    for (const r of rows) await fh.write(`${r}\\n`)\n+    return rows.length\n+  } finally {\n+    await fh.close()\n+  }\n }",
+          "estimatedReviewMinutes": 5,
+          "reachability": "external",
+          "exploitability": "trivial"
+        }
+      ],
+      "rejectedCount": 0,
+      "durationMs": 92900,
+      "costUsd": 0.2432955,
+      "cacheReadTokens": 34455
+    },
+    {
+      "id": "inverted-guard",
+      "findings": [
+        {
+          "id": "a56f22b67d690624fe5cfa281b3d8cad",
+          "file": "src/auth.ts",
+          "lineStart": 2,
+          "lineEnd": 4,
+          "type": "Potential issue",
+          "severity": "critical",
+          "category": "functional correctness",
+          "effort": {
+            "effort": "low",
+            "reward": "high"
+          },
+          "confidence": 0.97,
+          "verdict": "CONFIRMED",
+          "shortSummary": "assertAdmin 조건이 반전되어 권한 검사가 뒤집힘",
+          "summary": "`assertAdmin` 의 가드 조건이 `role !== 'admin'` 에서 `role === 'admin'` 으로 바뀌면서 의미가 정반대가 되었다. 함수 이름과 에러 메시지('권한이 없다')가 의도하는 계약은 \"admin 이 아니면 예외를 던진다\" 인데, 변경 후에는 admin 일 때만 예외를 던지고 admin 이 아닌 모든 role 은 검사를 통과한다. 즉 권한 검사가 무력화되는 동시에(비관리자 통과) 정상 관리자는 차단된다. 레포 안에 다른 호출부는 없고 export 된 공개 API 이므로, 이 함수를 쓰는 모든 외부 호출부가 영향을 받는다. 조건을 `role !== 'admin'` 으로 되돌려야 한다.",
+          "failureScenario": "`assertAdmin('guest')` 를 호출하면 예외가 발생하지 않고 정상 반환되어, 관리자 전용 경로(예: 사용자 삭제·설정 변경 핸들러)가 일반 사용자에게 그대로 실행된다. 반대로 `assertAdmin('admin')` 은 Error('권한이 없다') 를 던져 실제 관리자의 요청이 500/권한 오류로 실패한다.",
+          "agentPrompt": "src/auth.ts 의 assertAdmin 가드 조건을 원래 의미대로 되돌려라. 2번 줄 `if (role === 'admin') {` 를 `if (role !== 'admin') {` 로 수정해서 role 이 'admin' 이 아닐 때만 Error('권한이 없다') 를 던지도록 한다. 가능하면 assertAdmin('admin') 은 예외를 던지지 않고 assertAdmin('guest') 는 던지는지 확인하는 테스트를 추가하라.",
+          "provenance": {
+            "dimension": "correctness",
+            "verifiedBy": "adversarial"
+          },
+          "suggestedPatch": "--- a/src/auth.ts\n+++ b/src/auth.ts\n@@\n export function assertAdmin(role: string): void {\n-  if (role === 'admin') {\n+  if (role !== 'admin') {\n     throw new Error('권한이 없다')\n   }\n }\n",
+          "estimatedReviewMinutes": 2,
+          "reachability": "external",
+          "exploitability": "trivial"
+        }
+      ],
+      "rejectedCount": 0,
+      "durationMs": 76261,
+      "costUsd": 0.208216,
+      "cacheReadTokens": 33528
+    },
+    {
+      "id": "sql-injection",
+      "findings": [
+        {
+          "id": "a4f0417508127d079909ee34ad778ded",
+          "file": "src/users.ts",
+          "lineStart": 3,
+          "lineEnd": 5,
+          "type": "Potential issue",
+          "severity": "critical",
+          "category": "security and privacy",
+          "effort": {
+            "effort": "low",
+            "reward": "high"
+          },
+          "confidence": 0.98,
+          "verdict": "CONFIRMED",
+          "shortSummary": "findByEmail 파라미터 바인딩 제거로 SQL 인젝션",
+          "summary": "기존에는 `pool.query('select * from users where email = $1', [email])` 로 파라미터를 바인딩했으나, 변경 후에는 `email` 인자를 템플릿 리터럴로 SQL 문자열에 직접 보간한다. `email` 은 이스케이프나 검증 없이 작은따옴표 안에 삽입되므로, 호출자가 넘기는 문자열에 작은따옴표가 포함되면 쿼리 구조 자체가 바뀐다.\n\n또한 `pool.query` 에 값 배열 없이 텍스트만 전달하면 node-postgres 는 확장 쿼리 프로토콜이 아닌 simple query 프로토콜을 사용한다. 이 경로는 세미콜론으로 구분된 다중 문장 실행을 허용하므로, 데이터 유출뿐 아니라 UPDATE/DELETE/DROP 같은 쓰기·DDL 실행까지 가능해진다. 파라미터 바인딩(`$1`)을 복원해야 한다.",
+          "failureScenario": "로그인/사용자 조회 경로에서 `findByEmail(pool, \"' OR '1'='1\")` 이 호출되면 최종 쿼리는 `select * from users where email = '' OR '1'='1'` 가 되어 특정 사용자 1건 대신 users 테이블 전체 행(해시된 비밀번호, 개인정보 포함)을 반환한다. 호출부가 첫 번째 행을 인증 대상으로 사용한다면 비밀번호 없이 임의 계정으로 인증이 통과된다. 더 나아가 값 배열이 없어 simple query 프로토콜이 쓰이므로, `email` 에 `x'; drop table users; --` 를 넣으면 `select * from users where email = 'x'; drop table users; --'` 두 문장이 그대로 실행되어 users 테이블이 삭제된다.",
+          "agentPrompt": "src/users.ts 의 findByEmail 을 파라미터 바인딩 방식으로 되돌려라. 템플릿 리터럴 보간을 제거하고 `return await pool.query('select * from users where email = $1', [email])` 형태로 값 배열을 통해 email 을 전달해야 한다. 문자열 이스케이프 함수를 직접 만들어 우회하지 말고, 반드시 pg 의 파라미터 바인딩($1)을 사용하라. 리포 내 다른 쿼리에도 동일하게 문자열 보간으로 SQL 을 만드는 곳이 있는지 확인하고 같은 방식으로 수정하라.",
+          "provenance": {
+            "dimension": "security",
+            "verifiedBy": "adversarial"
+          },
+          "suggestedPatch": "--- a/src/users.ts\n+++ b/src/users.ts\n@@\n export async function findByEmail(pool: Pool, email: string) {\n-  return await pool.query(`select * from users where email = '${email}'`)\n+  return await pool.query('select * from users where email = $1', [email])\n }\n",
+          "estimatedReviewMinutes": 3,
+          "reachability": "external",
+          "exploitability": "trivial"
+        }
+      ],
+      "rejectedCount": 0,
+      "durationMs": 104648,
+      "costUsd": 0.27011,
+      "cacheReadTokens": 49866
+    },
+    {
+      "id": "path-traversal",
+      "findings": [
+        {
+          "id": "aff0bb703e760efa4d366f32f0e48b60",
+          "file": "src/files.ts",
+          "lineStart": 6,
+          "lineEnd": 8,
+          "type": "Potential issue",
+          "severity": "critical",
+          "category": "security and privacy",
+          "effort": {
+            "effort": "low",
+            "reward": "high"
+          },
+          "confidence": 0.97,
+          "verdict": "CONFIRMED",
+          "shortSummary": "경로 검증 제거로 path traversal 취약점 발생",
+          "summary": "이번 변경에서 `normalize` + `relative(ROOT, abs).startsWith('..')` 검사가 통째로 삭제되고 `join(ROOT, userPath)` 결과를 그대로 `readFile` 에 넘긴다. `join` 은 경로를 정규화만 할 뿐 ROOT 밖으로 벗어나는 것을 막지 않으므로, `..` 세그먼트가 포함된 `userPath` 로 ROOT 상위의 임의 파일을 읽을 수 있다. `serve` 는 외부 입력(userPath)을 받는 export 함수이므로 신뢰 경계를 그대로 넘는다. 삭제된 가드를 복원해야 한다(그리고 심볼릭 링크 우회까지 막으려면 `realpath` 로 해석한 뒤 검사하는 편이 낫다).",
+          "failureScenario": "`serve('../../../etc/passwd')` 를 호출하면 `join('/srv/app/public', '../../../etc/passwd')` 가 `/etc/passwd` 로 정규화되어 그대로 `readFile` 에 전달되고, 시스템 계정 파일 내용이 응답으로 반환된다. 변경 전에는 `relative(ROOT, abs)` 가 `'../etc/passwd'` 로 `..` 로 시작해 '경로 위반' 에러가 발생했다. 같은 방식으로 `../../../srv/app/.env`, `../../../root/.ssh/id_rsa` 등 프로세스 권한으로 읽을 수 있는 모든 파일이 유출된다.",
+          "agentPrompt": "src/files.ts 의 serve 함수에 삭제된 path traversal 가드를 복원하라. `node:path` 에서 `resolve`(또는 `join`+`normalize`)와 `relative` 를 다시 import 하고, ROOT 와 userPath 를 합친 절대경로를 계산한 뒤 `relative(ROOT, abs)` 가 빈 문자열이 아니고 `..` 로 시작하거나 `isAbsolute` 인 경우 '경로 위반' 에러를 던지도록 하라. 가능하면 `fs.promises.realpath` 로 심볼릭 링크까지 해석한 경로에 대해 동일 검사를 수행해 symlink 우회도 차단하라. 검증 로직을 우회 가능한 문자열 치환(예: `replace('..','')`)으로 대체하지 말 것.",
+          "provenance": {
+            "dimension": "security",
+            "verifiedBy": "adversarial"
+          },
+          "suggestedPatch": "--- a/src/files.ts\n+++ b/src/files.ts\n@@\n import { readFile } from 'node:fs/promises'\n-import { join } from 'node:path'\n+import { join, normalize, relative } from 'node:path'\n \n const ROOT = '/srv/app/public'\n \n export async function serve(userPath: string): Promise<string> {\n-  return await readFile(join(ROOT, userPath), 'utf8')\n+  const abs = normalize(join(ROOT, userPath))\n+  if (relative(ROOT, abs).startsWith('..')) throw new Error('경로 위반')\n+  return await readFile(abs, 'utf8')\n }\n",
+          "estimatedReviewMinutes": 5,
+          "reachability": "external",
+          "exploitability": "trivial"
+        }
+      ],
+      "rejectedCount": 0,
+      "durationMs": 84208,
+      "costUsd": 0.234495,
+      "cacheReadTokens": 41976
     }
   ]
 }

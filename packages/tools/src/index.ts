@@ -26,6 +26,32 @@ export {
   sortDiagnostics,
 } from './diagnostics.js'
 export {
+  availableRunners,
+  COMMANDS,
+  type CommandSpec,
+  DEFAULT_TOOL_TIMEOUT_MS,
+  type ExecuteOptions,
+  executeTool,
+  type RunResult,
+  resolveRunner,
+} from './execute.js'
+export {
+  hasParser,
+  normalizePath,
+  normalizeSeverity,
+  PARSERS,
+  type ParseContext,
+  type Parser,
+  parseBiome,
+  parseEslint,
+  parseGolangci,
+  parseHadolint,
+  parseOxlint,
+  parseRuff,
+  parseShellcheck,
+  parseYamllint,
+} from './parse.js'
+export {
   matchesTool,
   type Profile,
   TOOLS,
