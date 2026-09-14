@@ -1,0 +1,204 @@
+import {
+  didNoWork,
+  type ProviderEvent,
+  REVIEW_TOOL_POLICY,
+  type ReviewUsage,
+  runClaude,
+} from '@veriqo/core'
+import {
+  type AgentVerdict,
+  BUILTIN_PROMPTS,
+  buildCheckPrompt,
+  CHECK_SCHEMA,
+  type PrContext,
+  toCheckResult,
+  validateCustomChecks,
+} from './agent.js'
+import { docstringsCheck } from './docstrings.js'
+import { type CheckResult, type CheckStatus, modeOf, type PreMergeConfig } from './types.js'
+
+/**
+ * pre-merge 체크를 실제로 돌린다 (ADR-0017).
+ *
+ * **한 체크의 실패가 나머지를 막지 않는다.** 체크는 서로 독립이고, 하나가
+ * 모델 오류로 죽었다고 나머지 판정을 버리면 사용자는 아무것도 못 본다.
+ * 실패한 체크는 `inconclusive` 로 남기고 **이유를 쓴다.**
+ */
+
+export type RunChecksOptions = {
+  cwd: string
+  config: PreMergeConfig
+  pr: PrContext
+  model?: string
+  effort?: string
+  executable?: string
+  /** 동시에 띄울 수. 기본 3 — 체크는 리뷰보다 가볍다 */
+  concurrency?: number
+  onProgress?: (line: string) => void
+}
+
+export type RunChecksResult = {
+  results: CheckResult[]
+  usage: ReviewUsage
+  /** 설정이 잘못돼 돌리지 못한 것 */
+  configIssues: string[]
+}
+
+const DEFAULT_CONCURRENCY = 3
+
+export async function runPreMergeChecks(opts: RunChecksOptions): Promise<RunChecksResult> {
+  const usage: ReviewUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0 }
+  const results: CheckResult[] = []
+  const configIssues: string[] = []
+
+  // docstrings 는 모델을 쓰지 않는다. **먼저 돌린다** — 값싸고, 실패해도
+  // 모델 호출을 낭비하지 않는다 (ADR-0005 의 값싼 경로 우선).
+  if (modeOf(opts.config.docstrings) !== 'off') {
+    results.push(docstringsCheck(opts.pr.files, opts.config.docstrings ?? {}))
+    opts.onProgress?.('docstrings 체크 완료')
+  }
+
+  type Job = { name: string; objective: string; instructions: string; allowBuild?: boolean }
+  const jobs: Job[] = []
+
+  for (const key of ['title', 'description', 'issue_assessment'] as const) {
+    const cfg = opts.config[key]
+    if (modeOf(cfg) === 'off') continue
+    const p = BUILTIN_PROMPTS[key]
+    const extra =
+      key === 'title' && opts.config.title?.requirements !== undefined
+        ? `\n\n추가 요건:\n${opts.config.title.requirements}`
+        : ''
+    jobs.push({ name: key, objective: p.objective, instructions: p.instructions + extra })
+  }
+
+  const custom = opts.config.custom_checks ?? []
+  // **설정 오류를 조용히 넘기지 않는다.** 돌리지 않았다는 사실과 이유를 남긴다.
+  for (const issue of validateCustomChecks(custom)) {
+    configIssues.push(`커스텀 체크 \`${issue.name}\`: ${issue.problem}`)
+  }
+  const badNames = new Set(validateCustomChecks(custom).map((i) => i.name))
+  for (const c of custom) {
+    if (modeOf(c) === 'off') continue
+    if (badNames.has(c.name.trim())) continue
+    jobs.push({
+      name: c.name.trim(),
+      objective: c.instructions.split('\n')[0] ?? c.name,
+      instructions: c.instructions,
+      ...(c.allowBuild === true ? { allowBuild: true } : {}),
+    })
+  }
+
+  const limit = Math.max(1, opts.concurrency ?? DEFAULT_CONCURRENCY)
+  for (let i = 0; i < jobs.length; i += limit) {
+    const batch = jobs.slice(i, i + limit)
+    const settled = await Promise.all(batch.map(async (job) => await runOne(job, opts, usage)))
+    results.push(...settled)
+  }
+
+  return { results, usage, configIssues }
+}
+
+type JobLike = { name: string; objective: string; instructions: string; allowBuild?: boolean }
+
+async function runOne(
+  job: JobLike,
+  opts: RunChecksOptions,
+  usage: ReviewUsage,
+): Promise<CheckResult> {
+  const mode = modeFor(job.name, opts.config)
+  const prompt = buildCheckPrompt({
+    objective: job.objective,
+    instructions: job.instructions,
+    pr: opts.pr,
+    ...(job.allowBuild === true ? { allowBuild: true } : {}),
+  })
+
+  try {
+    const handle = runClaude(prompt, {
+      cwd: opts.cwd,
+      // 체크도 **읽기 전용**이다. 리뷰와 같은 툴 락을 쓴다 (ADR-0010).
+      ...REVIEW_TOOL_POLICY,
+      jsonSchema: CHECK_SCHEMA,
+      ...(opts.model !== undefined ? { model: opts.model } : {}),
+      ...(opts.effort !== undefined ? { effort: opts.effort as never } : {}),
+      ...(opts.executable !== undefined ? { executable: opts.executable } : {}),
+    })
+
+    const result = await collectOne(handle)
+
+    // **판정보다 먼저 회계한다.** 오류로 끝난 호출도 돈은 나갔다.
+    usage.inputTokens += result?.usage?.inputTokens ?? 0
+    usage.outputTokens += result?.usage?.outputTokens ?? 0
+    usage.cacheReadTokens += result?.usage?.cacheReadInputTokens ?? 0
+    usage.costUsd += result?.costUsd ?? 0
+
+    if (result === undefined) return failed(job, mode, 'result 이벤트 없이 끝났다')
+    if (result.isError) return failed(job, mode, `claude 가 오류로 끝났다 (${result.subtype})`)
+    if (didNoWork(result)) return failed(job, mode, 'claude 가 아무 작업도 하지 않았다')
+
+    const parsed = parseVerdict(result.structuredOutput)
+    if (parsed === undefined) return failed(job, mode, '구조화 출력을 읽지 못했다')
+
+    opts.onProgress?.(`${job.name} 체크: ${parsed.status}`)
+    return toCheckResult(job.name, job.objective, parsed, mode)
+  } catch (e) {
+    // 한 체크의 실패가 나머지를 막지 않는다.
+    return failed(job, mode, e instanceof Error ? e.message : String(e))
+  }
+}
+
+/**
+ * 돌리지 못한 체크는 **`inconclusive`** 다.
+ *
+ * `error` 로 하면 모델 오류가 머지를 막고, `passed` 로 하면 검사하지 않은 것을
+ * 통과로 만든다. 둘 다 거짓이다.
+ */
+function failed(job: JobLike, _mode: string, reason: string): CheckResult {
+  return {
+    name: job.name,
+    objective: job.objective,
+    status: 'inconclusive' as CheckStatus,
+    explanation: `체크를 돌리지 못했다: ${reason}`,
+    resolution: '`@veriqo run pre-merge checks` 로 다시 돌릴 수 있다.',
+  }
+}
+
+function modeFor(name: string, config: PreMergeConfig) {
+  if (name === 'title') return modeOf(config.title)
+  if (name === 'description') return modeOf(config.description)
+  if (name === 'issue_assessment') return modeOf(config.issue_assessment)
+  const c = config.custom_checks?.find((x) => x.name.trim() === name)
+  return modeOf(c)
+}
+
+type ResultEvent = Extract<ProviderEvent, { type: 'result' }>
+
+async function collectOne(handle: ReturnType<typeof runClaude>): Promise<ResultEvent | undefined> {
+  let result: ResultEvent | undefined
+  for await (const ev of handle.events) {
+    if (ev.type === 'result') result = ev
+  }
+  return result
+}
+
+/**
+ * 구조화 출력을 판정으로 읽는다.
+ *
+ * **스키마를 믿지 않고 다시 본다.** `--json-schema` 가 대부분 지켜지지만,
+ * 어긋난 출력을 그대로 쓰면 `status` 가 undefined 인 체크 결과가 표에 뜬다.
+ */
+export function parseVerdict(raw: unknown): AgentVerdict | undefined {
+  if (raw === null || typeof raw !== 'object') return undefined
+  const o = raw as Record<string, unknown>
+  const status = o.status
+  if (status !== 'passed' && status !== 'violated' && status !== 'inconclusive') return undefined
+  if (typeof o.explanation !== 'string' || o.explanation.trim() === '') return undefined
+  return {
+    status,
+    explanation: o.explanation,
+    ...(typeof o.resolution === 'string' && o.resolution !== ''
+      ? { resolution: o.resolution }
+      : {}),
+  }
+}

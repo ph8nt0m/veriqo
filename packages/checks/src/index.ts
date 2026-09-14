@@ -31,6 +31,12 @@ export {
   holdMessage,
 } from './approval.js'
 export {
+  postMergeFrom,
+  preMergeFrom,
+  requestChangesEnabled,
+  requestedReviewersOnly,
+} from './config.js'
+export {
   type CoverageReport,
   coverage,
   DEFAULT_THRESHOLD,
@@ -73,6 +79,12 @@ export {
   renderChecks,
   summarize,
 } from './render.js'
+export {
+  parseVerdict,
+  type RunChecksOptions,
+  type RunChecksResult,
+  runPreMergeChecks,
+} from './run.js'
 export {
   BUILTIN_CHECKS,
   type BuiltinCheck,
