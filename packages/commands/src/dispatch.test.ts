@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { type CommandContext, type CommandResult, dispatch, type HandlerMap } from './dispatch.js'
+import { extractYamlFence } from './override.js'
 import { parseCommand } from './parse.js'
 import type { CommandSite } from './registry.js'
 
@@ -120,6 +121,36 @@ describe('디스패치', () => {
       },
     )
     expect(r?.reply).toContain('모델 실패')
+  })
+
+  it('설명의 configuration override 가 펜스를 핸들러에 넘긴다', async () => {
+    // 파서는 펜스를 지우고 명령을 찾는다. 핸들러는 **원문**에서 YAML 을 꺼낸다 —
+    // 둘이 같은 텍스트를 보면 명령을 찾거나 YAML 을 찾거나 하나만 된다.
+    const body = [
+      '이 PR 설명',
+      '',
+      '@veriqo configuration override',
+      '',
+      '```yaml',
+      'reviews:',
+      '  review_details: verbose',
+      '```',
+    ].join('\n')
+    let raw: string | undefined
+    const r = await dispatch(
+      parseCommand(body, { site: 'pr_description' }),
+      { ...base, site: 'pr_description', raw: body },
+      {
+        handlers: {
+          'configuration override': async (ctx) => {
+            raw = ctx.raw
+            return { acted: true, reply: '적용' }
+          },
+        },
+      },
+    )
+    expect(r?.reply).toBe('적용')
+    expect(extractYamlFence(raw ?? '')).toContain('review_details')
   })
 
   it('스레드 답글의 autofix 가 핸들러에 자리를 알린다', async () => {
