@@ -2,6 +2,7 @@
 import { parseArgs } from 'node:util'
 import { type HookFlags, hookCommand, type TrustFlags, trustCommand } from './admin-commands.js'
 import { type DaemonFlags, daemonCommand } from './daemon-command.js'
+import { type OrgWatchFlags, orgWatchCommand } from './org-watch-command.js'
 import { type PostFlags, postCommand } from './post-command.js'
 import { runPrCommand } from './pr-command-runner.js'
 import { formatError, type ReviewFlags, reviewCommand } from './review-command.js'
@@ -23,6 +24,7 @@ const USAGE = `veriqo — 로컬 코드 리뷰
   veriqo install-hook [옵션]    pre-push 훅을 설치한다 (기본 비차단)
   veriqo trust [리포] [옵션]    리포를 신뢰 목록에 넣는다
   veriqo watch [옵션]           열린 PR 을 폴링해 자동 리뷰한다
+  veriqo watch --org <조직>     조직 전체의 PR 을 감시한다
   veriqo daemon [옵션]          데몬 + 대시보드를 띄운다 (127.0.0.1 전용)
 
 스코프 (ADR-0003):
@@ -59,6 +61,10 @@ veriqo daemon 전용:
                          (기본: 번들된 대시보드. pnpm build:ui 로 만든다)
 
 veriqo watch 전용:
+  --org <조직>           조직 전체의 PR 을 감시한다 (리포를 미리 클론하지 않아도 된다)
+  --repo <이름>          --org 안에서 이 리포만. 여러 번 쓸 수 있다
+  --workspace <경로>     --org 의 클론 위치 (기본: 데이터 디렉터리/repos)
+  --max-per-cycle <n>    한 회차에 리뷰할 최대 PR 수 (기본 5)
   --interval <초>        폴링 간격 (기본 60)
   --no-commands          @veriqo 명령 감지를 끈다 (기본: 켜짐)
   --once                 한 번만 돌고 끝낸다 (cron 에서 쓴다)
@@ -122,6 +128,10 @@ async function main(argv: string[]): Promise<number> {
         'no-verify': { type: 'boolean' },
         'no-static-analysis': { type: 'boolean' },
         'no-commands': { type: 'boolean' },
+        org: { type: 'string' },
+        repo: { type: 'string', multiple: true },
+        workspace: { type: 'string' },
+        'max-per-cycle': { type: 'string' },
         cwd: { type: 'string' },
         'fail-on': { type: 'string' },
         strictness: { type: 'string' },
@@ -213,6 +223,48 @@ async function main(argv: string[]): Promise<number> {
       dFlags.port = n
     }
     return await daemonCommand(dFlags, io)
+  }
+
+  if (command === 'watch' && typeof v.org === 'string') {
+    // 조직 모드. 로컬 원격이 아니라 조직에서 리포를 찾는다.
+    const oFlags: OrgWatchFlags = { org: v.org }
+    if (flags.dryRun === true) oFlags.dryRun = true
+    if (v.once === true) oFlags.once = true
+    if (v['include-draft'] === true) oFlags.includeDraft = true
+    if (v['include-bots'] === true) oFlags.includeBots = true
+    if (v['no-commands'] === true) oFlags.noCommands = true
+    if (typeof v.workspace === 'string') oFlags.workspace = v.workspace
+    if (Array.isArray(v.repo)) {
+      oFlags.onlyRepos = v.repo.filter((r): r is string => typeof r === 'string')
+    }
+    if (Array.isArray(v.author)) {
+      oFlags.onlyAuthors = v.author.filter((a): a is string => typeof a === 'string')
+    }
+    if (typeof v.interval === 'string') {
+      const n = Number.parseInt(v.interval, 10)
+      if (!Number.isInteger(n) || n < 5) {
+        process.stderr.write(`--interval 은 5 이상의 정수여야 한다: ${v.interval}\n`)
+        return 2
+      }
+      oFlags.intervalSeconds = n
+    }
+    if (typeof v['max-per-cycle'] === 'string') {
+      const n = Number.parseInt(v['max-per-cycle'], 10)
+      if (!Number.isInteger(n) || n < 1) {
+        process.stderr.write(`--max-per-cycle 은 1 이상이어야 한다: ${v['max-per-cycle']}\n`)
+        return 2
+      }
+      oFlags.maxPerCycle = n
+    }
+    const failOnO = v['fail-on']
+    if (typeof failOnO === 'string') {
+      if (!['critical', 'major', 'minor'].includes(failOnO)) {
+        process.stderr.write(`--fail-on 은 critical | major | minor 여야 한다: ${failOnO}\n`)
+        return 2
+      }
+      oFlags.failOn = failOnO as 'critical' | 'major' | 'minor'
+    }
+    return await orgWatchCommand(oFlags, io)
   }
 
   if (command === 'watch') {

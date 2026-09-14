@@ -224,6 +224,17 @@ export {
   parsePrUrl,
 } from './scm/github.js'
 export {
+  listOrgOpenPrs,
+  listOrgRepos,
+  OrgError,
+  type OrgPr,
+  type OrgRepo,
+  SEARCH_PAGE,
+  type SearchNode,
+  toOrgPrs,
+  validateOrg,
+} from './scm/org.js'
+export {
   buildSuggestion,
   patchApplies,
   patchToSuggestion,
@@ -267,6 +278,15 @@ export {
   togglesFrom,
   type WalkthroughData,
 } from './scm/walkthrough.js'
+export {
+  baseRefFor,
+  defaultWorkspaceRoot,
+  ensureRepo,
+  PR_REF_PREFIX,
+  preparePr,
+  repoDir,
+  type WorkspaceOptions,
+} from './scm/workspace.js'
 export {
   applyFilter,
   axesOf,

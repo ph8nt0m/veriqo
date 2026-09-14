@@ -41,6 +41,13 @@ export type PostFlags = {
   /** 이 severity 이상이면 체크를 failure 로 만든다 */
   failOn?: 'critical' | 'major' | 'minor'
   cwd?: string
+  /**
+   * 스코프의 base 를 직접 지정한다.
+   *
+   * 조직 모드에서 쓴다. 관리 클론에서는 로컬 `main` 이 낡아 merge-base 가 너무
+   * 뒤로 가고, 그러면 diff 에 남의 커밋이 섞인다 — `origin/main` 을 넘긴다.
+   */
+  baseOverride?: string
 }
 
 /** `owner/repo` 를 리포 식별자에서 뽑는다. `github.com/owner/repo` 형태다 */
@@ -83,7 +90,7 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
       cwd: root,
       repoId,
       // PR 리뷰는 base 와의 merge-base 부터 본다 (ADR-0003).
-      scope: { base: meta.baseRef },
+      scope: { base: flags.baseOverride ?? meta.baseRef },
       config: config.config,
       ...(flags.force === true ? { force: true } : {}),
       ...(flags.noVerify === true ? { verify: false } : {}),
