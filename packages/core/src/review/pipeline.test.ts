@@ -160,7 +160,12 @@ describe('리뷰 파이프라인', () => {
 
   it('force 재리뷰에서 사라진 finding 이 부활하지 않는다', async () => {
     const cwd = await repoWithChange()
-    const two = await fakeClaude([CANDIDATE, { ...CANDIDATE, snippet: '두 번째 결함' }])
+    // 차원 간 병합에 걸리지 않게 **실제로 다른 위치**의 결함을 쓴다.
+    // 같은 파일·범위·category 면 병합이 하나로 접는다 (의도된 동작).
+    const two = await fakeClaude([
+      CANDIDATE,
+      { ...CANDIDATE, snippet: '두 번째 결함', lineStart: 40, lineEnd: 40 },
+    ])
     const one = await fakeClaude([CANDIDATE])
 
     const first = await run(two, cwd)

@@ -32,6 +32,7 @@ export {
   type FinishInput,
   findByKey,
   findReusable,
+  findReviewById,
   finishReview,
   isDismissed,
   type NewFinding,

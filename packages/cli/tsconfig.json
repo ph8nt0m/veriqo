@@ -1,11 +1,25 @@
 {
   "extends": "../../tsconfig.base.json",
-  "compilerOptions": { "rootDir": "src", "outDir": "dist" },
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist"
+  },
   "include": ["src/**/*"],
   "references": [
-    { "path": "../core" },
-    { "path": "../config" },
-    { "path": "../store" },
-    { "path": "../commands" }
+    {
+      "path": "../core"
+    },
+    {
+      "path": "../config"
+    },
+    {
+      "path": "../store"
+    },
+    {
+      "path": "../commands"
+    },
+    {
+      "path": "../daemon"
+    }
   ]
 }

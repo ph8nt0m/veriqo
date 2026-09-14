@@ -265,12 +265,35 @@ export {
   type WalkthroughData,
 } from './scm/walkthrough.js'
 export {
+  applyFilter,
+  axesOf,
+  type DriverStatus,
+  type FindingAxes,
+  type MergeReadiness,
+  mergeReadiness,
+  producedFindings,
+  type ReadinessBand,
+  type ReadinessConfidence,
+  type ReadinessDriver,
+  type ReadinessInput,
+  RUN_STATUS_LABEL,
+  type RunStatus,
+  SECTION_HINT,
+  SECTION_LABEL,
+  severityBuckets,
+  TRIAGE_ORDER,
+  type Triaged,
+  type TriageSection,
+  triage,
+  type ViewableFinding,
+  type ViewFilter,
+} from './triage.js'
+export {
   RISKY_REPO_FILES,
   scanRiskyFiles,
   type TrustFinding,
   trustWarning,
 } from './trust.js'
-
 export {
   CLUSTER_THRESHOLD,
   CLUSTER_WINDOW_MS,

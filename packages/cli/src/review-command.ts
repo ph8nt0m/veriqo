@@ -17,6 +17,7 @@ import {
 } from '@veriqo/core'
 import { closeDb, openDb, upsertRepo } from '@veriqo/store'
 import { trustStateOf } from './admin-commands.js'
+import { delegateReview } from './daemon-command.js'
 
 /**
  * `veriqo review` (ADR-0003 · 0007).
@@ -90,6 +91,8 @@ function progressLine(e: ProgressEvent): string | undefined {
     case 'skipped':
       // 리뷰가 안 돈 것과 결함이 없는 것은 다르다 (ADR-0020).
       return `리뷰를 건너뛴다: ${e.reason}`
+    case 'merged':
+      return `차원 간 중복 ${e.count}개를 접었다`
     case 'gated':
       return e.held === 0 ? undefined : `게이트: ${e.posted}개 게시, ${e.held}개 보류`
     case 'analysis':
@@ -145,6 +148,48 @@ export async function reviewCommand(flags: ReviewFlags, io: CommandIo): Promise<
   }
 
   const toolCounts = new Map<string, number>()
+
+  // 데몬이 떠 있으면 위임한다. **사용자에게 데몬 존재 여부가 보이지 않아야 한다**
+  // (ADR-0012) — 위임에 실패하면 조용히 인프로세스로 떨어진다.
+  // dryRun·JSON 출력은 위임하지 않는다: 부작용 없는 모드이고 출력 형식이 다르다.
+  if (flags.dryRun !== true && flags.json !== true) {
+    const delegated = await delegateReview(
+      {
+        cwd: root,
+        scope,
+        ...(flags.force === true ? { force: true } : {}),
+        ...(flags.noVerify === true ? { verify: false } : {}),
+        ...(flags.noStaticAnalysis === true ? { staticAnalysis: false } : {}),
+        ...(flags.noSkipRules === true ? { noSkipRules: true } : {}),
+        ...(flags.concurrency !== undefined ? { concurrency: flags.concurrency } : {}),
+        ...(flags.dimensions !== undefined
+          ? { dimensions: parseDimensions(flags.dimensions) }
+          : {}),
+        ...(flags.model !== undefined ? { model: flags.model } : {}),
+        ...(parseEffort(flags.effort) !== undefined ? { effort: parseEffort(flags.effort) } : {}),
+        ...(flags.strictness !== undefined || flags.minConfidence !== undefined
+          ? {
+              gate: {
+                ...(flags.strictness !== undefined ? { strictness: flags.strictness } : {}),
+                ...(flags.minConfidence !== undefined
+                  ? { minConfidence: flags.minConfidence }
+                  : {}),
+              },
+            }
+          : {}),
+      },
+      (l) => io.stderr(l),
+    )
+    if (delegated.delegated) {
+      const b = delegated.body as { findings?: number; held?: number; skipped?: string }
+      io.stdout(
+        b.skipped !== undefined
+          ? `리뷰를 건너뛰었다: ${b.skipped}`
+          : `finding ${b.findings ?? 0}개 (보류 ${b.held ?? 0}개) — 데몬에서 실행했다`,
+      )
+      return 0
+    }
+  }
 
   // dryRun 은 DB 를 열지 않는다 — 부작용 없이 프롬프트만 보려는 모드다.
   const db = flags.dryRun === true ? undefined : openDb()

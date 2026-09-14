@@ -16,14 +16,16 @@
     "dist"
   ],
   "dependencies": {
-    "@veriqo/core": "workspace:*",
-    "@veriqo/config": "workspace:*",
-    "@veriqo/store": "workspace:*",
-    "@veriqo/commands": "workspace:*",
+    "@hono/node-server": "^2.1.1",
     "@veriqo/checks": "workspace:*",
-    "@veriqo/touches": "workspace:*",
+    "@veriqo/commands": "workspace:*",
+    "@veriqo/config": "workspace:*",
+    "@veriqo/core": "workspace:*",
     "@veriqo/issues": "workspace:*",
     "@veriqo/security": "workspace:*",
-    "@veriqo/tools": "workspace:*"
+    "@veriqo/store": "workspace:*",
+    "@veriqo/tools": "workspace:*",
+    "@veriqo/touches": "workspace:*",
+    "hono": "^4.13.7"
   }
 }

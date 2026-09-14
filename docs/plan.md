@@ -713,7 +713,46 @@ diff 는 모델 제공자로 나가는데 마스킹이 **구현되어 있지 않
 정상이지만 느린 취소 경로가 항상 타임아웃으로 보였다. 회귀 테스트로 취소가
 에스컬레이션 한도 안에 끝나는 것을 단정한다. 전체 스위트 3회 연속 통과 확인.
 
-**남은 것**: 데몬(Hono·SSE·포트 자동 할당) · CLI→데몬 위임 · 대시보드 티어 A.
+### 진행 4차: 데몬 + triage 판단 계층
+
+`core/src/triage.ts` · `packages/daemon/src/{discovery,server,views}.ts` ·
+`cli/src/daemon-command.ts`, **누적 823 테스트**
+
+**판단 계층을 먼저 만들었다** (`triage.ts`). 대시보드 UI 없이도 API 로 읽을 수
+있고, 의미론이 틀리기 쉬운 부분이 전부 여기 있다:
+- **merge readiness ≠ mergeability.** 전자는 "머지해야 하는가", 후자는 "머지가
+  성공하겠는가". `mergeability` 를 계산하지 않는다 — 체크·충돌은 SCM 이 안다.
+- **confidence 는 변경이 아니라 주장을 수식한다.** low-confidence "Ready" 는
+  "판단할 근거를 못 봤다"는 뜻이므로 **증거의 부재로 취급**한다. 게이트 보류가
+  많거나 정적분석이 안 돌면 Ready 여도 confidence 가 내려가고, rationale 이
+  "diff 를 직접 읽으라"고 말한다.
+- **PLAUSIBLE 은 severity 와 무관하게 `pending`** 이다 — "고쳐라"가 아니라
+  "확인하라". 이것이 pending 섹션의 존재 이유다.
+- **`success` 가 아닌 런은 밴드를 매길 근거가 없다.** rationale 이 "이 화면은
+  문제 없음이 아니라 아무것도 말해주지 않았다"고 명시한다.
+- **필터는 severity 하나뿐이다** (research/04 정정 C). category·type·effort 는
+  읽는 라벨이며 필터가 아니다. 알 수 없는 severity 값은 무시한다 — 필터가 조용히
+  전부를 걸러내면 빈 화면을 결함 없음으로 읽는다.
+- drivers 는 이 스냅샷에서 전부 `open` 이다. `addressed`·`superseded` 는 스냅샷
+  비교(P16)가 채운다 — 여기서 추측하지 않는다.
+
+**데몬**: Hono · `127.0.0.1` 전용 · 포트 7391 자동 증가 · SSE · CSRF 토큰 +
+Origin 검증. `--host` 로 바인딩을 넓히는 것은 **인증 없이 거부한다.**
+죽은 데몬의 기록을 믿지 않고 지운다. 토큰 파일은 `0600` 이다.
+
+### 실측이 잡은 버그 2개
+
+1. **`--dimension` 이 데몬 경유 시 조용히 무시됐다.** 위임 본문이 `cwd`·`force`
+   만 담고 있어서 6차원이 전부 돌았다. **데몬 존재 여부가 사용자에게 보이면 안
+   된다**(ADR-0012)는 원칙 위반이다 — 같은 플래그가 데몬 유무로 다르게 동작했다.
+   → `/api/review` 가 CLI 플래그 전부를 받고 위임이 전부 넘긴다.
+2. **차원 간 중복이 대시보드에 두 번 떴다.** `findingId` 가 스니펫 해시라서
+   correctness 와 security 가 같은 off-by-one 을 다른 스니펫으로 지적하면 id 가
+   달라 둘 다 살아남았다. → `mergeAcrossDimensions` (같은 파일·겹치는 범위·같은
+   category). 보수적으로 접고, 남기는 쪽은 확신이 높은 것이며, **어느 차원들이
+   봤는지 provenance 에 기록한다** — 잃으면 차원별 정밀도를 측정할 수 없다.
+
+**남은 것**: 대시보드 티어 A 의 React SPA (API·판단 계층은 완료).
 
 > **여기서 멈춰도 충분히 쓸 수 있다** — CodeRabbit 대체가 성립한다.
 

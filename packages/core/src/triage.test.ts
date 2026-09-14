@@ -1,0 +1,234 @@
+import { describe, expect, it } from 'vitest'
+import type { Finding, Severity } from './finding.js'
+import {
+  applyFilter,
+  axesOf,
+  mergeReadiness,
+  producedFindings,
+  RUN_STATUS_LABEL,
+  type RunStatus,
+  SECTION_HINT,
+  severityBuckets,
+  TRIAGE_ORDER,
+  triage,
+} from './triage.js'
+
+const finding = (over: Partial<Finding> = {}): Finding => ({
+  id: 'f1',
+  file: 'src/a.ts',
+  lineStart: 10,
+  lineEnd: 10,
+  type: 'Potential issue',
+  severity: 'major',
+  category: 'functional correctness',
+  effort: { effort: 'low', reward: 'high' },
+  confidence: 0.9,
+  verdict: 'CONFIRMED',
+  shortSummary: '요약',
+  summary: 'summary',
+  failureScenario: 'fs',
+  agentPrompt: 'ap',
+  provenance: { dimension: 'correctness' },
+  ...over,
+})
+
+describe('4축은 읽는 라벨이다', () => {
+  it('네 축을 뽑는다', () => {
+    const a = axesOf(finding())
+    expect(a.type).toBe('Potential issue')
+    expect(a.severity).toBe('major')
+    expect(a.category).toBe('functional correctness')
+    expect(a.effort).toEqual({ effort: 'low', reward: 'high' })
+  })
+})
+
+describe('triage 4섹션', () => {
+  it('severity 순서가 아니라 triage 순서다', () => {
+    expect(TRIAGE_ORDER).toEqual(['blockers', 'highPriority', 'pending', 'advisory'])
+  })
+
+  it('critical 은 blockers 다', () => {
+    const t = triage([finding({ severity: 'critical' })])
+    expect(t.blockers).toHaveLength(1)
+  })
+
+  it('major 는 highPriority 다', () => {
+    expect(triage([finding({ severity: 'major' })]).highPriority).toHaveLength(1)
+  })
+
+  it('minor 이하는 advisory 다', () => {
+    const t = triage([finding({ severity: 'minor' }), finding({ severity: 'info' })])
+    expect(t.advisory).toHaveLength(2)
+  })
+
+  it('PLAUSIBLE 은 severity 와 무관하게 pending 이다', () => {
+    // 검증이 실행 경로를 확정하지 못했으므로 "고쳐라"가 아니라 "확인하라"다.
+    const t = triage([
+      finding({ id: 'a', severity: 'critical', verdict: 'PLAUSIBLE' }),
+      finding({ id: 'b', severity: 'minor', verdict: 'PLAUSIBLE' }),
+    ])
+    expect(t.pending).toHaveLength(2)
+    expect(t.blockers).toHaveLength(0)
+    expect(t.advisory).toHaveLength(0)
+  })
+
+  it('pending 의 설명이 "작업이 아니다"를 말한다', () => {
+    expect(SECTION_HINT.pending).toContain('확인 대상')
+  })
+
+  it('하나도 잃지 않는다', () => {
+    const fs = [
+      finding({ id: '1', severity: 'critical' }),
+      finding({ id: '2', severity: 'major' }),
+      finding({ id: '3', severity: 'minor', verdict: 'PLAUSIBLE' }),
+      finding({ id: '4', severity: 'trivial' }),
+    ]
+    const t = triage(fs)
+    const total = TRIAGE_ORDER.reduce((n, k) => n + t[k].length, 0)
+    expect(total).toBe(fs.length)
+  })
+
+  it('섹션 안에서 severity → 확신 순으로 정렬한다', () => {
+    const t = triage([
+      finding({ id: 'low', severity: 'minor', confidence: 0.5 }),
+      finding({ id: 'high', severity: 'minor', confidence: 0.95 }),
+    ])
+    expect(t.advisory.map((f) => f.id)).toEqual(['high', 'low'])
+  })
+})
+
+describe('런 결과 5상태', () => {
+  it('success 만 findings 를 생산한다', () => {
+    expect(producedFindings('success')).toBe(true)
+    for (const s of ['skipped', 'error', 'rate_limited', 'cancelled'] as RunStatus[]) {
+      expect(producedFindings(s), s).toBe(false)
+    }
+  })
+
+  it('다섯 상태 모두 라벨이 있다', () => {
+    for (const s of ['success', 'skipped', 'error', 'rate_limited', 'cancelled'] as RunStatus[]) {
+      expect(RUN_STATUS_LABEL[s].length, s).toBeGreaterThan(0)
+    }
+  })
+})
+
+describe('merge readiness', () => {
+  it('결함이 없고 근거가 충분하면 Ready · high', () => {
+    const r = mergeReadiness({ findings: [], runStatus: 'success', toolsRan: 2 })
+    expect(r.band).toBe('Ready')
+    expect(r.confidence).toBe('high')
+  })
+
+  it('critical 이 있으면 Blocked', () => {
+    const r = mergeReadiness({
+      findings: [finding({ severity: 'critical' })],
+      runStatus: 'success',
+      toolsRan: 1,
+    })
+    expect(r.band).toBe('Blocked')
+    expect(r.rationale).toContain('critical 1개')
+  })
+
+  it('major 2개 이상이면 Risky', () => {
+    const fs = [finding({ id: 'a' }), finding({ id: 'b' })]
+    expect(mergeReadiness({ findings: fs, runStatus: 'success', toolsRan: 1 }).band).toBe('Risky')
+  })
+
+  it('major 1개면 Caution', () => {
+    expect(mergeReadiness({ findings: [finding()], runStatus: 'success', toolsRan: 1 }).band).toBe(
+      'Caution',
+    )
+  })
+
+  it('낮은 severity 만 있어도 Ready 가 아니다', () => {
+    expect(
+      mergeReadiness({
+        findings: [finding({ severity: 'minor' })],
+        runStatus: 'success',
+        toolsRan: 1,
+      }).band,
+    ).toBe('Caution')
+  })
+
+  it('런이 실패하면 근거가 없으므로 low confidence 다', () => {
+    // 조용한 화면을 좋은 소식으로 읽지 않게 한다.
+    for (const s of ['skipped', 'error', 'rate_limited', 'cancelled'] as RunStatus[]) {
+      const r = mergeReadiness({ findings: [], runStatus: s })
+      expect(r.confidence, s).toBe('low')
+      expect(r.rationale, s).toContain('아무것도 말해주지 않았다')
+    }
+  })
+
+  it('confidence 는 주장을 수식한다 — 근거가 얕으면 Ready 도 low 다', () => {
+    const r = mergeReadiness({ findings: [], runStatus: 'success', heldCount: 3, toolsRan: 0 })
+    expect(r.band).toBe('Ready')
+    expect(r.confidence).toBe('low')
+    expect(r.rationale).toContain('직접 읽으라')
+  })
+
+  it('정적분석이 안 돌면 confidence 가 내려간다', () => {
+    const r = mergeReadiness({ findings: [], runStatus: 'success', toolsRan: 0 })
+    expect(r.confidence).toBe('medium')
+  })
+
+  it('drivers 는 이 스냅샷에서 전부 open 이다', () => {
+    // addressed·superseded 는 스냅샷 비교가 채운다 — 여기서 추측하지 않는다.
+    const r = mergeReadiness({ findings: [finding()], runStatus: 'success', toolsRan: 1 })
+    expect(r.drivers).toHaveLength(1)
+    expect(r.drivers[0]?.status).toBe('open')
+    expect(r.drivers[0]?.findingId).toBe('f1')
+  })
+
+  it('driver severity 는 3값으로 좁힌다', () => {
+    const r = mergeReadiness({
+      findings: [finding({ severity: 'trivial' }), finding({ id: 'b', severity: 'info' })],
+      runStatus: 'success',
+      toolsRan: 1,
+    })
+    expect(r.drivers.every((d) => ['critical', 'major', 'minor'].includes(d.severity))).toBe(true)
+  })
+})
+
+describe('필터는 severity 하나뿐', () => {
+  const fs = [finding({ id: 'a', severity: 'critical' }), finding({ id: 'b', severity: 'minor' })]
+
+  it('severity 한 버킷만 본다', () => {
+    expect(applyFilter(fs, { severity: 'critical' }).map((f) => f.id)).toEqual(['a'])
+  })
+
+  it('필터가 없으면 전부 본다', () => {
+    expect(applyFilter(fs)).toHaveLength(2)
+  })
+
+  it('resolved 를 숨긴다', () => {
+    const withResolved = [{ ...finding({ id: 'r' }), resolved: true }, finding({ id: 'o' })]
+    expect(applyFilter(withResolved, { hideResolved: true }).map((f) => f.id)).toEqual(['o'])
+  })
+
+  it('outdated 를 숨긴다', () => {
+    const withOutdated = [{ ...finding({ id: 'x' }), outdated: true }, finding({ id: 'y' })]
+    expect(applyFilter(withOutdated, { hideOutdated: true }).map((f) => f.id)).toEqual(['y'])
+  })
+
+  it('severity 버킷에 개수를 붙인다', () => {
+    const buckets = severityBuckets(fs)
+    expect(buckets).toEqual([
+      { severity: 'critical', count: 1 },
+      { severity: 'minor', count: 1 },
+    ])
+  })
+
+  it('0개인 버킷은 내지 않는다', () => {
+    expect(severityBuckets([finding({ severity: 'major' })])).toEqual([
+      { severity: 'major', count: 1 },
+    ])
+  })
+
+  it('버킷 순서가 severity 내림차순이다', () => {
+    const order = severityBuckets([
+      finding({ id: '1', severity: 'info' }),
+      finding({ id: '2', severity: 'critical' }),
+    ]).map((b) => b.severity as Severity)
+    expect(order).toEqual(['critical', 'info'])
+  })
+})

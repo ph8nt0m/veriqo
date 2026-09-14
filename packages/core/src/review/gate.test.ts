@@ -6,6 +6,7 @@ import {
   DEFAULT_STRICTNESS,
   formatHeld,
   isBotAuthor,
+  mergeAcrossDimensions,
   skipReason,
   thresholdsFor,
 } from './gate.js'
@@ -183,5 +184,86 @@ describe('봇 작성자 판정', () => {
   it('사람을 봇으로 보지 않는다', () => {
     expect(isBotAuthor('ph8nt0m')).toBe(false)
     expect(isBotAuthor('robotnik')).toBe(false)
+  })
+})
+
+describe('차원 간 중복 병합', () => {
+  it('같은 파일·범위·category 를 접는다', () => {
+    // 실측: correctness 와 security 가 같은 off-by-one 을 각각 보고해
+    // 대시보드에 두 번 떴다. id 는 스니펫 해시라서 달랐다.
+    const { merged, mergedCount } = mergeAcrossDimensions([
+      finding({
+        id: 'a',
+        lineStart: 3,
+        lineEnd: 3,
+        confidence: 0.8,
+        provenance: { dimension: 'correctness' },
+      }),
+      finding({
+        id: 'b',
+        lineStart: 3,
+        lineEnd: 4,
+        confidence: 0.95,
+        provenance: { dimension: 'security' },
+      }),
+    ])
+    expect(merged).toHaveLength(1)
+    expect(mergedCount).toBe(1)
+    // 확신이 높은 쪽을 남긴다
+    expect(merged[0]?.id).toBe('b')
+    // 어느 차원들이 봤는지 기록한다 — 차원별 정밀도를 측정하려면 필요하다
+    expect(merged[0]?.provenance.dimension).toBe('correctness+security')
+  })
+
+  it('category 가 다르면 접지 않는다', () => {
+    const { merged } = mergeAcrossDimensions([
+      finding({ id: 'a', category: 'functional correctness' }),
+      finding({ id: 'b', category: 'security and privacy' }),
+    ])
+    expect(merged).toHaveLength(2)
+  })
+
+  it('범위가 겹치지 않으면 접지 않는다', () => {
+    const { merged } = mergeAcrossDimensions([
+      finding({ id: 'a', lineStart: 1, lineEnd: 2 }),
+      finding({ id: 'b', lineStart: 50, lineEnd: 51 }),
+    ])
+    expect(merged).toHaveLength(2)
+  })
+
+  it('다른 파일이면 접지 않는다', () => {
+    const { merged } = mergeAcrossDimensions([
+      finding({ id: 'a', file: 'a.ts' }),
+      finding({ id: 'b', file: 'b.ts' }),
+    ])
+    expect(merged).toHaveLength(2)
+  })
+
+  it('두 차원이 독립적으로 봤으면 확신을 올린다', () => {
+    const { merged } = mergeAcrossDimensions([
+      finding({ id: 'a', confidence: 0.6, provenance: { dimension: 'correctness' } }),
+      finding({ id: 'b', confidence: 0.9, provenance: { dimension: 'blast-radius' } }),
+    ])
+    expect(merged[0]?.confidence).toBe(0.9)
+  })
+
+  it('빈 입력을 다룬다', () => {
+    expect(mergeAcrossDimensions([])).toEqual({ merged: [], mergedCount: 0 })
+  })
+
+  it('접을 것이 없으면 개수가 0 이다', () => {
+    expect(mergeAcrossDimensions([finding()]).mergedCount).toBe(0)
+  })
+
+  it('차원 이름을 정렬해 결정론적으로 만든다', () => {
+    const a = mergeAcrossDimensions([
+      finding({ id: '1', provenance: { dimension: 'security' } }),
+      finding({ id: '2', confidence: 0.99, provenance: { dimension: 'correctness' } }),
+    ])
+    const b = mergeAcrossDimensions([
+      finding({ id: '2', confidence: 0.99, provenance: { dimension: 'correctness' } }),
+      finding({ id: '1', provenance: { dimension: 'security' } }),
+    ])
+    expect(a.merged[0]?.provenance.dimension).toBe(b.merged[0]?.provenance.dimension)
   })
 })

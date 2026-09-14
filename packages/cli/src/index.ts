@@ -12,6 +12,12 @@ export {
   trustCommand,
   trustStateOf,
 } from './admin-commands.js'
+export {
+  type DaemonFlags,
+  type DelegateResult,
+  daemonCommand,
+  delegateReview,
+} from './daemon-command.js'
 export { ownerRepoFrom, type PostFlags, postCommand } from './post-command.js'
 export {
   type CommandIo,

@@ -38,7 +38,13 @@ import { REVIEW_TOOL_POLICY, runClaude } from '../provider/claude.js'
 import { didNoWork, type ProviderEvent } from '../provider/events.js'
 import type { WalkthroughData } from '../scm/walkthrough.js'
 import { runStaticAnalysis } from './analyze.js'
-import { applyGate, type GateConfig, type HeldFinding, skipReason } from './gate.js'
+import {
+  applyGate,
+  type GateConfig,
+  type HeldFinding,
+  mergeAcrossDimensions,
+  skipReason,
+} from './gate.js'
 import { languageInstruction } from './language.js'
 import { Semaphore } from './pool.js'
 import { parseReviewOutput, REVIEW_OUTPUT_SCHEMA, toFinding } from './schema.js'
@@ -130,6 +136,7 @@ export type ProgressEvent =
   | { kind: 'dimension_done'; dimension: Dimension; findings: number; rejected: number }
   | { kind: 'masked'; line: string }
   | { kind: 'skipped'; reason: string }
+  | { kind: 'merged'; count: number }
   | { kind: 'gated'; posted: number; held: number }
   | { kind: 'walkthrough_done'; sections: number }
   | { kind: 'analysis'; line: string }
@@ -685,9 +692,15 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     rejectedTotal = schemaRejected + verifyRejected
     confirmed = collected.filter((f) => f.verdict === 'CONFIRMED').length
 
+    // 차원 간 중복을 먼저 접는다 (ADR-0004 Stage 3). id 는 스니펫 해시라서
+    // 두 차원이 같은 결함을 다른 스니펫으로 지적하면 둘 다 살아남는다 —
+    // 실측으로 대시보드에 같은 off-by-one 이 두 번 뜨는 것을 확인했다.
+    const { merged, mergedCount } = mergeAcrossDimensions(collected)
+    if (mergedCount > 0) req.onProgress?.({ kind: 'merged', count: mergedCount })
+
     // 게시 게이트 (ADR-0009 §4). **게이트는 버리고 profile 은 재배치한다** —
     // 여기서 보류한 것은 워크스루의 접힌 섹션에도 나오지 않는다.
-    const gated = applyGate(collected, {
+    const gated = applyGate(merged, {
       ...req.gate,
       // 검증을 껐으면 전부 PLAUSIBLE 이므로 PLAUSIBLE 보류를 적용할 수 없다.
       verificationRan: verifyEnabled,

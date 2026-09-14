@@ -109,6 +109,11 @@ export function cancelStaleRunning(db: Db, olderThanSeconds: number): number {
   return res.changes
 }
 
+/** id 로 리뷰 행을 찾는다. 대시보드 상세 화면이 쓴다 */
+export function findReviewById(db: Db, id: number): ReviewRow | undefined {
+  return db.select().from(reviews).where(eq(reviews.id, id)).get()
+}
+
 /** reviewKey 로 리뷰 행을 찾는다. 상태를 가리지 않는다 (findReusable 은 success 만 본다) */
 export function findByKey(db: Db, reviewKey: string): ReviewRow | undefined {
   return db.select().from(reviews).where(eq(reviews.reviewKey, reviewKey)).get()

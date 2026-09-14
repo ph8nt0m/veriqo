@@ -117,6 +117,60 @@ export function applyGate(findings: readonly Finding[], config: GateConfig = {})
   return { post, held }
 }
 
+/**
+ * 차원 간 중복 병합 (ADR-0004 Stage 3).
+ *
+ * `findingId` 는 스니펫 해시를 쓰므로, 두 차원이 **같은 결함을 다른 스니펫으로**
+ * 지적하면 id 가 달라 중복이 살아남는다. 실측으로 확인했다: correctness 와
+ * security 가 같은 off-by-one 을 각각 보고해 대시보드에 두 번 떴다.
+ *
+ * 보수적으로 병합한다 — 애매하면 남긴다. 진짜 별개 결함을 합치면 하나를 잃는다:
+ * - 같은 파일
+ * - 라인 범위가 겹친다
+ * - 같은 category
+ *
+ * 남기는 쪽은 **확신이 높은 것**이고, 병합된 차원을 provenance 에 기록한다 —
+ * 어느 차원이 찾았는지를 잃으면 차원별 정밀도를 측정할 수 없다.
+ */
+export function mergeAcrossDimensions(findings: readonly Finding[]): {
+  merged: Finding[]
+  mergedCount: number
+} {
+  const kept: Finding[] = []
+  let mergedCount = 0
+
+  for (const f of findings) {
+    const dup = kept.findIndex(
+      (k) =>
+        k.file === f.file &&
+        k.category === f.category &&
+        // 범위가 겹치는가
+        k.lineEnd >= f.lineStart &&
+        k.lineStart <= f.lineEnd,
+    )
+    if (dup === -1) {
+      kept.push(f)
+      continue
+    }
+    mergedCount += 1
+    const existing = kept[dup]
+    if (existing === undefined) continue
+    // 확신이 높은 쪽을 남기고, 어느 차원들이 같은 것을 봤는지 기록한다.
+    const winner = f.confidence > existing.confidence ? f : existing
+    const loser = winner === f ? existing : f
+    const dimensions = [
+      ...new Set([winner.provenance.dimension, loser.provenance.dimension]),
+    ].sort()
+    kept[dup] = {
+      ...winner,
+      provenance: { ...winner.provenance, dimension: dimensions.join('+') },
+      // 두 차원이 독립적으로 같은 결함을 봤다면 신호가 더 강하다.
+      confidence: Math.max(winner.confidence, loser.confidence),
+    }
+  }
+  return { merged: kept, mergedCount }
+}
+
 /** 문서·락파일만 바뀐 변경은 리뷰할 것이 없다 */
 const DOC_EXTENSIONS = ['.md', '.markdown', '.mdx', '.txt', '.rst', '.adoc']
 const LOCKFILES = [
