@@ -163,3 +163,113 @@ describe('configuration', () => {
     expect(r?.acted).toBe(true)
   })
 })
+
+describe('pre-merge 체크 명령', () => {
+  it('다시 돌리고 요약을 알린다', async () => {
+    const r = await run('@veriqo run pre-merge checks', {
+      runChecks: async () => ({ summary: '✅ Passed 3', blocking: 0 }),
+    })
+    expect(r?.acted).toBe(true)
+    expect(r?.reply).toContain('✅ Passed 3')
+  })
+
+  it('막는 체크가 있으면 그 사실을 말한다', async () => {
+    const r = await run('@veriqo run pre-merge checks', {
+      runChecks: async () => ({ summary: '❌ Error 2', blocking: 2 }),
+    })
+    expect(r?.reply).toContain('2개가 머지를 막는다')
+  })
+
+  it('시험에는 이름과 지시문이 모두 필요하다', async () => {
+    // 하나만 주고 돌리면 무엇을 시험했는지 알 수 없다.
+    const r = await run('@veriqo evaluate custom pre-merge check --name X', {
+      evaluateCheck: async () => ({ status: 'passed', explanation: 'e' }),
+    })
+    expect(r?.acted).toBe(false)
+    expect(r?.reply).toContain('--instructions')
+  })
+
+  it('시험 결과는 저장하지 않는다고 말한다', async () => {
+    const r = await run(
+      '@veriqo evaluate custom pre-merge check --name "티켓" --instructions "번호 필요" --mode error',
+      { evaluateCheck: async () => ({ status: 'violated', explanation: '번호가 없다' }) },
+    )
+    expect(r?.acted).toBe(false)
+    expect(r?.reply).toContain('저장하지 않았다')
+    expect(r?.reply).toContain('번호가 없다')
+  })
+
+  it('mode 를 넘긴다', async () => {
+    let seen: string | undefined
+    await run('@veriqo evaluate custom pre-merge check --name a --instructions b --mode warning', {
+      evaluateCheck: async (i) => {
+        seen = i.mode
+        return { status: 'passed', explanation: 'e' }
+      },
+    })
+    expect(seen).toBe('warning')
+  })
+
+  it('무시는 이 PR 에만 적용된다고 말한다', async () => {
+    // 설정을 바꾼 것으로 오해하면 안 된다.
+    const r = await run('@veriqo ignore pre-merge checks', {
+      ignoreChecks: async () => ({ ignored: 2 }),
+    })
+    expect(r?.acted).toBe(true)
+    expect(r?.reply).toContain('이 PR 에만')
+    expect(r?.reply).toContain('[IGNORED]')
+  })
+
+  it('무시할 것이 없으면 그렇게 말한다', async () => {
+    const r = await run('@veriqo ignore pre-merge checks', {
+      ignoreChecks: async () => ({ ignored: 0 }),
+    })
+    expect(r?.acted).toBe(false)
+    expect(r?.reply).toContain('없다')
+  })
+
+  it('무시한 사람을 넘긴다', async () => {
+    let by: string | undefined
+    await run('@veriqo ignore pre-merge checks', {
+      ignoreChecks: async (i) => {
+        by = i.by
+        return { ignored: 1 }
+      },
+    })
+    expect(by).toBe('dongjun')
+  })
+})
+
+describe('post-merge skip', () => {
+  it('이름을 넘긴다', async () => {
+    let names: string[] | undefined
+    await run('@veriqo skip post-merge actions --name "Deploy Docs" --name "Notify"', {
+      skipPostMerge: async (i) => {
+        names = i.names
+        return { skipped: 2, unmatched: [] }
+      },
+    })
+    expect(names).toEqual(['Deploy Docs', 'Notify'])
+  })
+
+  it('이름이 없으면 전부 건너뛴다', async () => {
+    let names: string[] | undefined
+    const r = await run('@veriqo skip post-merge actions', {
+      skipPostMerge: async (i) => {
+        names = i.names
+        return { skipped: 3, unmatched: [] }
+      },
+    })
+    expect(names).toEqual([])
+    expect(r?.reply).toContain('3개')
+  })
+
+  it('맞지 않은 이름을 조용히 버리지 않는다', async () => {
+    const r = await run('@veriqo skip post-merge actions --name "오타"', {
+      skipPostMerge: async () => ({ skipped: 0, unmatched: ['오타'] }),
+    })
+    expect(r?.acted).toBe(false)
+    expect(r?.reply).toContain('오타')
+    expect(r?.reply).toContain('대소문자를 구분한다')
+  })
+})

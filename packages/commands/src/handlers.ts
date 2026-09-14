@@ -41,6 +41,22 @@ export type CommandServices = {
   applyOverride?: (input: { prNumber: number; yaml: string; keys: string[] }) => Promise<void>
   /** 설명의 `ignore` 를 반영한다 */
   setIgnored?: (input: { prNumber: number; ignored: boolean }) => Promise<void>
+  /** pre-merge 체크를 다시 돌린다. 요약 한 줄을 돌려준다 */
+  runChecks?: (prNumber: number) => Promise<{ summary: string; blocking: number }>
+  /** 저장 전에 커스텀 체크를 시험한다 */
+  evaluateCheck?: (input: {
+    prNumber: number
+    name: string
+    instructions: string
+    mode?: 'error' | 'warning'
+  }) => Promise<{ status: string; explanation: string }>
+  /** 실패한 체크를 무시해 언블록한다 */
+  ignoreChecks?: (input: { prNumber: number; by: string }) => Promise<{ ignored: number }>
+  /** post-merge 액션을 건너뛴다. 맞지 않은 이름을 돌려준다 */
+  skipPostMerge?: (input: {
+    prNumber: number
+    names: string[]
+  }) => Promise<{ skipped: number; unmatched: string[] }>
 }
 
 export function buildHandlers(services: CommandServices): HandlerMap {
@@ -113,6 +129,88 @@ export function buildHandlers(services: CommandServices): HandlerMap {
     map['rate limit'] = async () => {
       const q = await services.quota?.()
       return { acted: false, reply: formatQuota(q) }
+    }
+  }
+
+  if (services.runChecks !== undefined) {
+    map['run pre-merge checks'] = async (ctx) => {
+      const r = await services.runChecks?.(ctx.prNumber)
+      if (r === undefined) return { acted: false }
+      return {
+        acted: true,
+        reply:
+          r.blocking > 0
+            ? `pre-merge 체크를 다시 돌렸다 — ${r.summary}. ${r.blocking}개가 머지를 막는다.`
+            : `pre-merge 체크를 다시 돌렸다 — ${r.summary}.`,
+      }
+    }
+  }
+
+  if (services.evaluateCheck !== undefined) {
+    map['evaluate custom pre-merge check'] = async (ctx) => {
+      const name = ctx.flags.name[0]
+      const instructions = ctx.flags.instructions
+      // **저장 전 시험이므로 둘 다 필요하다.** 하나만 주고 돌리면 무엇을
+      // 시험했는지 알 수 없다.
+      if (name === undefined || instructions === undefined) {
+        return {
+          acted: false,
+          reply: '`--name` 과 `--instructions` 가 모두 필요하다 — 저장 전 시험이다.',
+        }
+      }
+      const r = await services.evaluateCheck?.({
+        prNumber: ctx.prNumber,
+        name,
+        instructions,
+        ...(ctx.flags.mode !== undefined ? { mode: ctx.flags.mode } : {}),
+      })
+      if (r === undefined) return { acted: false }
+      return {
+        acted: false,
+        reply: [
+          `\`${name}\` 시험 결과: **${r.status}**`,
+          '',
+          r.explanation,
+          '',
+          '설정에 저장하지 않았다 — `.coderabbit.yaml` 의 `custom_checks` 에 직접 넣으라.',
+        ].join('\n'),
+      }
+    }
+  }
+
+  if (services.ignoreChecks !== undefined) {
+    map['ignore pre-merge checks'] = async (ctx) => {
+      const r = await services.ignoreChecks?.({ prNumber: ctx.prNumber, by: ctx.author })
+      if (r === undefined) return { acted: false }
+      if (r.ignored === 0) {
+        return { acted: false, reply: '무시할 실패 체크가 없다.' }
+      }
+      return {
+        acted: true,
+        // **이 PR 에만 적용된다**를 말한다. 설정을 바꾼 것으로 오해하면 안 된다.
+        reply: `실패한 체크 ${r.ignored}개를 무시한다. **이 PR 에만** 적용되며 결과는 \`[IGNORED]\` 로 남는다.`,
+      }
+    }
+  }
+
+  if (services.skipPostMerge !== undefined) {
+    map['skip post-merge actions'] = async (ctx) => {
+      const r = await services.skipPostMerge?.({ prNumber: ctx.prNumber, names: ctx.flags.name })
+      if (r === undefined) return { acted: false }
+      const lines = [
+        r.skipped === 0
+          ? '건너뛸 post-merge 액션이 없다.'
+          : `post-merge 액션 ${r.skipped}개를 건너뛴다.`,
+      ]
+      // 맞지 않은 이름을 조용히 버리지 않는다 — 오타면 건너뛴 줄 안다.
+      if (r.unmatched.length > 0) {
+        lines.push(
+          '',
+          `이름이 맞지 않았다: ${r.unmatched.map((n) => `\`${n}\``).join(', ')}`,
+          '이름은 정확히 일치해야 하며 대소문자를 구분한다.',
+        )
+      }
+      return { acted: r.skipped > 0, reply: lines.join('\n') }
     }
   }
 

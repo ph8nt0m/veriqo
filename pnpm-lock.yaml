@@ -44,6 +44,9 @@ importers:
 
   packages/cli:
     dependencies:
+      '@veriqo/checks':
+        specifier: workspace:*
+        version: link:../checks
       '@veriqo/commands':
         specifier: workspace:*
         version: link:../commands

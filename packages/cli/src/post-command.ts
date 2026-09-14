@@ -1,6 +1,16 @@
+import {
+  blockingChecks,
+  type CheckResult,
+  preMergeFrom,
+  renderChecks,
+  requestedReviewersOnly,
+  runPreMergeChecks,
+  summarize,
+} from '@veriqo/checks'
 import { formatIssue, loadConfig } from '@veriqo/config'
 import {
   applySummary,
+  collectDiff,
   decideCheck,
   GithubAdapter,
   type ProgressEvent,
@@ -41,6 +51,8 @@ export type PostFlags = {
   /** 이 severity 이상이면 체크를 failure 로 만든다 */
   failOn?: 'critical' | 'major' | 'minor'
   cwd?: string
+  /** pre-merge 체크를 돌리지 않는다 */
+  noChecks?: boolean
   /**
    * 스코프의 base 를 직접 지정한다.
    *
@@ -111,8 +123,47 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
       },
     })
 
+    // pre-merge 체크 (ADR-0017). **리뷰 뒤에 돌린다** — 리뷰가 실패하면 체크에
+    // 돈을 쓸 이유가 없고, 체크 결과는 워크스루에 함께 실린다.
+    let checks: CheckResult[] = []
+    if (flags.noChecks !== true) {
+      const preMerge = preMergeFrom(config.config)
+      const hasAny = Object.keys(preMerge).length > 0
+      if (hasAny) {
+        const run = await runPreMergeChecks({
+          cwd: root,
+          config: preMerge,
+          pr: {
+            title: meta.title,
+            description: meta.body,
+            linkedIssues: meta.linkedIssues,
+            // 리뷰 결과는 경로만 갖는다. docstrings 커버리지는 hunk 가 필요하므로
+            // 다시 모은다 — 로컬 git 호출이라 값싸다.
+            files: await collectDiff(root, {
+              base: flags.baseOverride ?? meta.baseRef,
+            }),
+          },
+          ...(flags.model !== undefined ? { model: flags.model } : {}),
+          ...(flags.effort !== undefined ? { effort: flags.effort } : {}),
+          onProgress: (l: string) => io.stderr(l),
+        })
+        checks = run.results
+        // **설정 오류를 조용히 넘기지 않는다.** 돌지 않은 체크가 있으면 말한다.
+        for (const issue of run.configIssues) io.stderr(`체크 설정: ${issue}`)
+        if (checks.length > 0) io.stderr(`pre-merge 체크: ${summarize(checks)}`)
+      }
+    }
+
     // 워크스루 → 인라인 → 상태 체크 순으로 올린다. 상태 체크를 마지막에 두는
     // 이유: 코멘트가 올라가기 전에 체크가 초록이면 사용자가 리뷰를 못 보고 머지한다.
+    const checksSection =
+      checks.length === 0
+        ? ''
+        : renderChecks(checks, {
+            showIgnoreBox: true,
+            requestedReviewersOnly: requestedReviewersOnly(config.config),
+          })
+
     const walkthrough = renderFullWalkthrough({
       reviewKey: result.reviewKey,
       findings: result.findings,
@@ -121,7 +172,9 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
       config: config.config,
       ...(result.walkthroughData !== undefined ? { data: result.walkthroughData } : {}),
     })
-    await gh.upsertWalkthrough(pr, result.reviewKey, walkthrough)
+    // 체크 결과를 워크스루에 붙인다. 마커는 본문에 그대로 남아 멱등성이 유지된다.
+    const body = checksSection === '' ? walkthrough : `${walkthrough}\n\n${checksSection}`
+    await gh.upsertWalkthrough(pr, result.reviewKey, body)
 
     // PR 설명에 요약을 쓴다 (research/02 §1-1 — 원래 설계에 없던 패리티 항목).
     const summary = result.walkthroughData?.highLevelSummary
@@ -153,9 +206,20 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
       io.stderr(`제안 생략 ${s.findingId.slice(0, 8)}: ${s.reason}`)
     }
 
-    const check = decideCheck(result.findings, {
-      ...(flags.failOn !== undefined ? { failOnSeverity: flags.failOn } : {}),
-    })
+    // **차단 체크가 finding 보다 강하다.** `error` 모드 체크가 실패했는데
+    // 상태가 초록이면 request-changes 워크플로가 무의미해진다 (ADR-0017).
+    const blocking = blockingChecks(checks)
+    const check =
+      blocking.length > 0
+        ? {
+            state: 'failure' as const,
+            description: `pre-merge 체크 ${blocking.length}개 실패 — ${blocking
+              .map((c) => c.name)
+              .join(', ')}`,
+          }
+        : decideCheck(result.findings, {
+            ...(flags.failOn !== undefined ? { failOnSeverity: flags.failOn } : {}),
+          })
     await gh.setStatusCheck(pr, meta.headSha, check)
 
     io.stdout(

@@ -350,6 +350,8 @@ async function main(argv: string[]): Promise<number> {
       return 2
     }
     const postFlags: PostFlags = { target }
+    // 관리 클론에서는 로컬 브랜치가 낡는다. `--base origin/main` 으로 넘긴다.
+    if (flags.base !== undefined) postFlags.baseOverride = flags.base
     if (flags.dryRun === true) postFlags.dryRun = true
     if (flags.force === true) postFlags.force = true
     if (flags.noVerify === true) postFlags.noVerify = true

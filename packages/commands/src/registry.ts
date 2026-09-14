@@ -242,7 +242,6 @@ export const COMMANDS: readonly CommandSpec[] = [
     aliases: ['run pre-merge checks'],
     sites: ALL_PR,
     summary: 'pre-merge 체크를 다시 돌린다',
-    needs: 'P13 (pre-merge checks)',
   },
   {
     name: 'run',
@@ -259,21 +258,18 @@ export const COMMANDS: readonly CommandSpec[] = [
     requiresArgs: true,
     summary:
       '저장 전에 커스텀 체크를 시험한다 — `--name X --instructions Y [--mode error|warning]`',
-    needs: 'P13 (pre-merge checks)',
   },
   {
     name: 'ignore pre-merge checks',
     aliases: ['ignore pre-merge checks'],
     sites: ALL_PR,
     summary: '실패한 체크를 무시하고 언블록한다',
-    needs: 'P13 (pre-merge checks)',
   },
   {
     name: 'skip post-merge actions',
     aliases: ['skip post-merge actions'],
     sites: ALL_PR,
     summary: 'post-merge 액션을 건너뛴다 — `--name "A"` 로 고를 수 있다 (이름 정확 일치)',
-    needs: 'P13 (post-merge actions)',
   },
   {
     name: 'add a learning using',
