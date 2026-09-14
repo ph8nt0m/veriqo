@@ -6,6 +6,21 @@
  */
 
 export {
+  AGENT_CONSTRAINTS,
+  type AgentVerdict,
+  BUILTIN_PROMPTS,
+  type BuiltinPrompt,
+  buildCheckPrompt,
+  CHECK_SCHEMA,
+  type CustomIssue,
+  enabledChecks,
+  type PrContext,
+  type PromptInput,
+  statusFromVerdict,
+  toCheckResult,
+  validateCustomChecks,
+} from './agent.js'
+export {
   type ApprovalDecision,
   type ApprovalInput,
   confirmHead,
@@ -25,6 +40,29 @@ export {
   ruleFor,
   type TouchedFunction,
 } from './docstrings.js'
+export {
+  type ActionIssue,
+  type ActionOutcome,
+  type ActionSelection,
+  applySkip,
+  isRecipePr,
+  MAX_ACTION_NAME,
+  MAX_ACTION_PROMPT,
+  MAX_ACTIONS,
+  type MergeEvent,
+  OUTPUT_MODE_LABEL,
+  type OutputMode,
+  type PostMergeAction,
+  RECIPE_PREFIX,
+  type RunDecision,
+  recipeBranch,
+  recipeTitle,
+  renderOutcomes,
+  renderSelections,
+  SECTION_TITLE,
+  shouldRunActions,
+  validateActions,
+} from './post-merge.js'
 export {
   blockingChecks,
   hasMore,
