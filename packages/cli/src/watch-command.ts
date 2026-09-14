@@ -10,7 +10,9 @@ import {
   repoRoot,
   shouldReview,
 } from '@veriqo/core'
+import { closeDb, openDb } from '@veriqo/store'
 import { ownerRepoFrom, postCommand } from './post-command.js'
+import { autoReviewBlocked, buildServices, sweepPrCommands } from './pr-command-runner.js'
 import type { CommandIo } from './review-command.js'
 
 /**
@@ -29,6 +31,15 @@ export type WatchFlags = {
   cwd?: string
   /** 폴링 간격(초). 기본 60 */
   intervalSeconds?: number
+  /**
+   * 명령 감지를 끈다.
+   *
+   * 기본은 켜져 있다 — `watch` 를 켰다는 것은 이 PR 들을 돌보겠다는 뜻이고,
+   * 리뷰만 하고 `@veriqo resolve` 에 답하지 않으면 반쪽이다.
+   */
+  noCommands?: boolean
+  /** 우리 봇 계정 로그인. 우리 코멘트에 반응하지 않으려면 필요하다 */
+  selfLogin?: string
   /** 한 번만 돌고 끝낸다. cron 에서 쓴다 */
   once?: boolean
   includeDraft?: boolean
@@ -50,6 +61,25 @@ export type PrState = {
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+
+/**
+ * 우리 봇 계정 로그인.
+ *
+ * **이것을 모르면 우리 코멘트에 우리가 반응한다.** 설정으로 받지 않고 `gh` 에
+ * 물어본다 — 사용자가 직접 적게 하면 틀리게 적고, 틀리면 무한 루프가 된다.
+ */
+export async function currentLogin(repoRoot: string): Promise<string | undefined> {
+  try {
+    const { execFile } = await import('node:child_process')
+    const { promisify } = await import('node:util')
+    const run = promisify(execFile)
+    const { stdout } = await run('gh', ['api', 'user', '--jq', '.login'], { cwd: repoRoot })
+    const login = stdout.trim()
+    return login === '' ? undefined : login
+  } catch {
+    return undefined
+  }
+}
 
 /**
  * 폴링 1회. 상태를 받아 갱신하고, 리뷰한 PR 번호를 돌려준다.
@@ -139,29 +169,71 @@ export async function watchCommand(flags: WatchFlags, io: CommandIo): Promise<nu
     }`,
   )
 
-  let iterations = 0
-  for (;;) {
-    iterations += 1
-    try {
-      const prs = await gh.listOpenPrs(or.owner, or.repo)
-      await watchOnce(prs, state, gating, io, async (pr) => {
-        await postCommand(
-          {
-            target: String(pr.number),
-            ...(flags.dryRun === true ? { dryRun: true } : {}),
-            ...(flags.failOn !== undefined ? { failOn: flags.failOn } : {}),
-            ...(flags.cwd !== undefined ? { cwd: flags.cwd } : {}),
-          },
-          io,
-        )
-      })
-    } catch (e) {
-      // 네트워크·API 실패로 감시가 죽으면 안 된다. 다음 회차에 다시 시도한다.
-      io.stderr(`폴링 실패: ${e instanceof Error ? e.message : String(e)}`)
-    }
+  const commandsOn = flags.noCommands !== true
+  const selfLogin = flags.selfLogin ?? (commandsOn ? await currentLogin(root) : undefined)
+  if (commandsOn && selfLogin === undefined) {
+    // 우리 로그인을 모르면 **우리 코멘트에 우리가 반응한다** — 무한 루프다.
+    io.stderr('gh 로그인 이름을 알 수 없어 명령 감지를 끈다 (`gh auth status` 를 확인하라)')
+  }
+  const db = openDb()
 
-    if (flags.once === true) return 0
-    if (flags.maxIterations !== undefined && iterations >= flags.maxIterations) return 0
-    await sleep(intervalMs)
+  let iterations = 0
+  try {
+    for (;;) {
+      iterations += 1
+      try {
+        const prs = await gh.listOpenPrs(or.owner, or.repo)
+
+        // **명령을 먼저 본다.** 같은 회차에서 `pause` 가 들어왔는데 리뷰를
+        // 먼저 돌리면 사용자가 멈추라고 한 뒤에 한 번 더 돈다.
+        if (commandsOn && selfLogin !== undefined) {
+          for (const pr of prs) {
+            try {
+              const r = await sweepPrCommands({
+                gh,
+                pr: { owner: or.owner, repo: or.repo, number: pr.number },
+                repoId,
+                repoRoot: root,
+                db,
+                selfLogin,
+              })
+              if (r.handled > 0) io.stderr(`#${pr.number} 명령 ${r.handled}개 처리`)
+            } catch (e) {
+              // 한 PR 의 명령 실패가 나머지를 막으면 안 된다.
+              io.stderr(
+                `#${pr.number} 명령 처리 실패: ${e instanceof Error ? e.message : String(e)}`,
+              )
+            }
+          }
+        }
+
+        await watchOnce(prs, state, gating, io, async (pr) => {
+          // `pause`·`ignore` 는 게이팅보다 **강하다** — 사용자가 명시적으로 껐다.
+          const blocked = autoReviewBlocked(db, repoId, pr.number)
+          if (blocked !== undefined) {
+            io.stderr(`#${pr.number} 건너뜀: ${blocked}`)
+            return
+          }
+          await postCommand(
+            {
+              target: String(pr.number),
+              ...(flags.dryRun === true ? { dryRun: true } : {}),
+              ...(flags.failOn !== undefined ? { failOn: flags.failOn } : {}),
+              ...(flags.cwd !== undefined ? { cwd: flags.cwd } : {}),
+            },
+            io,
+          )
+        })
+      } catch (e) {
+        // 네트워크·API 실패로 감시가 죽으면 안 된다. 다음 회차에 다시 시도한다.
+        io.stderr(`폴링 실패: ${e instanceof Error ? e.message : String(e)}`)
+      }
+
+      if (flags.once === true) return 0
+      if (flags.maxIterations !== undefined && iterations >= flags.maxIterations) return 0
+      await sleep(intervalMs)
+    }
+  } finally {
+    closeDb(db)
   }
 }

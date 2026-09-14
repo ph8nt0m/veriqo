@@ -3,6 +3,7 @@ import { parseArgs } from 'node:util'
 import { type HookFlags, hookCommand, type TrustFlags, trustCommand } from './admin-commands.js'
 import { type DaemonFlags, daemonCommand } from './daemon-command.js'
 import { type PostFlags, postCommand } from './post-command.js'
+import { runPrCommand } from './pr-command-runner.js'
 import { formatError, type ReviewFlags, reviewCommand } from './review-command.js'
 import { type WatchFlags, watchCommand } from './watch-command.js'
 
@@ -18,6 +19,7 @@ const USAGE = `veriqo — 로컬 코드 리뷰
 사용법:
   veriqo review [옵션]          로컬 변경을 리뷰한다 (게시하지 않는다)
   veriqo pr <번호|URL> [옵션]   PR 을 리뷰하고 결과를 게시한다
+  veriqo pr <번호> <명령>       PR 명령을 실행한다 (예: resolve · rate limit · help)
   veriqo install-hook [옵션]    pre-push 훅을 설치한다 (기본 비차단)
   veriqo trust [리포] [옵션]    리포를 신뢰 목록에 넣는다
   veriqo watch [옵션]           열린 PR 을 폴링해 자동 리뷰한다
@@ -58,6 +60,7 @@ veriqo daemon 전용:
 
 veriqo watch 전용:
   --interval <초>        폴링 간격 (기본 60)
+  --no-commands          @veriqo 명령 감지를 끈다 (기본: 켜짐)
   --once                 한 번만 돌고 끝낸다 (cron 에서 쓴다)
   --include-draft        draft PR 도 리뷰한다
   --include-bots         봇이 연 PR 도 리뷰한다
@@ -118,6 +121,7 @@ async function main(argv: string[]): Promise<number> {
         dimension: { type: 'string', multiple: true },
         'no-verify': { type: 'boolean' },
         'no-static-analysis': { type: 'boolean' },
+        'no-commands': { type: 'boolean' },
         cwd: { type: 'string' },
         'fail-on': { type: 'string' },
         strictness: { type: 'string' },
@@ -218,6 +222,7 @@ async function main(argv: string[]): Promise<number> {
     if (v.once === true) watchFlags.once = true
     if (v['include-draft'] === true) watchFlags.includeDraft = true
     if (v['include-bots'] === true) watchFlags.includeBots = true
+    if (v['no-commands'] === true) watchFlags.noCommands = true
     if (Array.isArray(v.author)) {
       watchFlags.onlyAuthors = v.author.filter((a): a is string => typeof a === 'string')
     }
@@ -272,6 +277,21 @@ async function main(argv: string[]): Promise<number> {
       process.stderr.write(`veriqo pr 은 PR 번호나 URL 이 필요하다\n\n${USAGE}`)
       return 2
     }
+    // `veriqo pr <n> <명령>` — PR 코멘트와 **같은 핸들러**를 쓴다 (ADR-0016).
+    // 위치 인자가 더 있으면 리뷰가 아니라 명령이다.
+    const rest = parsed.positionals.slice(1).join(' ').trim()
+    if (rest !== '') {
+      return await runPrCommand(
+        {
+          target,
+          command: rest,
+          ...(flags.cwd !== undefined ? { cwd: flags.cwd } : {}),
+          ...(flags.dryRun === true ? { dryRun: true } : {}),
+        },
+        io,
+      )
+    }
+
     const failOn = v['fail-on']
     if (failOn !== undefined && !['critical', 'major', 'minor'].includes(String(failOn))) {
       process.stderr.write(`--fail-on 은 critical | major | minor 여야 한다: ${String(failOn)}\n`)

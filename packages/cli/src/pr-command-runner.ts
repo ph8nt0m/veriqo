@@ -1,0 +1,182 @@
+import {
+  buildHandlers,
+  type CommandServices,
+  type CommentLike,
+  DEFAULT_HANDLE,
+  dispatch,
+  type ProcessedIds,
+  parseCommand,
+  pollCommands,
+} from '@veriqo/commands'
+import { formatWithProvenance, loadConfig } from '@veriqo/config'
+import { GithubAdapter, type PrRef, ReviewError, repoIdentity, repoRoot } from '@veriqo/core'
+import { closeDb, getPrState, markProcessed, openDb, processedIds, setPrState } from '@veriqo/store'
+import { ownerRepoFrom } from './post-command.js'
+import type { CommandIo } from './review-command.js'
+
+/**
+ * `@veriqo` 명령을 실제 서비스에 연결한다 (ADR-0016).
+ *
+ * **CLI 와 데몬이 같은 것을 쓴다.** 명령 핸들러는 진입 경로에 독립적이어야
+ * 하므로(ADR-0003), 서비스 조립만 여기서 하고 판단은 전부 `@veriqo/commands`
+ * 에 있다.
+ */
+
+export type ServiceDeps = {
+  gh: GithubAdapter
+  pr: PrRef
+  repoId: string
+  repoRoot: string
+  db: ReturnType<typeof openDb>
+  /** 리뷰를 돌린다. 호출자가 `postCommand` 를 감싸 넣는다 */
+  review?: CommandServices['review']
+}
+
+export function buildServices(deps: ServiceDeps): CommandServices {
+  const services: CommandServices = {
+    setPaused: async ({ paused }) => {
+      setPrState(deps.db, deps.repoId, deps.pr.number, { paused })
+    },
+    setIgnored: async ({ ignored }) => {
+      // `ignore` 는 설명에 있고 그것이 정본이다. 여기서는 **본 것을 기록만**
+      // 한다 — 설명을 우리가 고치면 사용자가 지울 수 없게 된다.
+      const meta = await deps.gh.fetchPrMeta(deps.pr)
+      setPrState(deps.db, deps.repoId, deps.pr.number, {
+        ignored,
+        ignoreHeadSha: meta.headSha,
+      })
+    },
+    resolveAll: async () => await (deps.gh.resolveAllThreads?.(deps.pr) ?? Promise.resolve(0)),
+    approve: async () => {
+      await deps.gh.approvePr?.(deps.pr)
+    },
+    quota: async () => ({
+      // 구독제에서는 남은 리뷰 수가 수치로 노출되지 않는다. **모른다고 쓴다** —
+      // `0` 도 `무제한` 도 거짓이다.
+      note: 'Claude 구독 한도는 수치로 노출되지 않는다. `claude` CLI 가 한도에 걸리면 리뷰가 `rate_limited` 로 끝나고 그 사실이 런 목록에 남는다.',
+    }),
+    configurationText: async () => {
+      const config = await loadConfig({ repoRoot: deps.repoRoot })
+      return ['```yaml', formatWithProvenance(config.config, config.provenance), '```'].join('\n')
+    },
+  }
+  if (deps.review !== undefined) services.review = deps.review
+  return services
+}
+
+/**
+ * 명령 하나를 CLI 에서 실행한다 — `veriqo pr <n> <command>`.
+ *
+ * PR 코멘트 경로와 **같은 핸들러**를 쓴다. 응답은 터미널에 쓰고 SCM 에 달지
+ * 않는다 — 사용자가 이미 보고 있는데 코멘트를 남기면 노이즈다.
+ */
+export async function runPrCommand(
+  input: { target: string; command: string; cwd?: string; dryRun?: boolean },
+  io: CommandIo,
+): Promise<number> {
+  const cwd = input.cwd ?? process.cwd()
+  const root = await repoRoot(cwd)
+  if (root === undefined) throw new ReviewError(`git 리포가 아니다: ${cwd}`)
+
+  const repoId = await repoIdentity(root)
+  const or = ownerRepoFrom(repoId)
+  if (or === undefined) throw new ReviewError(`GitHub 리포가 아니다 (${repoId})`)
+
+  const number = Number.parseInt(input.target.replace(/^#/, ''), 10)
+  if (!Number.isInteger(number) || number <= 0) {
+    throw new ReviewError(`PR 번호가 잘못됐다: ${input.target}`)
+  }
+
+  const pr: PrRef = { owner: or.owner, repo: or.repo, number }
+  const gh = new GithubAdapter({
+    repoRoot: root,
+    ...(input.dryRun === true ? { dryRun: true } : {}),
+  })
+  const db = openDb()
+  try {
+    const services = buildServices({ gh, pr, repoId, repoRoot: root, db })
+    // CLI 에서는 **PR 코멘트 자리**로 본다. 설명 전용 명령은 그래서 거부되고,
+    // 그 거부가 맞다 — `ignore` 는 설명에 남아 있어야 의미가 있다.
+    const parsed = parseCommand(`${DEFAULT_HANDLE} ${input.command}`, { site: 'pr_comment' })
+    const result = await dispatch(
+      parsed,
+      { site: 'pr_comment', commentId: 0, prNumber: number, author: 'cli', raw: input.command },
+      { handlers: buildHandlers(services) },
+    )
+    if (result === undefined) {
+      io.stderr(`명령으로 읽히지 않았다: ${input.command}`)
+      return 2
+    }
+
+    // **종료 코드는 "썼는가"가 아니라 "명령이 통했는가"다.** `help` 는 부수효과가
+    // 없지만 성공이고, 자리가 틀린 명령은 사용법 오류다.
+    if (parsed.kind === 'wrong_site' || parsed.kind === 'missing_args') {
+      io.stderr(result.reply ?? '명령을 쓸 수 없다')
+      return 2
+    }
+    if (result.reply !== undefined) io.stdout(result.reply)
+    // 아직 없는 기능은 성공이 아니다 — 스크립트가 그것을 성공으로 읽으면 안 된다.
+    const pending = parsed.kind === 'command' && parsed.command.spec.needs !== undefined
+    return pending ? 1 : 0
+  } finally {
+    closeDb(db)
+  }
+}
+
+/**
+ * PR 하나의 명령을 한 번 훑는다. 데몬의 감시 루프가 부른다.
+ *
+ * 자동 리뷰가 꺼져 있어도 **명령은 계속 동작한다** — `ignore` 는 리뷰를 끈
+ * 것이지 봇을 끈 것이 아니다 (ADR-0016).
+ */
+export async function sweepPrCommands(
+  deps: ServiceDeps & { handle?: string; selfLogin: string },
+  io?: CommandIo,
+): Promise<{ handled: number; acted: number }> {
+  const comments = await deps.gh.fetchExistingComments(deps.pr)
+  const known: ProcessedIds = processedIds(deps.db, deps.repoId, deps.pr.number)
+  const services = buildServices(deps)
+
+  const out = await pollCommands(
+    {
+      repoId: deps.repoId,
+      prNumber: deps.pr.number,
+      comments: comments as CommentLike[],
+    },
+    {
+      selfLogin: deps.selfLogin,
+      ...(deps.handle !== undefined ? { handle: deps.handle } : {}),
+      processed: known,
+      handlers: buildHandlers(services),
+      reply: async ({ body, inReplyToId }) => {
+        if (inReplyToId === undefined) await deps.gh.postComment?.(deps.pr, body)
+        else await deps.gh.replyToReviewComment?.(deps.pr, inReplyToId, body)
+      },
+      markProcessed: async ({ comment, command, acted }) => {
+        markProcessed(deps.db, {
+          commentId: comment.id,
+          kind: comment.kind,
+          repoId: deps.repoId,
+          prNumber: deps.pr.number,
+          acted,
+          ...(command !== undefined ? { command } : {}),
+        })
+      },
+      ...(io !== undefined ? { onLog: (l: string) => io.stderr(l) } : {}),
+    },
+  )
+  return { handled: out.handled, acted: out.acted }
+}
+
+/** 이 PR 의 자동 리뷰 상태. `watch` 가 리뷰 전에 확인한다 */
+export function autoReviewBlocked(
+  db: ReturnType<typeof openDb>,
+  repoId: string,
+  prNumber: number,
+): string | undefined {
+  const s = getPrState(db, repoId, prNumber)
+  if (s === undefined) return undefined
+  if (s.ignored) return '설명에 `@veriqo ignore` 가 있다'
+  if (s.paused) return '`@veriqo pause` 로 멈춰 있다'
+  return undefined
+}

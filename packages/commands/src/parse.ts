@@ -158,10 +158,11 @@ export function wrongSiteMessage(
   allowed: readonly CommandSite[],
   got: CommandSite,
 ): string {
+  // 조사를 붙여 쓴다. `PR 코멘트 에서` 처럼 띄우면 기계가 쓴 티가 난다.
   const where = allowed.map((s) => SITE_LABEL[s]).join(' 또는 ')
-  return [`\`${name}\` 는 ${SITE_LABEL[got]} 에서 쓸 수 없다.`, `${where} 에 써야 한다.`].join(' ')
+  return `\`${name}\` 는 ${SITE_LABEL[got]}에서 쓸 수 없다. ${where}에 써야 한다.`
 }
 
 export function missingArgsMessage(name: CommandName, hint: string): string {
-  return `\`${name}\` 에 인자가 필요하다 — ${hint}`
+  return `\`${name}\` 에는 인자가 필요하다 — ${hint}`
 }
