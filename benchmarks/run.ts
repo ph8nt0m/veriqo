@@ -295,6 +295,9 @@ function report(results: CaseResult[], conditions: RunConditions | undefined): s
   )
   const errored = results.filter((r) => r.error !== undefined)
   if (errored.length > 0) out.push(`| 실행 실패 | ${errored.length} |`)
+  if (results.length < RUNNABLE.length) {
+    out.push(`| ⚠️ 부분 실행 | ${results.length}/${RUNNABLE.length} 케이스만 |`)
+  }
   out.push('')
   if (detected.length === defects.length && defects.length > 0) {
     out.push('> ⚠️ 탐지율이 천장(100%)이다. 이 상태로는 **개선을 측정할 수 없고 회귀만**')
@@ -418,6 +421,11 @@ if (rawIn !== undefined) {
   const raw = JSON.parse(await readFile(rawIn, 'utf8')) as RawRun
   results = fromRaw(raw)
   conditions = raw.conditions
+  if (results.length < RUNNABLE.length) {
+    console.error(
+      `⚠️ 부분 결과다 — ${results.length}/${RUNNABLE.length} 케이스. 중단된 실행으로 보인다.`,
+    )
+  }
   console.error(`저장된 결과 재채점: ${rawIn} (${raw.createdAt}, 케이스 ${results.length}개)`)
 } else {
   let selected = RUNNABLE
@@ -432,6 +440,8 @@ if (rawIn !== undefined) {
     `케이스 ${selected.length}개 · 차원 ${[...new Set(selected.map((c) => c.dimension))].join(', ')}`,
   )
   results = []
+  if (rawOut !== undefined) await mkdir(dirname(rawOut), { recursive: true })
+
   for (const [i, c] of selected.entries()) {
     process.stderr.write(`[${i + 1}/${selected.length}] ${c.id} … `)
     const r = await runCase(c, executable)
@@ -439,13 +449,14 @@ if (rawIn !== undefined) {
     process.stderr.write(
       `${r.error !== undefined ? `실패 (${r.error.slice(0, 50)})` : VERDICT_LABEL[r.verdict]} ${(r.durationMs / 1000).toFixed(0)}초\n`,
     )
+    // **케이스마다 저장한다.** 끝에 한 번만 쓰면 중간에 죽을 때 전부 잃는다 —
+    // 29케이스 × Opus xhigh 는 40분·수 달러다. 실제로 한 번 통째로 날렸다.
+    if (rawOut !== undefined) {
+      await writeFile(rawOut, `${JSON.stringify(toRaw(results), null, 2)}\n`)
+    }
   }
 
-  if (rawOut !== undefined) {
-    await mkdir(dirname(rawOut), { recursive: true })
-    await writeFile(rawOut, `${JSON.stringify(toRaw(results), null, 2)}\n`)
-    console.error(`원시 결과 → ${rawOut}`)
-  }
+  if (rawOut !== undefined) console.error(`원시 결과 → ${rawOut} (${results.length}케이스)`)
 }
 
 const md = report(results, conditions)

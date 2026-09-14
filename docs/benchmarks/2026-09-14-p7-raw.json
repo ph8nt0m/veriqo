@@ -1,0 +1,193 @@
+{
+  "createdAt": "2026-09-14T00:47:02.644Z",
+  "conditions": {
+    "engine": "p7",
+    "model": "claude-opus-5",
+    "effort": "xhigh",
+    "verify": true,
+    "language": "ko-KR"
+  },
+  "cases": [
+    {
+      "id": "off-by-one-loop",
+      "findings": [
+        {
+          "id": "804b76d7c494a9b7e2b3158b9656bd42",
+          "file": "src/stats.ts",
+          "lineStart": 3,
+          "lineEnd": 5,
+          "type": "Potential issue",
+          "severity": "critical",
+          "category": "functional correctness",
+          "effort": {
+            "effort": "low",
+            "reward": "high"
+          },
+          "confidence": 0.99,
+          "verdict": "CONFIRMED",
+          "shortSummary": "루프 경계 off-by-one 으로 sum 이 항상 NaN 반환",
+          "summary": "루프 종료 조건이 `i < xs.length` 에서 `i <= xs.length` 로 바뀌면서 마지막 반복이 배열 범위를 벗어난 `xs[xs.length]` 를 읽는다. 자바스크립트에서 범위 밖 인덱스 접근은 `undefined` 를 반환하고, `total += undefined` 는 `total` 을 즉시 `NaN` 으로 오염시킨다. 조기 반환 경로가 없으므로 이 함수는 입력에 관계없이 항상 `NaN` 을 반환한다. 빈 배열조차 `i=0` 에서 `0 <= 0` 이 참이 되어 한 번 반복하므로 `sum([])` 은 `0` 이 아닌 `NaN` 이다. 예외가 아니라 조용한 값 오염이라 호출부의 모든 후속 산술(평균·비율·합계 표시 등)로 그대로 전파된다. 리포에 tsconfig 가 없어 `noUncheckedIndexedAccess` 같은 컴파일러 가드도 이 실수를 잡아주지 않는다. 종료 조건을 `i < xs.length` 로 되돌려야 한다.",
+          "failureScenario": "`sum([1, 2, 3])` 호출 시: i=0..2 에서 total 이 6 까지 정상 누적되지만, i=3 에서 `3 <= 3` 이 참이라 한 번 더 반복하며 `xs[3]` 이 `undefined` 이므로 `6 + undefined` → `NaN` 이 되어 기대값 6 대신 `NaN` 을 반환한다. `sum([])` 도 i=0 에서 `0 <= 0` 이 참이 되어 `xs[0]` = `undefined` 를 더해 기대값 0 대신 `NaN` 을 반환한다. 즉 모든 입력에서 반환값이 `NaN` 이며, 에러가 던져지지 않아 호출부에서 조용히 잘못된 숫자(예: 화면에 \"NaN\" 표시, NaN 과의 비교가 모두 false 로 평가되는 조건 분기 오작동)로 이어진다.",
+          "agentPrompt": "src/stats.ts 의 `sum` 함수에서 for 루프 종료 조건 `i <= xs.length` 를 `i < xs.length` 로 수정하라. 현재 조건은 마지막 반복에서 범위를 벗어난 `xs[xs.length]`(= undefined)를 더해 모든 입력에 대해 `NaN` 을 반환한다. 다른 로직은 건드리지 말고 경계 조건만 되돌려라. 가능하면 `sum([1,2,3]) === 6` 과 `sum([]) === 0` 을 검증하는 테스트를 추가하라.",
+          "provenance": {
+            "dimension": "correctness",
+            "verifiedBy": "adversarial"
+          },
+          "suggestedPatch": "--- a/src/stats.ts\n+++ b/src/stats.ts\n@@\n export function sum(xs: number[]): number {\n   let total = 0\n-  for (let i = 0; i <= xs.length; i++) {\n+  for (let i = 0; i < xs.length; i++) {\n     total += xs[i]\n   }\n   return total\n }",
+          "estimatedReviewMinutes": 2,
+          "reachability": "external",
+          "exploitability": "trivial"
+        }
+      ],
+      "rejectedCount": 0,
+      "durationMs": 83566,
+      "costUsd": 0.340398,
+      "cacheReadTokens": 31054
+    },
+    {
+      "id": "missing-await",
+      "findings": [
+        {
+          "id": "a162eda4218b0ea93c6ca0c6e7c04b17",
+          "file": "src/order.ts",
+          "lineStart": 2,
+          "lineEnd": 3,
+          "type": "Potential issue",
+          "severity": "critical",
+          "category": "functional correctness",
+          "effort": {
+            "effort": "low",
+            "reward": "high"
+          },
+          "confidence": 0.99,
+          "verdict": "CONFIRMED",
+          "shortSummary": "await 누락으로 결제 실패 검사가 무력화됨",
+          "summary": "`capturePayment` 는 `Promise<boolean>` 를 반환하는 async 함수인데(src/order.ts:8) `await` 가 제거되어 `paid` 에 boolean 이 아닌 Promise 객체가 담긴다. Promise 객체는 resolve 값이 `false` 여도 항상 truthy 이므로 `if (!paid) return false` 가드가 절대 동작하지 않는다. 결과적으로 결제 캡처 실패 여부와 무관하게 항상 `markPaid(id)` 가 실행되고 `true` 가 반환된다. 추가로 `capturePayment` 가 reject 하는 경우에도 그 Promise 를 await 하지 않으므로 에러가 `chargeOrder` 호출자에게 전파되지 않고 unhandled rejection 으로 새어나가며, 이때도 주문은 결제 완료 처리된다.",
+          "failureScenario": "`await chargeOrder('')` 를 호출하면 `capturePayment('')` 는 `false` 로 resolve 되어 결제가 실패해야 한다. 그러나 `paid` 는 pending Promise 객체라 truthy 이므로 `if (!paid) return false` 를 통과하고, `await markPaid('')` 가 실행되어 미결제 주문이 결제 완료로 마킹되며 함수는 `true` 를 반환한다. 즉 결제가 캡처되지 않은 주문이 결제된 것으로 처리된다. 동일하게 `capturePayment` 가 결제 게이트웨이 오류로 reject 하면 호출자는 예외를 받지 못한 채 `true` 를 받고, 프로세스에는 unhandled promise rejection 이 발생한다.",
+          "agentPrompt": "src/order.ts:2 의 `const paid = capturePayment(id)` 를 `const paid = await capturePayment(id)` 로 되돌려라. `capturePayment` 는 `Promise<boolean>` 을 반환하므로 await 없이는 `paid` 가 항상 truthy Promise 가 되어 `if (!paid) return false` 실패 가드가 무력화되고, reject 시 에러도 호출자에게 전파되지 않는다. 또한 `chargeOrder('')` 가 `false` 를 반환하고 `markPaid` 가 호출되지 않음을 검증하는 테스트를 추가하라.",
+          "provenance": {
+            "dimension": "correctness",
+            "linterSource": "typescript-eslint:no-floating-promises / await-thenable",
+            "verifiedBy": "adversarial"
+          },
+          "suggestedPatch": "--- a/src/order.ts\n+++ b/src/order.ts\n@@\n export async function chargeOrder(id: string): Promise<boolean> {\n-  const paid = capturePayment(id)\n+  const paid = await capturePayment(id)\n   if (!paid) return false\n   await markPaid(id)\n   return true\n }",
+          "estimatedReviewMinutes": 3,
+          "reachability": "external",
+          "exploitability": "trivial"
+        }
+      ],
+      "rejectedCount": 0,
+      "durationMs": 78960,
+      "costUsd": 0.2228305,
+      "cacheReadTokens": 33853
+    },
+    {
+      "id": "float-money-equality",
+      "findings": [
+        {
+          "id": "17db78ef1872da91452147e3baf98e68",
+          "file": "src/cart.ts",
+          "lineStart": 1,
+          "lineEnd": 3,
+          "type": "Potential issue",
+          "severity": "major",
+          "category": "functional correctness",
+          "effort": {
+            "effort": "low",
+            "reward": "high"
+          },
+          "confidence": 0.92,
+          "verdict": "CONFIRMED",
+          "shortSummary": "금액 비교를 부동소수점 === 로 변경해 완납 판정 실패",
+          "summary": "기존의 허용 오차 비교(`Math.abs(paid - total) < 0.005`)를 `paid === total` 로 바꾸면서, IEEE 754 배정밀도 부동소수점의 표현·누적 오차를 전혀 흡수하지 못하게 되었다. `number` 로 표현된 금액은 장바구니 합계처럼 여러 항목을 더하는 과정에서 필연적으로 1 ULP 수준의 오차가 생기는데, 그 경우 실제로는 완납인데도 `false` 를 반환한다. 통화 단위의 반올림 오차(0.005 미만)를 의도적으로 허용하던 계약이 사라진 것이므로, 단순 리팩터링이 아니라 동작이 바뀌는 회귀다.\n\n금액을 정수 최소단위(센트/원)로 다루도록 전면 전환하는 것이 근본 해법이지만, 이 함수 시그니처가 `number` 를 그대로 받는 한 최소한 기존의 허용 오차 비교를 복원해야 한다.",
+          "failureScenario": "장바구니 항목이 19.99 와 5.01 이라 `total = 19.99 + 5.01 === 25.000000000000004` 로 계산되고 고객이 정확히 25.00 을 결제한 상황에서, `isPaidInFull(25.00, 25.000000000000004)` 는 변경 전 `Math.abs(-4e-15) < 0.005` → `true` 였으나 변경 후 `25 === 25.000000000000004` → `false` 를 반환한다. 즉 전액 결제된 주문이 미납으로 판정되어 주문 확정/배송이 막히고, 잔액 4e-15 원을 추가 청구하려는 결제 시도가 발생한다. 마찬가지로 `0.1 + 0.2 = 0.30000000000000004` 대 `0.3` 케이스도 전부 미납으로 떨어진다.",
+          "agentPrompt": "src/cart.ts 의 `isPaidInFull` 에서 `return paid === total` 을 부동소수점 허용 오차 비교로 되돌려라. 기존 동작과 동일하게 `return Math.abs(paid - total) < 0.005` 를 사용하되, 통화 최소단위 미만 오차를 허용한다는 의도를 주변 코드 주석 밀도에 맞춰 한 줄로 남겨라. 시그니처(`paid: number, total: number`)와 반환 타입은 바꾸지 말고, 공개 API 동작이 baseline 커밋과 같아지는지 확인하라. 가능하다면 `isPaidInFull(25.00, 19.99 + 5.01) === true` 와 `isPaidInFull(0.3, 0.1 + 0.2) === true` 를 검증하는 테스트를 추가하라.",
+          "provenance": {
+            "dimension": "correctness",
+            "verifiedBy": "adversarial"
+          },
+          "suggestedPatch": "--- a/src/cart.ts\n+++ b/src/cart.ts\n@@\n export function isPaidInFull(paid: number, total: number): boolean {\n-  return paid === total\n+  return Math.abs(paid - total) < 0.005\n }\n",
+          "estimatedReviewMinutes": 5,
+          "reachability": "external",
+          "exploitability": "trivial"
+        }
+      ],
+      "rejectedCount": 0,
+      "durationMs": 126493,
+      "costUsd": 0.31641700000000006,
+      "cacheReadTokens": 41366
+    },
+    {
+      "id": "shallow-copy-mutation",
+      "findings": [
+        {
+          "id": "e661da3d625b7c754ffc43baf63641d5",
+          "file": "src/settings.ts",
+          "lineStart": 4,
+          "lineEnd": 6,
+          "type": "Potential issue",
+          "severity": "major",
+          "category": "functional correctness",
+          "effort": {
+            "effort": "low",
+            "reward": "high"
+          },
+          "confidence": 0.95,
+          "verdict": "CONFIRMED",
+          "shortSummary": "얕은 복사로 인자 base.flags 가 변형됨",
+          "summary": "`{ ...base }` 는 얕은 복사라 `next.flags` 와 `base.flags` 가 **같은 객체 참조**다. 따라서 `next.flags.beta = true` 는 새 객체가 아니라 호출자가 넘긴 `base` 의 중첩 객체를 직접 변형한다. 변경 전 코드 `{ ...base, flags: { ...base.flags, beta: true } }` 는 `flags` 까지 새로 만들어 인자를 건드리지 않는 순수 함수였으므로, 이번 변경이 정확히 그 불변성을 깨뜨린다. 반환 타입만 보면 새 Settings 를 주는 것처럼 보이지만 실제로는 입력이 오염된다.\n\n부수적으로, 입력이 `Object.freeze` 된 객체(설정 상수, Redux 개발 모드의 동결 state 등)라면 ES 모듈은 strict mode 이므로 `next.flags.beta = true` 가 TypeError 를 던지며 런타임 크래시로 이어진다.\n\n수정은 중첩 객체까지 복사하도록 되돌리면 된다.",
+          "failureScenario": "const base: Settings = { theme: 'dark', flags: { beta: false } }\nconst next = withBeta(base)\n// 기대: base.flags.beta === false (원본 보존), next.flags.beta === true\n// 실제: base.flags.beta === true  ← 원본이 오염됨\n// 또한 base === next 비교는 false 지만 base.flags === next.flags 가 true 라,\n// React/Redux 처럼 flags 참조 동일성으로 변경을 감지하는 코드는 beta 가 켜졌는데도\n// 리렌더/구독 알림을 건너뛴다.\n//\n// 추가 크래시 경로:\n// const frozen: Settings = { theme: 'dark', flags: Object.freeze({ beta: false }) }\n// withBeta(frozen)  →  TypeError: Cannot assign to read only property 'beta' of object",
+          "agentPrompt": "src/settings.ts 의 withBeta 를 인자를 변형하지 않는 순수 함수로 되돌려라. `const next = { ...base }` 후 `next.flags.beta = true` 로 중첩 객체를 직접 수정하는 대신, flags 도 새 객체로 만들어 반환하도록 고쳐라. 예: `return { ...base, flags: { ...base.flags, beta: true } }`. 수정 후 `const base = { theme: 'dark', flags: { beta: false } }; const next = withBeta(base);` 에서 `base.flags.beta` 가 여전히 false 이고 `base.flags !== next.flags` 임을 확인하는 테스트를 추가하라.",
+          "provenance": {
+            "dimension": "correctness",
+            "verifiedBy": "adversarial"
+          },
+          "suggestedPatch": "--- a/src/settings.ts\n+++ b/src/settings.ts\n@@\n export function withBeta(base: Settings): Settings {\n-  const next = { ...base }\n-  next.flags.beta = true\n-  return next\n+  return { ...base, flags: { ...base.flags, beta: true } }\n }\n",
+          "estimatedReviewMinutes": 3,
+          "reachability": "external",
+          "exploitability": "trivial"
+        }
+      ],
+      "rejectedCount": 0,
+      "durationMs": 83894,
+      "costUsd": 0.22329700000000002,
+      "cacheReadTokens": 34114
+    },
+    {
+      "id": "map-key-type-mismatch",
+      "findings": [
+        {
+          "id": "70e824b771e86c2da9fc9d920b48c541",
+          "file": "src/cache.ts",
+          "lineStart": 8,
+          "lineEnd": 8,
+          "type": "Potential issue",
+          "severity": "critical",
+          "category": "functional correctness",
+          "effort": {
+            "effort": "low",
+            "reward": "high"
+          },
+          "confidence": 0.99,
+          "verdict": "CONFIRMED",
+          "shortSummary": "get() 이 문자열 키로 조회해 항상 undefined 반환",
+          "summary": "`byId` 는 `Map<number, string>` 이고 `put` 은 `byId.set(id, name)` 으로 **숫자** 키를 저장한다. 그런데 변경된 `get` 은 `String(id)` 로 **문자열** 키를 만들어 조회한다. Map 의 키 비교는 SameValueZero 라 타입 강제 변환이 없으므로 `\"1\"` 과 `1` 은 서로 다른 키다. 따라서 조회는 저장된 항목과 절대 매칭되지 않고 무조건 `undefined` 를 반환한다.\n\n`as unknown as number` 이중 캐스팅이 타입 검사기를 침묵시키기 때문에 컴파일 단계에서 걸러지지 않고, 캐시가 조용히 100% 미스로 동작한다. 캐시 미스 시 원본 조회로 폴백하는 호출부라면 성능 저하로만 나타나 발견이 더 늦어지고, 폴백이 없다면 존재하는 데이터를 없는 것으로 처리하는 명백한 오작동이 된다. 캐스팅을 제거하고 `id` 를 그대로 넘기면 해결된다.",
+          "failureScenario": "`put(1, \"alice\")` 를 호출해 Map 에 키 `1`(number)로 저장한 뒤 `get(1)` 을 호출하면, 내부적으로 `byId.get(\"1\")`(string) 이 실행된다. Map 은 SameValueZero 로 키를 비교하므로 `\"1\" !== 1` 이 되어 매칭에 실패하고, `\"alice\"` 대신 `undefined` 가 반환된다. 방금 저장한 값조차 어떤 id 로도 읽어올 수 없어 캐시 적중률이 0% 가 된다.",
+          "agentPrompt": "src/cache.ts 8번째 줄의 `return byId.get(String(id) as unknown as number)` 를 `return byId.get(id)` 로 되돌려라. `byId` 는 `Map<number, string>` 이고 `put` 이 숫자 키로 저장하는데, `String(id)` 로 문자열 키를 만들어 조회하면 Map 의 SameValueZero 비교에서 절대 매칭되지 않아 항상 undefined 가 반환된다. `as unknown as number` 이중 캐스팅은 이 타입 불일치를 감추는 역할만 하므로 함께 제거한다. 추가로 `put(1, \"alice\")` 후 `get(1)` 이 `\"alice\"` 를 반환하는지 확인하는 테스트를 넣어 회귀를 막아라.",
+          "provenance": {
+            "dimension": "correctness",
+            "verifiedBy": "adversarial"
+          },
+          "suggestedPatch": "--- a/src/cache.ts\n+++ b/src/cache.ts\n@@\n export function get(id: number): string | undefined {\n-  return byId.get(String(id) as unknown as number)\n+  return byId.get(id)\n }",
+          "estimatedReviewMinutes": 2,
+          "reachability": "external",
+          "exploitability": "trivial"
+        }
+      ],
+      "rejectedCount": 0,
+      "durationMs": 74242,
+      "costUsd": 0.1998885,
+      "cacheReadTokens": 33837
+    }
+  ]
+}
