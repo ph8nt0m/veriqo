@@ -97,6 +97,38 @@ describe('키 이름으로 판단하는 대입', () => {
     }
   })
 
+  it('따옴표 안의 특수문자를 표현식으로 오인하지 않는다', () => {
+    // 도그푸딩 리뷰가 잡은 회귀. 강한 비밀번호에는 `$`·`(`·`{` 가 흔하다.
+    for (const line of [
+      'const clientSecret = "aB3$dE6fG9hJ2kL5"',
+      "const password = 'p@ss(word)1234'",
+      'DB_PASSWORD="Str0ng$Pass2024x"',
+      'api_key: "a{b}c1234567890"',
+    ]) {
+      expect(maskSecrets(line, { allowUnquoted: true }).text, line).toContain(
+        marker('ASSIGNED_SECRET'),
+      )
+    }
+  })
+
+  it('한 줄의 두 값을 가로질러 삼키지 않는다', () => {
+    // 종결자를 막지 않으면 `"short", token: "` 을 하나로 본다.
+    const line = 'const c = { password: "short", token: "abcdefghijklmnop" }'
+    const out = maskSecrets(line).text
+    expect(out).toContain('"short"')
+    expect(out).not.toContain('abcdefghijklmnop')
+    expect(out.match(/REDACTED_ASSIGNED_SECRET/g)).toHaveLength(1)
+  })
+
+  it('닫는 따옴표를 남기지 않는다', () => {
+    const out = maskSecrets("const password = 'p@ss(word)1234'").text
+    expect(out).toBe("const password = '***REDACTED_ASSIGNED_SECRET***'")
+  })
+
+  it('보간은 따옴표 안이어도 표현식이다', () => {
+    expect(maskSecrets('const token = `Bearer ${accessTokenValue}`').text).toContain('accessToken')
+  })
+
   it('코드를 자르지 않는다 — 깨진 문법이 모델로 가면 안 된다', () => {
     // 실측에서 `const token = ***REDACTED***).toString('hex')` 가 나갔다.
     const line = "const token = randomBytes(24).toString('hex')"
@@ -251,6 +283,48 @@ describe('diff 마스킹', () => {
     for (const p of ['src/a.ts', 'App.tsx', 'main.py', 'README.md', 'environment.ts']) {
       expect(isConfigPath(p), p).toBe(false)
     }
+  })
+
+  it('따옴표를 쓰지 않는 설정성 파일을 포함한다', () => {
+    // 셸·Dockerfile·Makefile·.npmrc 에서 `KEY=value` 는 리터럴 자격증명이다.
+    // 빠뜨리면 평문 비밀번호가 아무 그물에도 안 걸리고 조용히 모델로 나간다.
+    for (const p of [
+      'scripts/deploy.sh',
+      'deploy/release.bash',
+      'Dockerfile',
+      'docker/Dockerfile.prod',
+      'Makefile',
+      '.npmrc',
+      '.netrc',
+      'docker-compose.yml',
+      'infra/vars.tfvars',
+    ]) {
+      expect(isConfigPath(p), p).toBe(true)
+    }
+  })
+
+  it('코드 확장자가 dotenv 규칙을 이긴다', () => {
+    // `env(\.|$)` 의 점이 **확장자 앞의 점**에도 붙어 `env.ts` 가 잡혔다.
+    for (const p of ['src/env.ts', 'env.js', 'config.env.ts', 'env.tsx', 'env.json']) {
+      expect(isConfigPath(p), p).toBe(false)
+    }
+  })
+
+  it('셸 스크립트의 평문 비밀번호를 가린다', () => {
+    const { hits, files } = maskFileDiffs([
+      {
+        path: 'scripts/deploy.sh',
+        hunks: [{ lines: [{ kind: 'add', text: 'export DB_PASSWORD=Xk39dlsmA02lfk' }] }],
+      },
+    ])
+    expect(hits).toEqual([{ kind: 'ASSIGNED_SECRET', count: 1 }])
+    expect(files[0]?.hunks[0]?.lines[0]?.text).not.toContain('Xk39dlsmA02lfk')
+  })
+
+  it('셸 스크립트에서도 명령 치환은 가리지 않는다', () => {
+    // 허용목록을 넓혀도 과대 마스킹이 되살아나지 않는다.
+    const line = 'export DB_PASSWORD=$(vault read -field=value secret/db)'
+    expect(maskSecrets(line, { allowUnquoted: true }).text).toBe(line)
   })
 
   it('줄 텍스트만 바꾸고 구조를 보존한다', () => {

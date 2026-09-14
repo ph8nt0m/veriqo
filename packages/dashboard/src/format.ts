@@ -62,8 +62,11 @@ export function formatDuration(ms: number | undefined): string {
   if (ms < 1000) return `${Math.round(ms)}ms`
   const s = ms / 1000
   if (s < 60) return `${s.toFixed(1)}s`
-  const m = Math.floor(s / 60)
-  const rem = Math.round(s - m * 60)
+  // **먼저 반올림하고 나눈다.** 분을 자른 뒤 나머지를 반올림하면 둘이 서로를
+  // 보정하지 않아 `1m 60s` 같은 없는 시각이 나온다 (119.6초가 그렇다).
+  const total = Math.round(s)
+  const m = Math.floor(total / 60)
+  const rem = total % 60
   return `${m}m ${String(rem).padStart(2, '0')}s`
 }
 

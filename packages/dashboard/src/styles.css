@@ -579,7 +579,7 @@ button {
   flex: 1 1 100%;
 }
 
-.section.empty .section-name {
+.section-empty .section-name {
   color: var(--fg-dim);
   font-weight: 500;
 }

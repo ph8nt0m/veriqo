@@ -22,6 +22,7 @@ export {
 } from './discovery.js'
 export {
   bundledDashboardDir,
+  checkHost,
   checkOrigin,
   DaemonError,
   type DaemonHandle,

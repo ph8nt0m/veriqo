@@ -142,6 +142,32 @@ export function checkOrigin(origin: string | undefined, port: number): boolean {
   return origin === `http://${HOST}:${port}` || origin === `http://localhost:${port}`
 }
 
+/**
+ * `Host` 헤더가 우리 것인가 — **DNS rebinding 방어**.
+ *
+ * `127.0.0.1` 바인딩은 남의 페이지가 요청을 *보내는* 것을 막지 못한다.
+ * 공격자가 자기 도메인을 `127.0.0.1` 로 해석시키면 그 페이지는 **같은
+ * 오리진**이 되어 CORS 없이 `GET /api/*` 응답을 읽는다 — 리뷰 내용·리포
+ * 경로·세션 토큰이 전부 노출된다. `Origin` 검사는 쓰기에만 걸리므로 읽기를
+ * 막지 못한다.
+ *
+ * 브라우저는 `Host` 에 **사용자가 친 이름**을 넣으므로, 그것이 우리 이름이
+ * 아니면 우리를 향한 요청이 아니다. 포트가 없는 `Host` 도 받는다 — 프록시가
+ * 떼는 경우가 있다.
+ */
+export function checkHost(host: string | undefined, port: number): boolean {
+  // 헤더가 없으면 HTTP/1.0 이거나 브라우저가 아니다. 로컬 바인딩을 믿는다.
+  if (host === undefined || host === '') return true
+  const name = host.startsWith('[')
+    ? (host.match(/^\[([^\]]+)\]/)?.[1] ?? '')
+    : (host.split(':')[0] ?? '')
+  const givenPort = host.startsWith('[')
+    ? host.slice(host.indexOf(']') + 1).replace(/^:/, '')
+    : (host.split(':')[1] ?? '')
+  if (givenPort !== '' && givenPort !== String(port)) return false
+  return name === HOST || name === 'localhost' || name === '::1' || name === '0:0:0:0:0:0:0:1'
+}
+
 export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandle> {
   if (opts.host !== undefined && opts.host !== HOST && opts.host !== 'localhost') {
     throw new DaemonError(
@@ -167,7 +193,19 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
 
   const app = new Hono()
 
-  // 쓰기 요청만 검사한다. 읽기는 localhost 바인딩으로 충분하다.
+  /**
+   * **읽기까지 `Host` 를 본다.** 로컬 바인딩만으로는 DNS rebinding 을 막지
+   * 못한다 — 공격자 도메인이 `127.0.0.1` 로 해석되면 그 페이지는 같은
+   * 오리진이 되어 세션 토큰까지 읽는다. `Origin` 검사는 쓰기에만 걸린다.
+   */
+  app.use('*', async (c, next) => {
+    if (!checkHost(c.req.header('Host'), port)) {
+      return c.json({ error: 'Host 가 허용되지 않는다' }, 403)
+    }
+    return await next()
+  })
+
+  // 쓰기 요청만 검사한다. 읽기는 위의 Host 검사 + localhost 바인딩으로 막는다.
   app.use('*', async (c, next) => {
     const method = c.req.method
     if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return await next()

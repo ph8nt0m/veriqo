@@ -33,6 +33,12 @@ export {
   type HandlerMap,
 } from './dispatch.js'
 export { type Flags, parseFlags, tokenize, unknownFlagMessage } from './flags.js'
+export {
+  buildHandlers,
+  type CommandServices,
+  formatQuota,
+  type QuotaInfo,
+} from './handlers.js'
 export { helpText } from './help.js'
 export {
   ALLOWED_OVERRIDE_KEYS,

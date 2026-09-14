@@ -86,9 +86,27 @@ const SECRET_KEY_WORDS =
 /** 이 길이 미만은 플레이스홀더로 본다 */
 export const MIN_ASSIGNED_SECRET_LENGTH = 12
 
-const ASSIGNED = new RegExp(
-  // `KEY = "value"` · `KEY: value` · `KEY=value`
-  `((?:^|[\\s,{(])["']?[\\w.-]*${SECRET_KEY_WORDS}[\\w.-]*["']?\\s*[:=]\\s*)(["'\`]?)([^\\s"'\`,;)}]{${MIN_ASSIGNED_SECRET_LENGTH},})(\\2)`,
+/** `KEY = ` · `KEY: ` · `KEY=` 까지. 키 이름이 시크릿처럼 생겼는지만 본다 */
+const KEY_PREFIX = `(?:^|[\\s,{(])["']?[\\w.-]*${SECRET_KEY_WORDS}[\\w.-]*["']?\\s*[:=]\\s*`
+
+/**
+ * 따옴표에 싸인 값. **닫는 따옴표까지 통째로** 본다.
+ *
+ * 값 문자 집합으로 자르면 `)`·`,`·`;` 가 든 비밀번호가 아예 매치되지 않는다 —
+ * `password = 'p@ss(word)1234'` 가 그렇게 샜다. 따옴표 안에서는 같은 따옴표만
+ * 종결자이므로 `(?!\2)` 로 그 하나만 막는다.
+ *
+ * 종결자를 막지 않으면 `password: "short", token: "..."` 에서 두 값을 가로질러
+ * 하나로 삼킨다.
+ */
+const ASSIGNED_QUOTED = new RegExp(
+  `(${KEY_PREFIX})(["'\`])((?:(?!\\2).){${MIN_ASSIGNED_SECRET_LENGTH},})\\2`,
+  'gi',
+)
+
+/** 따옴표 없는 값. env·셸 스타일이며 공백·구분자에서 끝난다 */
+const ASSIGNED_BARE = new RegExp(
+  `(${KEY_PREFIX})([^\\s"'\`,;)}]{${MIN_ASSIGNED_SECRET_LENGTH},})`,
   'gi',
 )
 
@@ -115,12 +133,18 @@ export function looksLikeLiteralSecret(
 ): boolean {
   // 보간은 언제나 표현식이다. 따옴표(백틱) 안이어도 그렇다.
   if (value.includes('${')) return false
-  // 자격증명에 나오지 않는 코드 문자.
-  if (/[()[\]{}<>`$\\]/.test(value)) return false
+
+  // **따옴표가 리터럴임을 증명한다.** 코드 문자 검사를 이 앞에 두면
+  // `password = "Str0ng$Pass2024x"` 가 표현식으로 오인돼 그냥 나간다 —
+  // 특수문자는 강한 비밀번호에 흔하므로 드문 경로가 아니다. 도그푸딩 리뷰가
+  // 잡은 회귀이고, 마스킹 보고도 비어 있어 유출을 알 수조차 없었다.
   if (quoted) return true
+
   // 따옴표가 없다. 설정 파일이 아니면 코드이므로 가리지 않는다.
   if (!allowUnquoted) return false
-  // 설정 파일이어도 점으로 이어진 식별자 사슬은 프로퍼티 접근이다.
+  // 자격증명에 나오지 않는 코드 문자. 따옴표 없는 값에만 본다.
+  if (/[()[\]{}<>`$\\]/.test(value)) return false
+  // 점으로 이어진 식별자 사슬은 프로퍼티 접근이다.
   return !/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/.test(value)
 }
 
@@ -131,10 +155,30 @@ export function looksLikeLiteralSecret(
  * 소스 파일에서 같은 모양은 **변수 참조**다. 확장자가 이 둘을 가른다 —
  * 줄 내용으로 코드인지 판단하려 들면 언어마다 틀린다.
  */
+/**
+ * 소스 코드 확장자. 여기 걸리면 설정 파일이 아니다.
+ *
+ * 이 가드가 없으면 `env.ts`·`config.env.ts` 가 dotenv 규칙에 걸린다 —
+ * `env(\.|$)` 의 `\.` 가 **확장자 앞의 점**에도 붙기 때문이다. `src/env.ts` 는
+ * 환경변수 파싱 모듈로 아주 흔한 이름이고, 그러면 과대 마스킹이 되살아난다.
+ */
+const CODE_EXTENSION =
+  /\.(?:[cm]?[jt]sx?|json|jsonc|md|mdx|py|rb|go|rs|java|kt|kts|php|cs|swift|c|h|cc|cpp|hpp|scala|ex|exs)$/i
+
 export function isConfigPath(path: string): boolean {
   const name = path.split('/').at(-1) ?? path
-  if (/^\.?env(\.|$)/i.test(name) || /\.env(\.|$)/i.test(name)) return true
-  return /\.(ya?ml|ini|properties|toml|cfg|conf|env|tfvars|dotenv)$/i.test(name)
+  // 코드 확장자가 먼저다. `env.ts` 를 dotenv 로 보지 않는다.
+  if (CODE_EXTENSION.test(name)) return false
+  // `.env` · `.env.local` · `env.production`
+  if (/(^|\.)env(\.|$)/i.test(name)) return true
+  // 확장자 없는 설정성 파일. 셸·Dockerfile·Makefile 에서 `KEY=value` 는
+  // 표현식이 아니라 **리터럴 자격증명**이다 — 이것들을 빼 두면 평문 비밀번호가
+  // 아무 그물에도 안 걸리고 조용히 모델로 나간다.
+  if (/^(?:Dockerfile|Containerfile|Makefile|docker-compose|Procfile)/i.test(name)) return true
+  if (/^\.(?:npmrc|netrc|envrc|pypirc|dockerenv)$/i.test(name)) return true
+  return /\.(?:ya?ml|ini|properties|toml|cfg|conf|tfvars|dotenv|sh|bash|zsh|fish|mk|make|dockerfile|service|systemd)$/i.test(
+    name,
+  )
 }
 
 /** URI 에 박힌 비밀번호. 사용자명은 남긴다 — 그것도 정보지만 자격증명은 아니다 */
@@ -174,12 +218,21 @@ export function maskSecrets(text: string, opts: MaskOptions = {}): MaskResult {
     return `${head}${marker('URI_PASSWORD')}${tail}`
   })
 
-  out = out.replace(ASSIGNED, (m, head: string, quote: string, value: string) => {
+  // 따옴표 있는 것을 **먼저** 처리한다. 반대로 하면 bare 규칙이 여는 따옴표
+  // 뒤부터 잘라 먹어 닫는 따옴표가 남는다.
+  out = out.replace(ASSIGNED_QUOTED, (m, head: string, quote: string, value: string) => {
     if (ALREADY.test(value)) return m
-    // 리터럴이 아니면 코드다. 코드를 가리면 리뷰가 불가능해진다.
-    if (!looksLikeLiteralSecret(value, quote !== '', allowUnquoted)) return m
+    if (!looksLikeLiteralSecret(value, true, allowUnquoted)) return m
     bump('ASSIGNED_SECRET')
     return `${head}${quote}${marker('ASSIGNED_SECRET')}${quote}`
+  })
+
+  out = out.replace(ASSIGNED_BARE, (m, head: string, value: string) => {
+    if (ALREADY.test(value)) return m
+    // 리터럴이 아니면 코드다. 코드를 가리면 리뷰가 불가능해진다.
+    if (!looksLikeLiteralSecret(value, false, allowUnquoted)) return m
+    bump('ASSIGNED_SECRET')
+    return `${head}${marker('ASSIGNED_SECRET')}`
   })
 
   // 보고 순서를 고정한다 — 프롬프트에 들어갈 수 있으므로 결정론적이어야 한다.

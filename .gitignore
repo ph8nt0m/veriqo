@@ -10,3 +10,6 @@ coverage/
 .env
 .env.*
 !.env.example
+
+# 로컬 실험용 시드 스크립트. 리포에 넣지 않는다.
+scratch/

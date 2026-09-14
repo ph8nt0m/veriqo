@@ -41,6 +41,16 @@ describe('소요 시간', () => {
     expect(formatDuration(28_800)).toBe('28.8s')
     expect(formatDuration(84_800)).toBe('1m 25s')
   })
+
+  it('없는 시각을 만들지 않는다', () => {
+    // 분을 자른 뒤 나머지를 반올림하면 `1m 60s` 가 나온다.
+    expect(formatDuration(119_600)).toBe('2m 00s')
+    expect(formatDuration(91_500)).toBe('1m 32s')
+    expect(formatDuration(59_600)).toBe('59.6s')
+    for (let ms = 60_000; ms < 200_000; ms += 100) {
+      expect(formatDuration(ms), String(ms)).not.toContain('60s')
+    }
+  })
 })
 
 describe('상대 시각', () => {

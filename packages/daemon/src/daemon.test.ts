@@ -25,6 +25,7 @@ import {
 } from './discovery.js'
 import {
   bundledDashboardDir,
+  checkHost,
   checkOrigin,
   DaemonError,
   omitNullish,
@@ -53,6 +54,22 @@ afterEach(() => {
 })
 
 const REPO = 'github.com/acme/app'
+
+/** 날 HTTP 로 상태 코드만 읽는다. `Host` 를 우리가 정해야 할 때 쓴다 */
+async function rawGet(port: number, path: string, host: string): Promise<number> {
+  const { request } = await import('node:http')
+  return await new Promise<number>((resolve, reject) => {
+    const req = request(
+      { host: HOST, port, path, method: 'GET', headers: { Host: host } },
+      (res) => {
+        res.resume()
+        res.on('end', () => resolve(res.statusCode ?? 0))
+      },
+    )
+    req.on('error', reject)
+    req.end()
+  })
+}
 
 const findingRow = (over: Partial<NewFinding> = {}): NewFinding => ({
   id: 'f1',
@@ -202,6 +219,49 @@ describe('Origin 검증', () => {
     // 인증이 없어도 남의 페이지가 내 데몬을 조작하는 것은 막아야 한다.
     expect(checkOrigin('https://evil.example', 7391)).toBe(false)
     expect(checkOrigin('http://127.0.0.1:9999', 7391)).toBe(false)
+  })
+})
+
+describe('Host 검증 (DNS rebinding)', () => {
+  it('우리 이름만 받는다', () => {
+    expect(checkHost('127.0.0.1:7391', 7391)).toBe(true)
+    expect(checkHost('localhost:7391', 7391)).toBe(true)
+    expect(checkHost('[::1]:7391', 7391)).toBe(true)
+  })
+
+  it('남의 도메인을 거부한다', () => {
+    // 공격자가 자기 도메인을 127.0.0.1 로 해석시키면 그 페이지는 같은
+    // 오리진이 되어 CORS 없이 GET 응답을 읽는다 — 세션 토큰까지 샌다.
+    expect(checkHost('evil.example:7391', 7391)).toBe(false)
+    expect(checkHost('rebind.attacker.com', 7391)).toBe(false)
+  })
+
+  it('포트가 다르면 거부한다', () => {
+    expect(checkHost('127.0.0.1:9999', 7391)).toBe(false)
+  })
+
+  it('포트 없는 Host 도 받는다 — 프록시가 떼는 경우가 있다', () => {
+    expect(checkHost('localhost', 7391)).toBe(true)
+  })
+
+  it('헤더가 없으면 로컬 바인딩을 믿는다', () => {
+    // HTTP/1.0 이거나 브라우저가 아닌 클라이언트다.
+    expect(checkHost(undefined, 7391)).toBe(true)
+    expect(checkHost('', 7391)).toBe(true)
+  })
+
+  it('읽기까지 막는다 — Origin 검사는 쓰기에만 걸린다', async () => {
+    const port = await findFreePort(DEFAULT_PORT + 1200)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, noStatic: true })
+    try {
+      // `fetch` 로는 `Host` 를 못 바꾼다 (금지 헤더다) — 그것이 바로 이 방어가
+      // 통하는 이유이기도 하다. 날 HTTP 로 rebinding 상황을 흉내 낸다.
+      expect(await rawGet(port, '/api/session', 'rebind.attacker.com')).toBe(403)
+      expect(await rawGet(port, '/api/session', `${HOST}:${port}`)).toBe(200)
+    } finally {
+      await handle.close()
+    }
   })
 })
 

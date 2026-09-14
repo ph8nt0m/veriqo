@@ -254,12 +254,20 @@ function applySchema(raw: Database.Database): void {
     if (applied.has(m.version)) continue
     // 마이그레이션 하나는 원자적으로 적용한다. 중간에 실패하면 전부 되돌린다.
     const tx = raw.transaction(() => {
+      // **트랜잭션 안에서 다시 확인한다.** 밖에서 읽은 목록은 이미 낡았을 수
+      // 있다 — 데몬과 CLI 가 동시에 DB 를 열면 둘 다 "아직 안 됐다"로 보고
+      // 둘 다 `ALTER TABLE` 을 시도해, 뒤늦은 쪽이 `duplicate column name` 으로
+      // 죽는다. `openDb` 가 던지면 그 프로세스는 아무것도 못 한다.
+      const done = raw.prepare('SELECT 1 FROM _migrations WHERE version = ?').get(m.version)
+      if (done !== undefined) return
       for (const stmt of m.up) raw.exec(stmt)
       raw
         .prepare('INSERT INTO _migrations (version, name, applied_at) VALUES (?, ?, ?)')
         .run(m.version, m.name, Math.floor(Date.now() / 1000))
     })
-    tx()
+    // `immediate` 는 쓰기 잠금을 **먼저** 잡는다. 기본 deferred 는 읽기로 시작해
+    // 쓰기 승격에서 경합하고, 그때는 되돌릴 수 없는 지점을 이미 지났다.
+    tx.immediate()
   }
 }
 

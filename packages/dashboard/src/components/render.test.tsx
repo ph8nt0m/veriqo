@@ -1,10 +1,12 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { MergeReadiness, ReviewListItem, Triaged, ViewableFinding, ViewStatus } from '../types'
+import { formatProgress } from '../useEvents'
 import { Banner } from './Banner'
 import { Detail, diffClass } from './Detail'
 import { Empty } from './Empty'
 import { Filters } from './Filters'
+import { optionLabel } from './Header'
 import { Readiness } from './Readiness'
 import { Runs } from './Runs'
 import { Triage } from './Triage'
@@ -137,6 +139,42 @@ describe('필터 렌더', () => {
     expect(html).toContain('<legend')
   })
 
+  it('스냅샷 데이터가 없으면 토글을 잠근다', () => {
+    // 동작하는 것처럼 보이는 토글은 없는 토글보다 나쁘다 — 켜 놓고
+    // "해결된 것이 없구나"로 잘못 읽는다.
+    const html = renderToStaticMarkup(
+      <Filters
+        buckets={[]}
+        total={0}
+        visible={0}
+        hideResolved={false}
+        hideOutdated={false}
+        onSeverity={noop}
+        onHideResolved={noop}
+        onHideOutdated={noop}
+      />,
+    )
+    expect(html).toContain('disabled')
+    expect(html).toContain('P16')
+  })
+
+  it('스냅샷이 준비되면 잠금을 푼다', () => {
+    const html = renderToStaticMarkup(
+      <Filters
+        buckets={[]}
+        total={0}
+        visible={0}
+        hideResolved={false}
+        hideOutdated={false}
+        snapshotsReady
+        onSeverity={noop}
+        onHideResolved={noop}
+        onHideOutdated={noop}
+      />,
+    )
+    expect(html).not.toContain('disabled')
+  })
+
   it('버킷이 없어도 전체 버튼은 남는다', () => {
     const html = renderToStaticMarkup(
       <Filters
@@ -163,6 +201,14 @@ describe('triage 렌더', () => {
       expect(html, label).toContain(label)
     }
     expect(html.indexOf('Blockers')).toBeLessThan(html.indexOf('Advisory'))
+  })
+
+  it('빈 섹션에 독립 빈 화면 스타일을 씌우지 않는다', () => {
+    // `.empty` 를 그대로 쓰면 점선 테두리와 가운데 정렬이 함께 걸려
+    // 섹션이 커다란 상자로 그려진다.
+    const html = renderToStaticMarkup(<Triage triaged={triaged()} onSelect={noop} />)
+    expect(html).toContain('section section-empty')
+    expect(html).not.toContain('class="section empty"')
   })
 
   it('PLAUSIBLE 에만 배지를 붙인다', () => {
@@ -315,6 +361,46 @@ describe('런 목록 렌더', () => {
     expect(renderToStaticMarkup(<Runs reviews={[]} onSelect={noop} />)).toContain(
       '아직 리뷰가 없다',
     )
+  })
+})
+
+describe('진행 이벤트 포맷', () => {
+  it('정적분석 도구 수를 개수로 쓴다 — 이름을 늘어놓지 않는다', () => {
+    const line = formatProgress(
+      JSON.stringify({
+        kind: 'analysis_done',
+        ran: ['tsc', 'biome', 'eslint', 'knip'],
+        diagnostics: 12,
+      }),
+    )
+    expect(line).toBe('정적분석 4종 — 진단 12개')
+  })
+
+  it('깨진 이벤트를 버린다 — 진행 표시가 화면을 막으면 안 된다', () => {
+    expect(formatProgress('{not json')).toBeUndefined()
+  })
+})
+
+describe('리포 선택기', () => {
+  it('마지막 런 상태를 드러낸다', () => {
+    // 개수만 보이면 마지막 런이 오류인 리포가 정상 리포와 똑같이 보인다.
+    const bad = optionLabel({
+      repoId: 'github.com/acme/two',
+      trusted: false,
+      reviews: 12,
+      lastStartedAt: 1,
+      lastStatus: 'error',
+    })
+    expect(bad).toContain('오류')
+    expect(
+      optionLabel({
+        repoId: 'github.com/acme/one',
+        trusted: false,
+        reviews: 12,
+        lastStartedAt: 1,
+        lastStatus: 'success',
+      }),
+    ).toBe('github.com/acme/one (12)')
   })
 })
 

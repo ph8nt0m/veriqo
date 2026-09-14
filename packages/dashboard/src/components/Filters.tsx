@@ -12,6 +12,10 @@ import { Dot } from './atoms'
  * 그래서 "전체" 버튼을 항상 먼저 두고, 필터가 걸린 상태에서는 걸러낸 수를
  * 화면에 남긴다 — 필터의 존재가 눈에 보여야 한다.
  */
+/** 잠긴 토글에 붙는 설명. 왜 못 쓰는지 말하지 않으면 고장으로 읽힌다 */
+export const RESOLVED_HINT =
+  '스냅샷 비교(P16)가 해결·만료를 채운 뒤에 켜진다 — 지금은 걸러낼 값이 없다'
+
 export function Filters({
   buckets,
   total,
@@ -19,6 +23,7 @@ export function Filters({
   severity,
   hideResolved,
   hideOutdated,
+  snapshotsReady = false,
   onSeverity,
   onHideResolved,
   onHideOutdated,
@@ -29,6 +34,8 @@ export function Filters({
   severity?: Severity | undefined
   hideResolved: boolean
   hideOutdated: boolean
+  /** 스냅샷 비교가 `resolved`·`outdated` 를 채우기 시작했나 (P16) */
+  snapshotsReady?: boolean | undefined
   onSeverity: (s: Severity | undefined) => void
   onHideResolved: (v: boolean) => void
   onHideOutdated: (v: boolean) => void
@@ -60,18 +67,26 @@ export function Filters({
         </button>
       ))}
       <span className="spacer" />
-      <label className="toggle">
+      {/*
+        `resolved`·`outdated` 를 채우는 것은 스냅샷 비교(P16)다. 지금은 아무
+        finding 도 그 값을 갖지 않으므로 **켜도 아무것도 걸러지지 않는다.**
+        동작하는 것처럼 보이는 토글은 없는 토글보다 나쁘다 — 사용자가 켜 놓고
+        "해결된 것이 없구나"로 잘못 읽는다. 데이터가 올 때까지 잠가 둔다.
+      */}
+      <label className="toggle" title={RESOLVED_HINT}>
         <input
           type="checkbox"
           checked={hideResolved}
+          disabled={!snapshotsReady}
           onChange={(e) => onHideResolved(e.currentTarget.checked)}
         />
         해결됨 숨김
       </label>
-      <label className="toggle">
+      <label className="toggle" title={RESOLVED_HINT}>
         <input
           type="checkbox"
           checked={hideOutdated}
+          disabled={!snapshotsReady}
           onChange={(e) => onHideOutdated(e.currentTarget.checked)}
         />
         오래됨 숨김

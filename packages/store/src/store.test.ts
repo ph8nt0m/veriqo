@@ -87,6 +87,22 @@ describe('마이그레이션', () => {
     closeDb(b)
   })
 
+  it('두 프로세스가 동시에 열어도 마이그레이션이 한 번만 적용된다', () => {
+    // 데몬과 CLI 가 같이 뜨면 둘 다 "아직 안 됐다"로 보고 둘 다 ALTER 를
+    // 시도해 뒤늦은 쪽이 `duplicate column name` 으로 죽었다.
+    const path = join(dir, 'concurrent-migrate.db')
+    const a = openDb({ path })
+    const b = openDb({ path })
+    expect(appliedMigrations(a)).toHaveLength(SCHEMA_VERSION)
+    expect(appliedMigrations(b)).toHaveLength(SCHEMA_VERSION)
+    // 세 번째가 붙어도 그대로다
+    const c = openDb({ path })
+    expect(appliedMigrations(c)).toHaveLength(SCHEMA_VERSION)
+    closeDb(a)
+    closeDb(b)
+    closeDb(c)
+  })
+
   it('WAL 과 foreign_keys 를 켠다 (데몬·CLI 동시 접근용)', () => {
     const mode = db.$client.pragma('journal_mode', { simple: true })
     expect(String(mode).toLowerCase()).toBe('wal')

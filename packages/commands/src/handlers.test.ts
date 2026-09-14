@@ -1,0 +1,165 @@
+import { describe, expect, it, vi } from 'vitest'
+import { dispatch } from './dispatch.js'
+import { buildHandlers, type CommandServices, formatQuota } from './handlers.js'
+import { parseCommand } from './parse.js'
+import type { CommandSite } from './registry.js'
+
+const base = {
+  site: 'pr_comment' as CommandSite,
+  commentId: 1,
+  prNumber: 7,
+  author: 'dongjun',
+  raw: '',
+}
+
+const run = async (
+  text: string,
+  services: CommandServices,
+  site: CommandSite = 'pr_comment',
+  raw = text,
+) =>
+  await dispatch(
+    parseCommand(text, { site }),
+    { ...base, site, raw },
+    {
+      handlers: buildHandlers(services),
+    },
+  )
+
+describe('주입', () => {
+  it('주입하지 않은 명령은 맵에 없다 — 디스패처가 아직 없다고 답한다', async () => {
+    const r = await run('@veriqo review', {})
+    expect(r?.acted).toBe(false)
+    expect(r?.reply).toContain('핸들러가 등록되지 않았다')
+  })
+})
+
+describe('review / full review', () => {
+  it('증분과 전체를 구분해 넘긴다', async () => {
+    const review = vi.fn(async () => ({ findings: 3 }))
+    await run('@veriqo review', { review })
+    expect(review).toHaveBeenCalledWith({ prNumber: 7, full: false })
+    await run('@veriqo full review', { review })
+    expect(review).toHaveBeenLastCalledWith({ prNumber: 7, full: true })
+  })
+
+  it('결함이 없으면 그렇다고 말한다', async () => {
+    const r = await run('@veriqo review', { review: async () => ({ findings: 0 }) })
+    expect(r?.reply).toContain('결함이 없다')
+    expect(r?.acted).toBe(true)
+  })
+
+  it('건너뛴 것과 결함이 없는 것을 구분한다', async () => {
+    // 조용한 결과를 "문제 없음"으로 읽게 두면 안 된다 (ADR-0020).
+    const r = await run('@veriqo review', {
+      review: async () => ({ findings: 0, skipped: '문서만 바뀌었다' }),
+    })
+    expect(r?.acted).toBe(false)
+    expect(r?.reply).toContain('건너뛰었다')
+    expect(r?.reply).toContain('문서만')
+    expect(r?.reply).not.toContain('결함이 없다')
+  })
+})
+
+describe('pause / resume / ignore', () => {
+  it('상태를 저장하고 되돌리는 법을 알린다', async () => {
+    const setPaused = vi.fn(async () => {})
+    const paused = await run('@veriqo pause', { setPaused })
+    expect(setPaused).toHaveBeenCalledWith({ prNumber: 7, paused: true })
+    expect(paused?.reply).toContain('resume')
+
+    await run('@veriqo resume', { setPaused })
+    expect(setPaused).toHaveBeenLastCalledWith({ prNumber: 7, paused: false })
+  })
+
+  it('ignore 는 언제 되돌아오는지와 무엇이 계속 되는지를 말한다', async () => {
+    const r = await run('@veriqo ignore', { setIgnored: async () => {} }, 'pr_description')
+    expect(r?.reply).toContain('다음 커밋')
+    expect(r?.reply).toContain('chat')
+  })
+})
+
+describe('resolve / approve', () => {
+  it('resolve 는 수락이 아니라고 못 박는다', async () => {
+    // 메트릭이 이 구분에 기댄다 (ADR-0008).
+    const r = await run('@veriqo resolve', { resolveAll: async () => 5 })
+    expect(r?.reply).toContain('5개')
+    expect(r?.reply).toContain('수락으로 세지 않는다')
+  })
+
+  it('approve 를 부른다', async () => {
+    const approve = vi.fn(async () => {})
+    await run('@veriqo approve', { approve })
+    expect(approve).toHaveBeenCalledWith(7)
+  })
+})
+
+describe('rate limit', () => {
+  it('리뷰를 소모하지 않는다 — acted 가 false 다', async () => {
+    const r = await run('@veriqo rate limit', { quota: async () => ({ remaining: 12 }) })
+    expect(r?.acted).toBe(false)
+    expect(r?.reply).toContain('12')
+  })
+
+  it('모르면 모른다고 쓴다 — 0 도 무제한도 거짓이다', () => {
+    expect(formatQuota({})).toContain('알 수 없다')
+    expect(formatQuota(undefined)).toContain('조회하지 못했다')
+  })
+
+  it('한도와 초기화 시각이 있으면 함께 쓴다', () => {
+    const t = formatQuota({ remaining: 3, limit: 50, resetsAt: '2026-09-14T18:00:00Z' })
+    expect(t).toContain('3/50')
+    expect(t).toContain('초기화')
+  })
+
+  it('설명이 있으면 덧붙인다', () => {
+    expect(formatQuota({ remaining: 1, note: '구독 한도다' })).toContain('구독 한도다')
+  })
+})
+
+describe('configuration override', () => {
+  const body = (yaml: string) =>
+    ['@veriqo configuration override', '', '```yaml', yaml, '```'].join('\n')
+
+  it('허용 키만 있으면 적용한다', async () => {
+    const applyOverride = vi.fn(async () => {})
+    const text = body('reviews:\n  review_details: verbose')
+    const r = await run(text, { applyOverride }, 'pr_description', text)
+    expect(applyOverride).toHaveBeenCalledOnce()
+    expect(r?.acted).toBe(true)
+    expect(r?.reply).toContain('reviews.review_details')
+  })
+
+  it('다른 키가 있으면 전체를 거부하고 이름을 댄다', async () => {
+    const applyOverride = vi.fn(async () => {})
+    const text = body('reviews:\n  profile: assertive')
+    const r = await run(text, { applyOverride }, 'pr_description', text)
+    expect(applyOverride).not.toHaveBeenCalled()
+    expect(r?.acted).toBe(false)
+    expect(r?.reply).toContain('reviews.profile')
+  })
+
+  it('펜스가 없으면 그렇다고 말한다', async () => {
+    const text = '@veriqo configuration override'
+    const r = await run(text, { applyOverride: async () => {} }, 'pr_description', text)
+    expect(r?.reply).toContain('YAML')
+  })
+})
+
+describe('configuration', () => {
+  it('출처 주석이 든 텍스트를 그대로 보여준다', async () => {
+    const r = await run('@veriqo configuration', {
+      configurationText: async () => '# Repository YAML\nlanguage: ko',
+    })
+    expect(r?.reply).toContain('Repository YAML')
+    expect(r?.acted).toBe(false)
+  })
+
+  it('generate configuration 은 어디에 열렸는지 말한다', async () => {
+    const r = await run('@veriqo generate configuration', {
+      exportConfiguration: async () => '#42',
+    })
+    expect(r?.reply).toContain('#42')
+    expect(r?.acted).toBe(true)
+  })
+})

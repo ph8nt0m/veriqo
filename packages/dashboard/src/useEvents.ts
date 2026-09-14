@@ -81,7 +81,9 @@ export function formatProgress(raw: string): string | undefined {
     case 'skipped':
       return `건너뜀: ${String(e.reason)}`
     case 'analysis_done':
-      return `정적분석 ${String(e.ran)}종 — 진단 ${String(e.diagnostics)}개`
+      // `ran` 은 도구 이름 배열이다. 그대로 문자열로 바꾸면 개수 자리에
+      // `tsc,biome,eslint` 가 찍혀 진단 수가 화면 밖으로 밀려난다.
+      return `정적분석 ${Array.isArray(e.ran) ? e.ran.length : 0}종 — 진단 ${String(e.diagnostics)}개`
     case 'merged':
       return `차원 간 중복 ${String(e.count)}개 접음`
     default:

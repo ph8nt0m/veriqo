@@ -52,7 +52,12 @@ function Section({
 }): JSX.Element {
   const empty = findings.length === 0
   return (
-    <section className={empty ? 'section empty' : 'section'} aria-label={SECTION_LABEL[section]}>
+    <section
+      // `empty` 는 쓰지 않는다 — 독립 빈 화면 블록(`.empty`)의 점선 테두리와
+      // 가운데 정렬이 함께 걸려 섹션이 커다란 상자로 그려진다.
+      className={empty ? 'section section-empty' : 'section'}
+      aria-label={SECTION_LABEL[section]}
+    >
       <header className="section-head">
         <span className="section-name">{SECTION_LABEL[section]}</span>
         <span className="section-count">{findings.length}</span>

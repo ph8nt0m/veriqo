@@ -1,5 +1,6 @@
 import type { JSX } from 'react'
 import type { RepoEntry } from '../types'
+import { producedFindings, RUN_STATUS_LABEL } from '../vocab'
 
 /**
  * 헤더 — 리포 선택 · 연결 상태 · 진행 줄 · 리뷰 실행.
@@ -8,6 +9,22 @@ import type { RepoEntry } from '../types'
  * 그것을 모르면 사용자가 "결함이 없다"고 읽는다 (ADR-0012 의 "데몬은 보이지
  * 않아야 한다"는 *플래그* 에 관한 말이고, 끊긴 연결은 알려야 한다).
  */
+/**
+ * 리포 한 줄.
+ *
+ * **마지막 런이 `success` 가 아니면 그 사실을 쓴다.** 리뷰 개수만 보이면
+ * 마지막 런이 오류로 끝난 리포가 정상 리포와 글자 하나 다르지 않게 보이고,
+ * 사용자는 "리뷰 12건이 쌓인 리포"로 읽는다 (ADR-0020).
+ *
+ * `<option>` 은 마크업을 넣을 수 없으므로 색이 아니라 글자로 구분한다.
+ */
+export function optionLabel(r: RepoEntry): string {
+  const tail = producedFindings(r.lastStatus)
+    ? `${r.reviews}`
+    : `${r.reviews} · 마지막 ${RUN_STATUS_LABEL[r.lastStatus]}`
+  return `${r.repoId} (${tail})`
+}
+
 export function Header({
   repos,
   repoId,
@@ -40,7 +57,7 @@ export function Header({
         {repos.length === 0 && <option value="">리뷰 기록이 없다</option>}
         {repos.map((r) => (
           <option key={r.repoId} value={r.repoId}>
-            {r.repoId} ({r.reviews})
+            {optionLabel(r)}
           </option>
         ))}
       </select>

@@ -76,6 +76,24 @@ export function App(): JSX.Element {
         if (!live) return
         setSession(s)
         setRepos(r.repos)
+
+        // **딥링크가 리포를 정한다.** 가장 최근 리포를 먼저 고르면, 다른 리포의
+        // 리뷰 링크를 열었을 때 "목록에 없다"는 이유로 URL 이 덮이고 원래
+        // 주소는 history 에서도 사라진다. 상세 응답에 `repoId` 가 들어 있다.
+        const deepLinked = parseHash(window.location.hash).reviewId
+        if (deepLinked !== undefined) {
+          try {
+            const d = await client.review(deepLinked)
+            if (!live) return
+            setRepoId(d.repoId)
+            return
+          } catch (e) {
+            // 링크가 가리키는 리뷰가 없어졌다. 조용히 다른 리뷰를 열지 않고
+            // 그 사실을 말한 뒤 평소 경로로 떨어진다.
+            if (!live) return
+            fail(e)
+          }
+        }
         setRepoId((cur) => cur ?? r.repos[0]?.repoId)
       } catch (e) {
         if (live) fail(e)
@@ -164,15 +182,24 @@ export function App(): JSX.Element {
   const runningId = detail?.status === 'running' ? detail.id : undefined
   useEffect(() => {
     if (runningId === undefined) return
+    let live = true
     const t = window.setInterval(() => {
       void client
         .review(runningId, filter)
-        .then(setDetail)
+        // **늦게 도착한 응답을 버린다.** 이 가드가 없으면 사용자가 다른 런을
+        // 고른 뒤 이전 런의 응답이 화면을 덮고, `runningId` 가 그 런으로 다시
+        // 잡혀 폴링이 재무장된다 — 돌아올 방법이 없다.
+        .then((d) => {
+          if (live) setDetail(d)
+        })
         .catch(() => {
           /* 다음 회차에 다시 시도한다 */
         })
     }, 4000)
-    return () => window.clearInterval(t)
+    return () => {
+      live = false
+      window.clearInterval(t)
+    }
   }, [runningId, filter])
 
   const entries = useMemo(() => (detail === undefined ? [] : flatten(detail.triage)), [detail])
@@ -325,6 +352,8 @@ export function App(): JSX.Element {
                 severity={route.severity}
                 hideResolved={route.hideResolved === true}
                 hideOutdated={route.hideOutdated === true}
+                // 스냅샷 비교(P16)가 오기 전까지 걸러낼 값이 없다.
+                snapshotsReady={false}
                 onSeverity={(s) => {
                   const { severity: _s, ...rest } = route
                   setRouteAndHash(s === undefined ? rest : { ...rest, severity: s })
