@@ -14,6 +14,7 @@ import {
 import { formatIssue, loadConfig } from '@veriqo/config'
 import {
   applySummary,
+  baseRefFor,
   collectDiff,
   decideCheck,
   type Finding,
@@ -32,6 +33,7 @@ import {
   shouldWriteTitle,
 } from '@veriqo/core'
 import { closeDb, isTrusted, openDb } from '@veriqo/store'
+import { renderTouches, simulateMerge, touchesFrom } from '@veriqo/touches'
 import type { CommandIo } from './review-command.js'
 
 /**
@@ -183,12 +185,29 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
             requestedReviewersOnly: requestedReviewersOnly(config.config),
           })
 
+    // ✨ Finishing Touches 체크박스 (ADR-0018 Part 4).
+    //
+    // **조건이 맞을 때만 낸다.** 보이는데 안 되면 고장으로 읽히고, 사용자는
+    // 체크해 놓고 기다린다 — 미해결 지적이 없으면 Autofix 를, 실패 체크가
+    // 없으면 Fix CI 를, 충돌이 없으면 충돌 해결을 내지 않는다.
+    const sim = await simulateMerge({ repoRoot: root, base: baseRefFor(meta.baseRef) })
+    const failing = await gh.fetchFailingChecks?.(pr).catch(() => [])
+    const touchesSection = renderTouches({
+      config: touchesFrom(config.config),
+      hasUnresolved: result.findings.length > 0,
+      // **모르면 내지 않는다.** 조회가 실패했을 때 체크박스를 내면 눌러도
+      // "실패한 체크가 없다"가 돌아온다.
+      hasFailingChecks: (failing ?? []).some((c) => !c.own),
+      hasConflicts: sim.ok && !sim.clean,
+    })
+
     const walkthrough = renderFullWalkthrough({
       reviewKey: result.reviewKey,
       findings: result.findings,
       files: result.files,
       excludedCount: result.excluded.length,
       config: config.config,
+      ...(touchesSection !== '' ? { touchesSection } : {}),
       ...(result.walkthroughData !== undefined ? { data: result.walkthroughData } : {}),
     })
     // 체크 결과를 워크스루에 붙인다. 마커는 본문에 그대로 남아 멱등성이 유지된다.

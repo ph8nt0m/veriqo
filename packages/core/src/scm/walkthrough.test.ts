@@ -234,3 +234,38 @@ describe('진행 중 표시', () => {
     expect(readMarker(render({ inProgress: true }), WALKTHROUGH_MARKER)).toBe('k')
   })
 })
+
+describe('✨ Finishing Touches 자리', () => {
+  const base = { reviewKey: 'k', findings: [], files: ['a.ts'] }
+
+  it('주면 낸다', () => {
+    const out = renderFullWalkthrough({ ...base, touchesSection: '### ✨ x\n\n- [ ] y' })
+    expect(out).toContain('### ✨ x')
+    expect(out).toContain('- [ ] y')
+  })
+
+  it('안 주면 빈 섹션을 만들지 않는다', () => {
+    expect(renderFullWalkthrough(base)).not.toContain('✨')
+  })
+
+  it('빈 문자열도 섹션을 만들지 않는다 — 조건이 안 맞으면 renderTouches 가 빈 문자열을 준다', () => {
+    expect(renderFullWalkthrough({ ...base, touchesSection: '   ' })).not.toContain('✨')
+  })
+
+  it('마커 앞에 온다 — 마커는 항상 마지막이어야 멱등성이 유지된다', () => {
+    const out = renderFullWalkthrough({ ...base, touchesSection: '### ✨ x' })
+    expect(out.indexOf('### ✨ x')).toBeLessThan(out.indexOf('veriqo:walkthrough'))
+  })
+
+  it('리뷰 상태 뒤, 시 앞이다', () => {
+    const out = renderFullWalkthrough({
+      ...base,
+      touchesSection: '### ✨ x',
+      toolsRan: ['biome'],
+      config: { reviews: { poem: true } },
+      data: { poem: '토끼' },
+    })
+    expect(out.indexOf('리뷰 상태')).toBeLessThan(out.indexOf('### ✨ x'))
+    expect(out.indexOf('### ✨ x')).toBeLessThan(out.indexOf('🐰 시'))
+  })
+})

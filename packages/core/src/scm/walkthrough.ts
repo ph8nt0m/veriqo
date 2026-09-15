@@ -145,6 +145,13 @@ export type RenderWalkthroughOptions = {
   diagnosticCount?: number
   /** 리뷰가 아직 도는 중이면 fortune 플레이스홀더만 낸다 */
   inProgress?: boolean
+  /**
+   * ✨ Finishing Touches 섹션 (ADR-0018 Part 4).
+   *
+   * **미리 그려서 받는다.** `@veriqo/touches` 가 core 에 의존하므로 여기서
+   * 부르면 순환이 된다. 문자열 하나만 받아 자리에 놓는다.
+   */
+  touchesSection?: string
 }
 
 function details(summary: string, body: string, open: boolean): string[] {
@@ -290,6 +297,13 @@ export function renderFullWalkthrough(opts: RenderWalkthroughOptions): string {
   }
   if (t.reviewStatus && statusLines.length > 0) {
     out.push(...details('리뷰 상태', statusLines.map((l) => `- ${l}`).join('\n'), false), '')
+  }
+
+  // ⑫ ✨ Finishing Touches — 체크박스 트리거.
+  // **리뷰 상태 뒤, 시 앞이다.** 액션이므로 읽을 것들 다음에 와야 하고,
+  // 장식(시)보다는 앞이어야 눈에 띈다.
+  if (opts.touchesSection !== undefined && opts.touchesSection.trim() !== '') {
+    out.push(opts.touchesSection.trim(), '')
   }
 
   // 시 — 기본 꺼짐

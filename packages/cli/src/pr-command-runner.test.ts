@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeDb, type Db, openDb, setPrState } from '@veriqo/store'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { autoReviewBlocked, buildServices } from './pr-command-runner.js'
+import { autoReviewBlocked, buildServices, sweepPrCommands } from './pr-command-runner.js'
 
 let db: Db
 let dir: string
@@ -109,5 +109,74 @@ describe('서비스 조립', () => {
     const review = vi.fn(async () => ({ findings: 2 }))
     const s = buildServices({ gh: fakeGh(), pr: PR, repoId: REPO, repoRoot: dir, db, review })
     expect(await s.review?.({ prNumber: 7, full: true })).toEqual({ findings: 2 })
+  })
+})
+
+describe('체크박스 훑기', () => {
+  const SELF = 'veriqo-bot'
+  const trigger = '<!-- veriqo:touch:autofix:commit -->'
+  const walkthrough = (checked: boolean, id = 100) => ({
+    id,
+    kind: 'issue' as const,
+    author: SELF,
+    body: [
+      '## Veriqo 리뷰',
+      '',
+      '### ✨ Finishing Touches',
+      '',
+      `- [${checked ? 'x' : ' '}] Push a commit to this branch ${trigger}`,
+    ].join('\n'),
+    createdAt: '2026-01-01T00:00:00Z',
+  })
+
+  const sweep = async (comments: unknown[], over: Record<string, unknown> = {}) => {
+    const postComment = vi.fn(async () => {})
+    const gh = fakeGh({
+      fetchExistingComments: vi.fn(async () => comments),
+      postComment,
+      ...over,
+    })
+    const touch = vi.fn(async () => ({ changed: true, report: '커밋했다' }))
+    const out = await sweepPrCommands({
+      gh,
+      pr: PR,
+      repoId: REPO,
+      repoRoot: dir,
+      db,
+      selfLogin: SELF,
+      // 실제 쓰기 세션을 열지 않도록 서비스를 갈아 끼운다.
+      touch,
+    })
+    return { out, touch, postComment }
+  }
+
+  it('체크된 트리거를 돌린다', async () => {
+    const { touch } = await sweep([walkthrough(true)])
+    expect(touch).toHaveBeenCalledTimes(1)
+  })
+
+  it('두 번째 훑기에서는 다시 돌지 않는다 — 폴링마다 커밋이 쌓이면 안 된다', async () => {
+    await sweep([walkthrough(true)])
+    const { touch } = await sweep([walkthrough(true)])
+    expect(touch).not.toHaveBeenCalled()
+  })
+
+  it('미체크로 돌아온 뒤 다시 체크하면 돈다', async () => {
+    await sweep([walkthrough(true)])
+    await sweep([walkthrough(false)])
+    const { touch } = await sweep([walkthrough(true)])
+    expect(touch).toHaveBeenCalledTimes(1)
+  })
+
+  it('미체크만 있으면 아무것도 하지 않는다', async () => {
+    const { touch, postComment } = await sweep([walkthrough(false)])
+    expect(touch).not.toHaveBeenCalled()
+    expect(postComment).not.toHaveBeenCalled()
+  })
+
+  it('결과를 PR 대화에 단다 — issue 코멘트에는 답글 스레드가 없다', async () => {
+    const { postComment } = await sweep([walkthrough(true)])
+    expect(postComment).toHaveBeenCalledTimes(1)
+    expect((postComment.mock.calls[0] as unknown[])[1]).toContain('커밋했다')
   })
 })

@@ -8,13 +8,16 @@ import {
 } from '@veriqo/checks'
 import {
   buildHandlers,
+  type CheckboxOutcome,
   type CommandServices,
   type CommentLike,
   DEFAULT_HANDLE,
   dispatch,
   type ProcessedIds,
   parseCommand,
+  planCheckboxRun,
   pollCommands,
+  runCheckboxes,
 } from '@veriqo/commands'
 import { formatWithProvenance, loadConfig } from '@veriqo/config'
 import {
@@ -28,8 +31,11 @@ import {
 } from '@veriqo/core'
 import {
   closeDb,
+  firedKeys,
+  forgetFired,
   getPrState,
   isTrusted,
+  markFired,
   markProcessed,
   openDb,
   processedIds,
@@ -55,6 +61,8 @@ export type ServiceDeps = {
   db: ReturnType<typeof openDb>
   /** 리뷰를 돌린다. 호출자가 `postCommand` 를 감싸 넣는다 */
   review?: CommandServices['review']
+  /** Finishing Touches 실행기. 주지 않으면 `buildTouchService` 로 만든다 */
+  touch?: CommandServices['touch']
   /** 관리 클론은 detached HEAD 다. PR 의 진짜 head 브랜치 이름 */
   prBranch?: string
   dryRun?: boolean
@@ -189,17 +197,19 @@ export function buildServices(deps: ServiceDeps): CommandServices {
   if (deps.review !== undefined) services.review = deps.review
   // Finishing Touches 는 **쓰기 세션**이다. 관문 네 개는 `executeTouch` 안에
   // 있고, 여기서는 조립만 한다 (ADR-0018 Part 5).
-  services.touch = buildTouchService({
-    gh: deps.gh,
-    pr: deps.pr,
-    repoId: deps.repoId,
-    repoRoot: deps.repoRoot,
-    db: deps.db,
-    ...(deps.prBranch !== undefined ? { prBranch: deps.prBranch } : {}),
-    ...(deps.dryRun === true ? { dryRun: true } : {}),
-    ...(deps.model !== undefined ? { model: deps.model } : {}),
-    ...(deps.onLog !== undefined ? { onLog: deps.onLog } : {}),
-  })
+  services.touch =
+    deps.touch ??
+    buildTouchService({
+      gh: deps.gh,
+      pr: deps.pr,
+      repoId: deps.repoId,
+      repoRoot: deps.repoRoot,
+      db: deps.db,
+      ...(deps.prBranch !== undefined ? { prBranch: deps.prBranch } : {}),
+      ...(deps.dryRun === true ? { dryRun: true } : {}),
+      ...(deps.model !== undefined ? { model: deps.model } : {}),
+      ...(deps.onLog !== undefined ? { onLog: deps.onLog } : {}),
+    })
   return services
 }
 
@@ -304,7 +314,67 @@ export async function sweepPrCommands(
       ...(io !== undefined ? { onLog: (l: string) => io.stderr(l) } : {}),
     },
   )
-  return { handled: out.handled, acted: out.acted }
+  // ✨ 체크박스 트리거 (ADR-0018 Part 4). 명령과 **같은 훑기에서** 본다 —
+  // 사용자에게는 둘 다 "봇에게 시킨 것"이고, 주기가 다르면 하나만 늦게 돈다.
+  const boxes = await sweepCheckboxes(deps, services, io)
+
+  return { handled: out.handled + boxes.fired, acted: out.acted + boxes.changed }
+}
+
+/**
+ * 워크스루의 체크박스를 한 번 훑는다.
+ *
+ * 명령 폴링과 분리한 이유는 **멱등성 모양이 다르기 때문**이다. 명령 코멘트는
+ * 한 번 읽고 끝이지만 체크박스는 체크된 채로 남는다 — `fired_triggers` 가
+ * 그 차이를 흡수한다.
+ */
+async function sweepCheckboxes(
+  deps: ServiceDeps & { selfLogin: string },
+  services: CommandServices,
+  io?: CommandIo,
+): Promise<CheckboxOutcome> {
+  const empty: CheckboxOutcome = { fired: 0, changed: 0, conflicts: 0, forgotten: 0, skipped: 0 }
+  const touch = services.touch
+  if (touch === undefined) return empty
+
+  const comments = await deps.gh.fetchExistingComments(deps.pr)
+  const plan = planCheckboxRun({
+    comments: comments.map((c) => ({
+      id: c.id,
+      body: c.body,
+      ...(c.author !== undefined ? { author: c.author } : {}),
+    })),
+    selfLogin: deps.selfLogin,
+    fired: firedKeys(deps.db, deps.repoId, deps.pr.number),
+  })
+  if (plan.fire.length === 0 && plan.conflicts.length === 0 && plan.forget.length === 0) {
+    return empty
+  }
+
+  return await runCheckboxes(
+    { repoId: deps.repoId, prNumber: deps.pr.number, plan },
+    {
+      touch,
+      reply: async ({ inReplyToId, body }) => {
+        // 체크박스는 우리 워크스루(issue 코멘트)에 있다. 스레드 답글이 아니라
+        // PR 대화에 답한다 — issue 코멘트에는 답글 스레드가 없다.
+        void inReplyToId
+        await deps.gh.postComment?.(deps.pr, body)
+      },
+      markFired: async ({ commentId, key }) => {
+        markFired(deps.db, {
+          repoId: deps.repoId,
+          prNumber: deps.pr.number,
+          commentId,
+          triggerKey: key,
+        })
+      },
+      forget: async ({ commentId, keys }) => {
+        forgetFired(deps.db, commentId, keys)
+      },
+      ...(io !== undefined ? { onLog: (l: string) => io.stderr(l) } : {}),
+    },
+  )
 }
 
 /** 이 PR 의 자동 리뷰 상태. `watch` 가 리뷰 전에 확인한다 */
