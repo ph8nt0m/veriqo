@@ -274,6 +274,25 @@ const MIGRATIONS: Migration[] = [
       'ALTER TABLE pr_state ADD COLUMN skip_all_actions INTEGER NOT NULL DEFAULT 0',
     ],
   },
+  {
+    version: 5,
+    name: 'watched_orgs',
+    // 대시보드에서 켜고 끄므로 설정 파일이 아니라 DB 에 둔다 — 파일이면
+    // UI 와 데몬이 같은 파일을 두고 경합한다.
+    up: [
+      `CREATE TABLE IF NOT EXISTS watched_orgs (
+        org TEXT PRIMARY KEY,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        interval_seconds INTEGER NOT NULL DEFAULT 60,
+        max_per_cycle INTEGER NOT NULL DEFAULT 5,
+        commands INTEGER NOT NULL DEFAULT 1,
+        last_polled_at INTEGER,
+        last_error TEXT,
+        created_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS watched_enabled ON watched_orgs (enabled)',
+    ],
+  },
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)?.version ?? 0

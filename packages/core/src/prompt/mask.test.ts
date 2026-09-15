@@ -126,6 +126,7 @@ describe('키 이름으로 판단하는 대입', () => {
   })
 
   it('보간은 따옴표 안이어도 표현식이다', () => {
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: 보간 리터럴 자체가 검사 대상이다
     expect(maskSecrets('const token = `Bearer ${accessTokenValue}`').text).toContain('accessToken')
   })
 
@@ -141,6 +142,7 @@ describe('키 이름으로 판단하는 대입', () => {
   })
 
   it('보간이 든 값은 표현식이다', () => {
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: 보간 리터럴 자체가 검사 대상이다
     const line = 'const token = `Bearer ${accessTokenValue}`'
     expect(maskSecrets(line).text).toBe(line)
   })

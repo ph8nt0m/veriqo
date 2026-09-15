@@ -7,12 +7,13 @@ import { Empty } from './components/Empty'
 import { Filters } from './components/Filters'
 import { Footer } from './components/Footer'
 import { Header } from './components/Header'
+import { Orgs } from './components/Orgs'
 import { Readiness } from './components/Readiness'
 import { Runs } from './components/Runs'
 import { Triage } from './components/Triage'
 import { parseHash, type Route, sameRoute, toHash } from './route'
 import { flatten, keyAction, move } from './select'
-import type { RepoEntry, ReviewDetail, ReviewListItem, Session } from './types'
+import type { OrgsResponse, RepoEntry, ReviewDetail, ReviewListItem, Session } from './types'
 import { useEvents } from './useEvents'
 
 /**
@@ -36,6 +37,11 @@ export function App(): JSX.Element {
   const [detail, setDetail] = useState<ReviewDetail | undefined>(undefined)
   const [route, setRoute] = useState<Route>(() => parseHash(window.location.hash))
   const [error, setError] = useState<string | undefined>(undefined)
+  // 설정 화면. **리뷰 화면을 대체하지 않고 겹쳐 연다** — 설정을 바꾸는 동안
+  // 무엇을 보고 있었는지 잃지 않는다.
+  const [showSettings, setShowSettings] = useState(false)
+  const [orgs, setOrgs] = useState<OrgsResponse>({ orgs: [], watching: false, running: [] })
+  const [orgBusy, setOrgBusy] = useState(false)
   const [busy, setBusy] = useState(false)
   const [dismissing, setDismissing] = useState(false)
   const events = useEvents()
@@ -304,6 +310,36 @@ export function App(): JSX.Element {
     }
   }
 
+  const loadOrgs = useCallback(async () => {
+    try {
+      setOrgs(await client.orgs())
+    } catch (e) {
+      fail(e)
+    }
+  }, [fail])
+
+  // 설정을 열 때 읽고, 열려 있는 동안 주기적으로 갱신한다 — 폴링 상태가
+  // 바뀌는 것을 보여줘야 "돌고 있다"를 알 수 있다.
+  useEffect(() => {
+    if (!showSettings) return
+    void loadOrgs()
+    const t = window.setInterval(() => void loadOrgs(), 5000)
+    return () => window.clearInterval(t)
+  }, [showSettings, loadOrgs])
+
+  const orgAction = async (fn: () => Promise<unknown>): Promise<void> => {
+    setOrgBusy(true)
+    setError(undefined)
+    try {
+      await fn()
+      await loadOrgs()
+    } catch (e) {
+      fail(e)
+    } finally {
+      setOrgBusy(false)
+    }
+  }
+
   const filtered =
     route.severity !== undefined || route.hideResolved === true || route.hideOutdated === true
 
@@ -320,6 +356,8 @@ export function App(): JSX.Element {
           setRouteAndHash({})
         }}
         onRun={() => void runReview()}
+        settingsOpen={showSettings}
+        onSettings={() => setShowSettings((v) => !v)}
       />
 
       <Runs
@@ -334,6 +372,18 @@ export function App(): JSX.Element {
             <div className="error" role="alert">
               {error}
             </div>
+          )}
+
+          {showSettings && (
+            <Orgs
+              orgs={orgs.orgs}
+              watching={orgs.watching}
+              running={orgs.running}
+              busy={orgBusy}
+              onToggle={(org, enabled) => void orgAction(() => client.saveOrg({ org, enabled }))}
+              onAdd={(org) => void orgAction(() => client.saveOrg({ org }))}
+              onRemove={(org) => void orgAction(() => client.removeOrg(org))}
+            />
           )}
 
           {detail === undefined ? (

@@ -31,16 +31,21 @@ export function Header({
   connected,
   liveLine,
   busy,
+  settingsOpen,
   onRepo,
   onRun,
+  onSettings,
 }: {
   repos: RepoEntry[]
   repoId?: string | undefined
   connected: boolean
   liveLine?: string | undefined
   busy: boolean
+  /** 설정 화면이 열려 있나 */
+  settingsOpen?: boolean | undefined
   onRepo: (id: string) => void
   onRun: () => void
+  onSettings?: (() => void) | undefined
 }): JSX.Element {
   const repo = repos.find((r) => r.repoId === repoId)
   // 경로를 모르면 리뷰를 실행할 수 없다. 버튼을 눌러 400 을 받게 두지 않는다.
@@ -71,6 +76,17 @@ export function Header({
         <span className={`dot ${connected ? 'ok' : 'muted'}`} aria-hidden="true" />
         <span className="conn">{connected ? '데몬 연결됨' : '데몬 미연결'}</span>
       </span>
+      {onSettings !== undefined && (
+        <button
+          type="button"
+          className="btn"
+          aria-pressed={settingsOpen === true}
+          onClick={onSettings}
+          title="조직 감시 설정"
+        >
+          설정
+        </button>
+      )}
       <button
         type="button"
         className="btn primary"

@@ -339,6 +339,32 @@ export const prState = sqliteTable(
   (t) => [primaryKey({ columns: [t.repoId, t.prNumber] })],
 )
 
+/**
+ * 데몬이 감시하는 조직 (ADR-0012).
+ *
+ * **설정 파일이 아니라 DB 에 둔다.** 대시보드에서 켜고 끄는 것이므로 UI 가
+ * 쓰고 데몬이 읽어야 하고, 파일이면 둘이 같은 파일을 두고 경합한다.
+ */
+export const watchedOrgs = sqliteTable(
+  'watched_orgs',
+  {
+    org: text('org').primaryKey(),
+    enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+    /** 폴링 간격(초) */
+    intervalSeconds: integer('interval_seconds').notNull().default(60),
+    /** 한 회차에 리뷰할 최대 PR 수 */
+    maxPerCycle: integer('max_per_cycle').notNull().default(5),
+    /** `@veriqo` 명령 감지를 켤 것인가 */
+    commands: integer('commands', { mode: 'boolean' }).notNull().default(true),
+    /** 마지막 폴링 시각. 화면이 "돌고 있나"를 보여준다 */
+    lastPolledAt: integer('last_polled_at'),
+    /** 마지막 폴링 결과. 실패했으면 이유가 남는다 */
+    lastError: text('last_error'),
+    createdAt: integer('created_at').notNull().$defaultFn(now),
+  },
+  (t) => [index('watched_enabled').on(t.enabled)],
+)
+
 export const schema = {
   repos,
   reviews,
@@ -351,4 +377,5 @@ export const schema = {
   agentTranscripts,
   processedComments,
   prState,
+  watchedOrgs,
 }

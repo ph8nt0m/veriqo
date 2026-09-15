@@ -886,3 +886,60 @@ button {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ── 조직 감시 설정 ───────────────────────────────────────────────────── */
+
+.orgs {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  padding: var(--s3);
+  margin-bottom: var(--s4);
+}
+
+.org-add {
+  display: flex;
+  gap: var(--s2);
+  margin: var(--s3) 0;
+}
+
+.org-input {
+  flex: 1;
+  min-width: 0;
+  background: var(--muted);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: var(--s1) var(--s2);
+  font-size: var(--t-meta);
+  min-height: 28px;
+}
+
+.org-input::placeholder {
+  color: var(--fg-dim);
+}
+
+.org-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  padding: var(--s2) 0;
+  border-top: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.org-name {
+  font-family: var(--font-mono);
+  color: var(--fg);
+}
+
+.org-meta,
+.org-state {
+  font-size: var(--t-meta);
+  color: var(--fg-muted);
+  font-family: var(--font-mono);
+}
+
+.warn-text {
+  color: var(--warn);
+}

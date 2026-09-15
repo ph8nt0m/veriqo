@@ -11,6 +11,14 @@ import {
   setPrState,
 } from './commands.js'
 import { closeDb, type Db, openDb } from './db.js'
+import {
+  activeWatchedOrgs,
+  getWatchedOrg,
+  listWatchedOrgs,
+  recordPoll,
+  removeWatchedOrg,
+  upsertWatchedOrg,
+} from './watch.js'
 
 let db: Db
 let dir: string
@@ -173,5 +181,49 @@ describe('정리', () => {
 
   it('빈 목록에 쿼리를 날리지 않는다', () => {
     expect(forgetPrs(db, REPO, [])).toBe(0)
+  })
+})
+
+describe('감시 조직 (마이그레이션 5)', () => {
+  it('추가하고 읽는다', () => {
+    upsertWatchedOrg(db, { org: 'acme' })
+    const rows = listWatchedOrgs(db)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.org).toBe('acme')
+    expect(rows[0]?.enabled).toBe(true)
+    expect(rows[0]?.intervalSeconds).toBe(60)
+  })
+
+  it('주지 않은 필드를 건드리지 않는다', () => {
+    // 간격만 바꿀 때 enabled 까지 덮으면 켜 둔 감시가 조용히 꺼진다.
+    upsertWatchedOrg(db, { org: 'o', enabled: false, maxPerCycle: 9 })
+    upsertWatchedOrg(db, { org: 'o', intervalSeconds: 30 })
+    const r = getWatchedOrg(db, 'o')
+    expect(r?.enabled).toBe(false)
+    expect(r?.maxPerCycle).toBe(9)
+    expect(r?.intervalSeconds).toBe(30)
+  })
+
+  it('켜진 것만 돌려주는 목록이 따로 있다', () => {
+    upsertWatchedOrg(db, { org: 'on' })
+    upsertWatchedOrg(db, { org: 'off', enabled: false })
+    expect(activeWatchedOrgs(db).map((r) => r.org)).toEqual(['on'])
+  })
+
+  it('폴링 성공이 이전 오류를 지운다', () => {
+    // 남겨 두면 이미 회복된 실패를 계속 보여준다.
+    upsertWatchedOrg(db, { org: 'o' })
+    recordPoll(db, 'o', 'gh 실패')
+    expect(getWatchedOrg(db, 'o')?.lastError).toBe('gh 실패')
+    recordPoll(db, 'o')
+    expect(getWatchedOrg(db, 'o')?.lastError).toBeNull()
+    expect(getWatchedOrg(db, 'o')?.lastPolledAt).toBeGreaterThan(0)
+  })
+
+  it('지운다', () => {
+    upsertWatchedOrg(db, { org: 'o' })
+    expect(removeWatchedOrg(db, 'o')).toBe(true)
+    expect(removeWatchedOrg(db, 'o')).toBe(false)
+    expect(listWatchedOrgs(db)).toEqual([])
   })
 })

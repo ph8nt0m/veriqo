@@ -1,12 +1,20 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import type { MergeReadiness, ReviewListItem, Triaged, ViewableFinding, ViewStatus } from '../types'
+import type {
+  MergeReadiness,
+  OrgEntry,
+  ReviewListItem,
+  Triaged,
+  ViewableFinding,
+  ViewStatus,
+} from '../types'
 import { formatProgress } from '../useEvents'
 import { Banner } from './Banner'
 import { Detail, diffClass } from './Detail'
 import { Empty } from './Empty'
 import { Filters } from './Filters'
 import { optionLabel } from './Header'
+import { Orgs, stateOf } from './Orgs'
 import { Readiness } from './Readiness'
 import { Runs } from './Runs'
 import { Triage } from './Triage'
@@ -361,6 +369,146 @@ describe('런 목록 렌더', () => {
     expect(renderToStaticMarkup(<Runs reviews={[]} onSelect={noop} />)).toContain(
       '아직 리뷰가 없다',
     )
+  })
+})
+
+describe('조직 감시 설정', () => {
+  const org = (over: Partial<OrgEntry> = {}): OrgEntry => ({
+    org: 'acme',
+    enabled: true,
+    intervalSeconds: 60,
+    maxPerCycle: 5,
+    commands: true,
+    ...over,
+  })
+
+  it('감시 루프가 꺼져 있으면 알린다 — 켜 놓고 기다리게 두지 않는다', () => {
+    const html = renderToStaticMarkup(
+      <Orgs
+        orgs={[org()]}
+        watching={false}
+        running={[]}
+        busy={false}
+        onToggle={noop}
+        onAdd={noop}
+        onRemove={noop}
+      />,
+    )
+    expect(html).toContain('감시 루프가 꺼져 있다')
+    expect(html).toContain('저장되지만')
+  })
+
+  it('돌고 있으면 경고하지 않는다', () => {
+    const html = renderToStaticMarkup(
+      <Orgs
+        orgs={[org()]}
+        watching
+        running={[]}
+        busy={false}
+        onToggle={noop}
+        onAdd={noop}
+        onRemove={noop}
+      />,
+    )
+    expect(html).not.toContain('감시 루프가 꺼져 있다')
+  })
+
+  it('조직이 없으면 그렇게 쓴다', () => {
+    const html = renderToStaticMarkup(
+      <Orgs
+        orgs={[]}
+        watching
+        busy={false}
+        running={[]}
+        onToggle={noop}
+        onAdd={noop}
+        onRemove={noop}
+      />,
+    )
+    expect(html).toContain('감시 중인 조직이 없다')
+    // 조직이 없으면 루프 경고도 의미가 없다
+    expect(html).not.toContain('감시 루프가 꺼져 있다')
+  })
+
+  it('켜면 실제로 게시된다고 경고한다', () => {
+    // 추가하는 순간 리뷰가 돌고 PR 에 코멘트가 달린다 — 모르고 켜면 안 된다.
+    const html = renderToStaticMarkup(
+      <Orgs
+        orgs={[]}
+        watching
+        busy={false}
+        running={[]}
+        onToggle={noop}
+        onAdd={noop}
+        onRemove={noop}
+      />,
+    )
+    expect(html).toContain('실제 리뷰가 돌고')
+    expect(html).toContain('나중에 켤 수 있다')
+  })
+
+  it('전부 꺼져 있으면 그렇게 알린다 — 켠 줄 알고 기다리면 안 된다', () => {
+    const html = renderToStaticMarkup(
+      <Orgs
+        orgs={[org({ enabled: false })]}
+        watching
+        busy={false}
+        running={[]}
+        onToggle={noop}
+        onAdd={noop}
+        onRemove={noop}
+      />,
+    )
+    expect(html).toContain('체크박스를 켜야 리뷰가 돈다')
+  })
+
+  it('하나라도 켜져 있으면 그 안내를 내리지 않는다', () => {
+    const html = renderToStaticMarkup(
+      <Orgs
+        orgs={[org()]}
+        watching
+        busy={false}
+        running={[]}
+        onToggle={noop}
+        onAdd={noop}
+        onRemove={noop}
+      />,
+    )
+    expect(html).not.toContain('체크박스를 켜야')
+  })
+
+  it('설정을 요약해 보여준다', () => {
+    const html = renderToStaticMarkup(
+      <Orgs
+        orgs={[org({ intervalSeconds: 30, maxPerCycle: 3 })]}
+        watching
+        running={[]}
+        busy={false}
+        onToggle={noop}
+        onAdd={noop}
+        onRemove={noop}
+      />,
+    )
+    expect(html).toContain('30초마다')
+    expect(html).toContain('3개')
+    expect(html).toContain('명령 감지')
+  })
+
+  it('오류를 마지막 폴링 시각보다 먼저 보여준다', () => {
+    // "3분 전 폴링" 만 보이면 실패하고 있다는 사실이 묻힌다.
+    expect(stateOf(org({ lastPolledAt: 1, lastError: 'gh 실패' }), [])).toContain('실패')
+  })
+
+  it('폴링 중을 표시한다', () => {
+    expect(stateOf(org(), ['acme'])).toContain('폴링 중')
+  })
+
+  it('꺼진 조직은 꺼짐이다', () => {
+    expect(stateOf(org({ enabled: false }), ['acme'])).toBe('꺼짐')
+  })
+
+  it('아직 안 돌았으면 그렇게 쓴다 — 0 으로 추측하지 않는다', () => {
+    expect(stateOf(org(), [])).toContain('아직 돌지 않았다')
   })
 })
 

@@ -823,3 +823,111 @@ describe('finding 무시', () => {
     }
   })
 })
+
+describe('조직 감시 설정', () => {
+  it('새 조직은 꺼진 채로 추가된다', async () => {
+    // 추가하는 순간 실제 리뷰가 돌고 PR 에 코멘트가 달린다. 목록에 넣는 것과
+    // 켜는 것은 사용자에게 다른 행동이다.
+    const port = await findFreePort(DEFAULT_PORT + 1220)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, noStatic: true })
+    try {
+      const res = await post(port, handle.info.token, '/api/orgs', { org: 'acme' })
+      expect(res.status).toBe(200)
+      const body = (await res.json()) as { enabled: boolean }
+      expect(body.enabled).toBe(false)
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('명시적으로 켜면 켜진다', async () => {
+    const port = await findFreePort(DEFAULT_PORT + 1240)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, noStatic: true })
+    try {
+      await post(port, handle.info.token, '/api/orgs', { org: 'o' })
+      const res = await post(port, handle.info.token, '/api/orgs', { org: 'o', enabled: true })
+      expect(((await res.json()) as { enabled: boolean }).enabled).toBe(true)
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('간격만 바꿔도 켜짐 상태가 유지된다', async () => {
+    // 간격을 고치다 감시가 조용히 꺼지면 안 된다.
+    const port = await findFreePort(DEFAULT_PORT + 1260)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, noStatic: true })
+    try {
+      await post(port, handle.info.token, '/api/orgs', { org: 'o', enabled: true })
+      await post(port, handle.info.token, '/api/orgs', { org: 'o', intervalSeconds: 120 })
+      const list = (await (await fetch(`http://${HOST}:${port}/api/orgs`)).json()) as {
+        orgs: Array<{ enabled: boolean; intervalSeconds: number }>
+      }
+      expect(list.orgs[0]?.enabled).toBe(true)
+      expect(list.orgs[0]?.intervalSeconds).toBe(120)
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('잘못된 조직 이름과 범위를 거부한다', async () => {
+    const port = await findFreePort(DEFAULT_PORT + 1280)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, noStatic: true })
+    try {
+      for (const body of [
+        { org: 'a/b' },
+        { org: '' },
+        { org: 'o', intervalSeconds: 5 },
+        { org: 'o', maxPerCycle: 0 },
+      ]) {
+        const res = await post(port, handle.info.token, '/api/orgs', body)
+        expect(res.status, JSON.stringify(body)).toBe(400)
+      }
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('poll 을 주지 않으면 watching 이 false 다 — 저장은 되지만 돌지 않는다', async () => {
+    const port = await findFreePort(DEFAULT_PORT + 1300)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, noStatic: true })
+    try {
+      const body = (await (await fetch(`http://${HOST}:${port}/api/orgs`)).json()) as {
+        watching: boolean
+      }
+      expect(body.watching).toBe(false)
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('감시 목록에서 뺀다', async () => {
+    const port = await findFreePort(DEFAULT_PORT + 1320)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, noStatic: true })
+    try {
+      await post(port, handle.info.token, '/api/orgs', { org: 'o' })
+      expect((await post(port, handle.info.token, '/api/orgs/o/remove', {})).status).toBe(200)
+      expect((await post(port, handle.info.token, '/api/orgs/o/remove', {})).status).toBe(404)
+    } finally {
+      await handle.close()
+    }
+  })
+})
+
+/** CSRF 토큰과 Origin 을 붙여 POST 한다 */
+async function post(port: number, token: string, path: string, body: unknown): Promise<Response> {
+  return await fetch(`http://${HOST}:${port}${path}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Veriqo-Token': token,
+      Origin: `http://${HOST}:${port}`,
+    },
+    body: JSON.stringify(body),
+  })
+}

@@ -76,6 +76,27 @@ export type ReviewListItem = {
 
 export type SeverityBucket = { severity: Severity; count: number }
 
+/** 감시 중인 조직. 대시보드의 설정 화면이 읽고 쓴다 */
+export type OrgEntry = {
+  org: string
+  enabled: boolean
+  intervalSeconds: number
+  maxPerCycle: number
+  commands: boolean
+  /** 마지막 폴링 시각 (epoch 초). 아직 안 돌았으면 없다 */
+  lastPolledAt?: number
+  /** 마지막 폴링이 실패했으면 이유. 성공하면 사라진다 */
+  lastError?: string
+}
+
+export type OrgsResponse = {
+  orgs: OrgEntry[]
+  /** 감시 루프가 살아 있나. false 면 저장은 되지만 돌지 않는다 */
+  watching: boolean
+  /** 지금 폴링 중인 조직 */
+  running: string[]
+}
+
 export type ReviewDetail = {
   id: number
   status: ViewStatus

@@ -83,6 +83,24 @@ export class Client {
     return await this.json('/api/repos')
   }
 
+  async orgs(): Promise<import('./types').OrgsResponse> {
+    return await this.json('/api/orgs')
+  }
+
+  async saveOrg(input: {
+    org: string
+    enabled?: boolean
+    intervalSeconds?: number
+    maxPerCycle?: number
+    commands?: boolean
+  }): Promise<{ org: string; enabled: boolean }> {
+    return await this.write('/api/orgs', input)
+  }
+
+  async removeOrg(org: string): Promise<{ ok: true }> {
+    return await this.write(`/api/orgs/${encodeURIComponent(org)}/remove`, {})
+  }
+
   async reviews(repoId: string): Promise<{ reviews: ReviewListItem[] }> {
     return await this.json(reviewListPath(repoId))
   }

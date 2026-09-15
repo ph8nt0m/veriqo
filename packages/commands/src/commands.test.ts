@@ -17,8 +17,6 @@ import {
   notImplementedMessage,
 } from './registry.js'
 
-const pr = { site: 'pr_comment' as const }
-
 const cmd = (
   text: string,
   site:

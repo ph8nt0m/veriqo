@@ -13,3 +13,6 @@ coverage/
 
 # 로컬 실험용 시드 스크립트. 리포에 넣지 않는다.
 scratch/
+
+# Claude Code 샌드박스 상태
+.gjc/

@@ -17,6 +17,7 @@ import {
   triage,
   type ViewFilter,
   type ViewStatus,
+  validateOrg,
 } from '@veriqo/core'
 import {
   activeFindings,
@@ -25,9 +26,13 @@ import {
   findingCounts,
   findRepo,
   findReviewById,
+  getWatchedOrg,
+  listWatchedOrgs,
   openDb,
   recentReviews,
+  removeWatchedOrg,
   repoSummaries,
+  upsertWatchedOrg,
 } from '@veriqo/store'
 import { Hono } from 'hono'
 import {
@@ -39,6 +44,7 @@ import {
   writeDaemonInfo,
 } from './discovery.js'
 import { rowToFindingView } from './views.js'
+import { startWatcher } from './watcher.js'
 
 /**
  * 데몬 (ADR-0012).
@@ -62,6 +68,14 @@ export type ServerOptions = {
   staticDir?: string
   /** 번들 탐색을 끈다. 테스트에서 API 만 띄울 때 쓴다 */
   noStatic?: boolean
+  /**
+   * 조직 하나를 한 번 폴링한다.
+   *
+   * 주입받는 이유: 감시 구현은 CLI 에 있고(클론·리뷰·게시), 데몬이 그것을
+   * 직접 import 하면 의존이 거꾸로 선다. 주지 않으면 감시가 돌지 않고
+   * **API 는 그대로 동작한다** — 설정은 저장되고 데몬을 다시 띄우면 돈다.
+   */
+  poll?: (org: string, opts: { maxPerCycle: number; commands: boolean }) => Promise<void>
   version?: string
   onLog?: (line: string) => void
 }
@@ -191,6 +205,11 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
   const subscribers = new Set<Subscriber>()
   const log = (l: string): void => opts.onLog?.(l)
 
+  // 감시 루프. `poll` 이 없으면 띄우지 않는다 — API 는 그대로 동작하고
+  // 설정은 저장된다.
+  const watcher =
+    opts.poll === undefined ? undefined : startWatcher({ db, poll: opts.poll, onLog: log })
+
   const app = new Hono()
 
   /**
@@ -245,6 +264,69 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
       bundled: staticDir !== undefined,
     }),
   )
+
+  /**
+   * 감시 중인 조직. 대시보드의 설정 화면이 읽고 쓴다.
+   *
+   * **감시가 실제로 도는지도 함께 준다.** 설정만 보여주면 사용자가 켰는데
+   * 안 도는 상태를 구분할 수 없다 — `poll` 이 주입되지 않은 데몬이 그렇다.
+   */
+  app.get('/api/orgs', (c) =>
+    c.json({
+      orgs: listWatchedOrgs(db).map((o) => ({
+        org: o.org,
+        enabled: o.enabled,
+        intervalSeconds: o.intervalSeconds,
+        maxPerCycle: o.maxPerCycle,
+        commands: o.commands,
+        ...omitNullish({ lastPolledAt: o.lastPolledAt, lastError: o.lastError }),
+      })),
+      // 감시 루프가 살아 있나. 꺼져 있으면 설정을 저장해도 돌지 않는다.
+      watching: opts.poll !== undefined,
+      running: watcher?.running() ?? [],
+    }),
+  )
+
+  /** 조직을 추가하거나 설정을 바꾼다 */
+  app.post('/api/orgs', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      org?: string
+      enabled?: boolean
+      intervalSeconds?: number
+      maxPerCycle?: number
+      commands?: boolean
+    }
+    const org = typeof body.org === 'string' ? body.org.trim() : ''
+    const invalid = validateOrg(org)
+    if (invalid !== undefined) return c.json({ error: invalid }, 400)
+    // 범위를 넘는 값을 저장하지 않는다 — 5초 간격은 레이트리밋에 닿는다.
+    if (body.intervalSeconds !== undefined && body.intervalSeconds < 15) {
+      return c.json({ error: '폴링 간격은 15초 이상이어야 한다' }, 400)
+    }
+    if (body.maxPerCycle !== undefined && body.maxPerCycle < 1) {
+      return c.json({ error: '회차당 최대 PR 수는 1 이상이어야 한다' }, 400)
+    }
+    // **새 조직은 꺼진 채로 추가한다.** 추가하는 순간 실제 리뷰가 돌고 PR 에
+    // 코멘트가 달리는데, 사용자는 목록에 넣는 것과 켜는 것을 같은 행동으로
+    // 생각하지 않는다 — 켜는 것은 별도 클릭이어야 한다.
+    const existing = getWatchedOrg(db, org)
+    const row = upsertWatchedOrg(db, {
+      org,
+      enabled: body.enabled ?? existing?.enabled ?? false,
+      ...(body.intervalSeconds !== undefined ? { intervalSeconds: body.intervalSeconds } : {}),
+      ...(body.maxPerCycle !== undefined ? { maxPerCycle: body.maxPerCycle } : {}),
+      ...(body.commands !== undefined ? { commands: body.commands } : {}),
+    })
+    log(`조직 감시 설정: ${row.org} (${row.enabled ? '켜짐' : '꺼짐'})`)
+    return c.json({ org: row.org, enabled: row.enabled })
+  })
+
+  /** 조직을 감시 목록에서 뺀다 */
+  app.post('/api/orgs/:org{.+}/remove', (c) => {
+    const org = decodeURIComponent(c.req.param('org'))
+    const removed = removeWatchedOrg(db, org)
+    return removed ? c.json({ ok: true }) : c.json({ error: `감시 중이 아니다: ${org}` }, 404)
+  })
 
   /** 리뷰 기록이 있는 리포 목록. 대시보드 선택기가 쓴다 */
   app.get('/api/repos', (c) => {
@@ -504,6 +586,8 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
   }
 
   const close = async (): Promise<void> => {
+    // **감시를 먼저 멈춘다.** DB 를 닫은 뒤 폴링이 돌면 닫힌 핸들에 쓴다.
+    watcher?.stop()
     subscribers.clear()
     await new Promise<void>((resolve) => server.close(() => resolve()))
     closeDb(db)

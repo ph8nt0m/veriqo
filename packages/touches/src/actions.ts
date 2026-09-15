@@ -128,7 +128,8 @@ export function touchesFrom(config: CodeRabbitConfig): TouchConfig {
   const enabled = {} as Record<TouchAction, boolean>
   for (const a of TOUCH_ACTIONS) {
     const node = (raw as Record<string, { enabled?: boolean } | undefined>)[a]
-    enabled[a] = node?.enabled ?? (a === 'simplify' ? false : true)
+    // `simplify` 만 기본 false 다 (ADR-0018). 나머지 6종은 켜져 있다.
+    enabled[a] = node?.enabled ?? a !== 'simplify'
   }
   return { enabled, custom: toRecipes(raw.custom) }
 }

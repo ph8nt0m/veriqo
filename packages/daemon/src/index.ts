@@ -32,5 +32,12 @@ export {
   startDaemon,
 } from './server.js'
 export { rowToFindingView } from './views.js'
+export {
+  DEFAULT_TICK_MS,
+  type PollFn,
+  startWatcher,
+  type WatcherHandle,
+  type WatcherOptions,
+} from './watcher.js'
 
 export const PACKAGE_NAME = '@veriqo/daemon' as const

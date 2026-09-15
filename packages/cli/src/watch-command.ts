@@ -12,7 +12,7 @@ import {
 } from '@veriqo/core'
 import { closeDb, openDb } from '@veriqo/store'
 import { ownerRepoFrom, postCommand } from './post-command.js'
-import { autoReviewBlocked, buildServices, sweepPrCommands } from './pr-command-runner.js'
+import { autoReviewBlocked, sweepPrCommands } from './pr-command-runner.js'
 import type { CommandIo } from './review-command.js'
 
 /**

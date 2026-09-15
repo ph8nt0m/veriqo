@@ -1,4 +1,5 @@
 import { baseUrl, type DaemonInfo, discoverDaemon, startDaemon } from '@veriqo/daemon'
+import { orgWatchCommand } from './org-watch-command.js'
 import type { CommandIo } from './review-command.js'
 
 /**
@@ -30,10 +31,24 @@ export async function daemonCommand(flags: DaemonFlags, io: CommandIo): Promise<
     ...(flags.port !== undefined ? { port: flags.port } : {}),
     ...(flags.host !== undefined ? { host: flags.host } : {}),
     ...(flags.staticDir !== undefined ? { staticDir: flags.staticDir } : {}),
+    // **데몬이 감시를 소유한다.** 별도 터미널 프로세스를 띄우지 않아도
+    // 대시보드에서 켠 조직이 돌아간다 (ADR-0012).
+    poll: async (org, cfg) => {
+      await orgWatchCommand(
+        {
+          org,
+          once: true,
+          maxPerCycle: cfg.maxPerCycle,
+          ...(cfg.commands ? {} : { noCommands: true }),
+        },
+        io,
+      )
+    },
     onLog: (l) => io.stderr(l),
   })
   io.stdout(`${baseUrl(handle.info)} 에서 대기 중 — Ctrl+C 로 종료`)
   io.stdout('브라우저에서 위 주소를 열면 대시보드가 뜬다.')
+  io.stdout('조직 감시는 대시보드에서 켠다 — 별도 프로세스를 띄우지 않아도 된다.')
 
   // 종료 신호에 기록을 지운다. 안 지우면 CLI 가 죽은 데몬에 붙으려 한다.
   const stop = (): void => {

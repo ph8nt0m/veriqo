@@ -76,6 +76,17 @@ export {
   ruleProposals,
   schema,
   securityLearnings,
+  watchedOrgs,
 } from './schema.js'
+export {
+  activeWatchedOrgs,
+  getWatchedOrg,
+  listWatchedOrgs,
+  recordPoll,
+  removeWatchedOrg,
+  upsertWatchedOrg,
+  type WatchedOrgInput,
+  type WatchedOrgRow,
+} from './watch.js'
 
 export const PACKAGE_NAME = '@veriqo/store' as const
