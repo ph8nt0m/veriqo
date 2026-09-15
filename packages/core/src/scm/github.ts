@@ -9,7 +9,15 @@ import type { PrSnapshot } from '../watch/gating.js'
 import { buildAnchorIndex, resolveAnchor } from './anchor.js'
 import { buildSuggestion } from './patch.js'
 import { FINDING_MARKER, readMarker, renderInlineComment, WALKTHROUGH_MARKER } from './render.js'
-import type { CheckState, ExistingComment, PostResult, PrMeta, PrRef, ScmAdapter } from './types.js'
+import type {
+  CheckState,
+  ExistingComment,
+  FailingCheck,
+  PostResult,
+  PrMeta,
+  PrRef,
+  ScmAdapter,
+} from './types.js'
 
 const exec = promisify(execFile)
 
@@ -53,6 +61,15 @@ export function parsePrUrl(url: string): PrRef | undefined {
   if (owner === undefined || repo === undefined || num === undefined) return undefined
   return { owner, repo, number: Number.parseInt(num, 10) }
 }
+
+/** 우리가 다는 상태 체크의 context. 우리 실패를 고치라고 시키면 안 된다 */
+export const VERIQO_CHECK_CONTEXT = 'veriqo/review'
+
+/** `gh pr checks` 의 state 중 실패로 보는 것 */
+const FAILED_STATES = new Set(['failure', 'error', 'timed_out', 'cancelled', 'action_required'])
+
+/** 체크 로그 하나에서 남길 글자 수. 실패 여러 개면 프롬프트가 금방 넘친다 */
+const CHECK_LOG_BUDGET = 8000
 
 export class GithubAdapter implements ScmAdapter {
   readonly id = 'github' as const
@@ -571,10 +588,84 @@ export class GithubAdapter implements ScmAdapter {
       '-f',
       `description=${check.description.slice(0, 140)}`,
       '-f',
-      'context=veriqo/review',
+      `context=${VERIQO_CHECK_CONTEXT}`,
     ]
     if (check.targetUrl !== undefined) args.push('-f', `target_url=${check.targetUrl}`)
     await this.write(args, `상태 체크 ${check.state} — ${check.description}`)
+  }
+
+  /**
+   * head 커밋의 실패한 체크와 로그 (ADR-0018 `fix-ci`).
+   *
+   * **이름만으로 추측하지 않는다.** 로그를 함께 가져오고, 못 가져오면 그
+   * 사실을 로그 자리에 적는다 — 빈 문자열을 주면 모델이 이름만 보고 지어낸다.
+   *
+   * 우리가 단 상태 체크(`veriqo/review`)는 표시해 둔다. 우리 실패를 고치라고
+   * 시키면 리뷰 결과를 지우는 변경을 하게 된다.
+   */
+  async fetchFailingChecks(pr: PrRef): Promise<FailingCheck[]> {
+    type Raw = {
+      name: string
+      state: string
+      link?: string
+      bucket?: string
+      workflow?: string
+    }
+    const rows = await this.json<Raw[]>([
+      'pr',
+      'checks',
+      String(pr.number),
+      '--repo',
+      `${pr.owner}/${pr.repo}`,
+      '--json',
+      'name,state,link,bucket,workflow',
+      // 실패한 것만. 통과한 체크의 로그는 프롬프트 예산만 먹는다.
+      '--required=false',
+    ]).catch(() => [] as Raw[])
+
+    const failed = rows.filter((r) => FAILED_STATES.has(r.state.toLowerCase()))
+    const out: FailingCheck[] = []
+    for (const r of failed) {
+      const own = r.name === VERIQO_CHECK_CONTEXT || r.name.startsWith('veriqo/')
+      out.push({
+        name: r.name,
+        conclusion: r.state.toLowerCase(),
+        log: own ? '우리 체크다 — 로그를 읽지 않는다.' : await this.checkLog(pr, r.name, r.link),
+        ...(r.link !== undefined ? { url: r.link } : {}),
+        own,
+      })
+    }
+    return out
+  }
+
+  /**
+   * 실패한 잡의 로그.
+   *
+   * **뒤쪽을 남긴다** — 오류는 끝에 나온다. 못 읽으면 빈 문자열이 아니라
+   * 못 읽었다는 문장을 돌려준다.
+   */
+  private async checkLog(pr: PrRef, name: string, link: string | undefined): Promise<string> {
+    const runId = link === undefined ? undefined : /\/runs\/(\d+)/.exec(link)?.[1]
+    if (runId === undefined) {
+      return `로그 URL 을 알 수 없다 (${name}). 체크 이름만으로 원인을 추측하지 마라.`
+    }
+    try {
+      const out = await this.run([
+        'run',
+        'view',
+        runId,
+        '--repo',
+        `${pr.owner}/${pr.repo}`,
+        '--log-failed',
+      ])
+      const trimmed = out.trim()
+      if (trimmed === '') return `로그가 비어 있다 (${name}).`
+      return trimmed.length > CHECK_LOG_BUDGET
+        ? `…앞부분 생략…\n${trimmed.slice(-CHECK_LOG_BUDGET)}`
+        : trimmed
+    } catch (e) {
+      return `로그를 읽지 못했다 (${name}): ${e instanceof Error ? e.message.split('\n')[0] : String(e)}`
+    }
   }
 
   async resolveThread(nodeId: string): Promise<void> {

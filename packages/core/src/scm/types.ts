@@ -132,4 +132,24 @@ export interface ScmAdapter {
   countUnresolvedThreads?(pr: PrRef): Promise<number>
   /** 변경 요청을 제출한다. 본문은 필수다 — 이유 없는 요청은 고칠 수 없다 */
   requestChanges?(pr: PrRef, body: string): Promise<void>
+  /** head 커밋의 실패한 체크. `fix-ci` 가 읽는다 (ADR-0018) */
+  fetchFailingChecks?(pr: PrRef): Promise<FailingCheck[]>
+}
+
+/**
+ * 실패한 CI 체크 하나.
+ *
+ * **이름만으로 추측하지 않는다** (ADR-0018). 로그가 있어야 무엇이 왜 실패했는지
+ * 알 수 있고, 없으면 그 사실을 `log` 에 그대로 적어 모델이 추측하지 않게 한다.
+ */
+export type FailingCheck = {
+  name: string
+  /** `failure`·`timed_out`·`cancelled` 등 */
+  conclusion: string
+  /** 실행 로그. 못 읽었으면 왜 못 읽었는지가 들어 있다 */
+  log: string
+  /** 잡 URL. 사용자가 직접 볼 수 있게 보고에 넣는다 */
+  url?: string
+  /** 우리 자신의 체크인가. `veriqo/review` 를 고치라고 시키면 안 된다 */
+  own: boolean
 }

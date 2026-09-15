@@ -21,6 +21,7 @@ export {
   touchesFrom,
   validateRecipes,
 } from './actions.js'
+export { conflictFiles, type MergeSimulation, simulateMerge } from './conflict.js'
 export {
   type BranchPlan,
   type CleanCheck,

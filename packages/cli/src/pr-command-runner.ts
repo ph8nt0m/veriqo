@@ -37,6 +37,7 @@ import {
 } from '@veriqo/store'
 import { ownerRepoFrom } from './post-command.js'
 import type { CommandIo } from './review-command.js'
+import { buildTouchService } from './touch-service.js'
 
 /**
  * `@veriqo` 명령을 실제 서비스에 연결한다 (ADR-0016).
@@ -54,6 +55,11 @@ export type ServiceDeps = {
   db: ReturnType<typeof openDb>
   /** 리뷰를 돌린다. 호출자가 `postCommand` 를 감싸 넣는다 */
   review?: CommandServices['review']
+  /** 관리 클론은 detached HEAD 다. PR 의 진짜 head 브랜치 이름 */
+  prBranch?: string
+  dryRun?: boolean
+  model?: string
+  onLog?: (line: string) => void
 }
 
 export function buildServices(deps: ServiceDeps): CommandServices {
@@ -181,6 +187,19 @@ export function buildServices(deps: ServiceDeps): CommandServices {
     },
   }
   if (deps.review !== undefined) services.review = deps.review
+  // Finishing Touches 는 **쓰기 세션**이다. 관문 네 개는 `executeTouch` 안에
+  // 있고, 여기서는 조립만 한다 (ADR-0018 Part 5).
+  services.touch = buildTouchService({
+    gh: deps.gh,
+    pr: deps.pr,
+    repoId: deps.repoId,
+    repoRoot: deps.repoRoot,
+    db: deps.db,
+    ...(deps.prBranch !== undefined ? { prBranch: deps.prBranch } : {}),
+    ...(deps.dryRun === true ? { dryRun: true } : {}),
+    ...(deps.model !== undefined ? { model: deps.model } : {}),
+    ...(deps.onLog !== undefined ? { onLog: deps.onLog } : {}),
+  })
   return services
 }
 
