@@ -1,4 +1,5 @@
 import {
+  BUILD_CHECK_TOOL_POLICY,
   didNoWork,
   type ProviderEvent,
   REVIEW_TOOL_POLICY,
@@ -34,6 +35,14 @@ export type RunChecksOptions = {
   executable?: string
   /** 동시에 띄울 수. 기본 3 — 체크는 리뷰보다 가볍다 */
   concurrency?: number
+  /**
+   * 이 리포가 신뢰 목록에 있나 (ADR-0010).
+   *
+   * **`allow_build` 는 여기에 달려 있다.** 신뢰하지 않는 리포에서 셸을 열면
+   * 리뷰가 임의 코드 실행 경로가 된다 — 기본값은 `false` 이고, 주지 않으면
+   * `allow_build` 가 조용히 무시되는 것이 아니라 **이유와 함께 거부된다.**
+   */
+  trusted?: boolean
   onProgress?: (line: string) => void
 }
 
@@ -59,6 +68,7 @@ export async function runPreMergeChecks(opts: RunChecksOptions): Promise<RunChec
   }
 
   type Job = { name: string; objective: string; instructions: string; allowBuild?: boolean }
+  // `allowBuild` 를 아래에서 되돌릴 수 있어야 하므로 가변으로 둔다.
   const jobs: Job[] = []
 
   for (const key of ['title', 'description', 'issue_assessment'] as const) {
@@ -87,6 +97,19 @@ export async function runPreMergeChecks(opts: RunChecksOptions): Promise<RunChec
       instructions: c.instructions,
       ...(c.allowBuild === true ? { allowBuild: true } : {}),
     })
+  }
+
+  // `allow_build` 는 신뢰 목록을 요구한다. **조용히 무시하지 않는다** —
+  // 사용자가 켰는데 안 돌면 왜 안 되는지 알아야 한다.
+  if (opts.trusted !== true) {
+    for (const job of jobs) {
+      if (job.allowBuild !== true) continue
+      job.allowBuild = false
+      configIssues.push(
+        `커스텀 체크 \`${job.name}\`: \`allow_build\` 는 신뢰한 리포에서만 열린다 — ` +
+          '`veriqo trust` 로 등록한 뒤 다시 돌리라. 지금은 읽기 전용으로 돈다.',
+      )
+    }
   }
 
   const limit = Math.max(1, opts.concurrency ?? DEFAULT_CONCURRENCY)
@@ -118,7 +141,8 @@ async function runOne(
     const handle = runClaude(prompt, {
       cwd: opts.cwd,
       // 체크도 **읽기 전용**이다. 리뷰와 같은 툴 락을 쓴다 (ADR-0010).
-      ...REVIEW_TOOL_POLICY,
+      // `allow_build` 를 켠 체크만 `Bash` 가 더해진다 — 쓰기 툴은 그때도 없다.
+      ...(job.allowBuild === true ? BUILD_CHECK_TOOL_POLICY : REVIEW_TOOL_POLICY),
       jsonSchema: CHECK_SCHEMA,
       ...(opts.model !== undefined ? { model: opts.model } : {}),
       ...(opts.effort !== undefined ? { effort: opts.effort as never } : {}),

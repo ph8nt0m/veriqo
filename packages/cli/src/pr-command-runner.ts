@@ -26,7 +26,15 @@ import {
   repoIdentity,
   repoRoot,
 } from '@veriqo/core'
-import { closeDb, getPrState, markProcessed, openDb, processedIds, setPrState } from '@veriqo/store'
+import {
+  closeDb,
+  getPrState,
+  isTrusted,
+  markProcessed,
+  openDb,
+  processedIds,
+  setPrState,
+} from '@veriqo/store'
 import { ownerRepoFrom } from './post-command.js'
 import type { CommandIo } from './review-command.js'
 
@@ -80,6 +88,7 @@ export function buildServices(deps: ServiceDeps): CommandServices {
       }
       const run = await runPreMergeChecks({
         cwd: deps.repoRoot,
+        trusted: isTrusted(deps.db, deps.repoId),
         config: preMerge,
         pr: {
           title: meta.title,
@@ -104,6 +113,7 @@ export function buildServices(deps: ServiceDeps): CommandServices {
       // **저장하지 않는다.** 이 한 번의 시험을 위해 임시 설정을 만든다.
       const run = await runPreMergeChecks({
         cwd: deps.repoRoot,
+        trusted: isTrusted(deps.db, deps.repoId),
         config: {
           custom_checks: [{ name, instructions, ...(mode !== undefined ? { mode } : {}) }],
         },
@@ -132,6 +142,7 @@ export function buildServices(deps: ServiceDeps): CommandServices {
 
       const run = await runPreMergeChecks({
         cwd: deps.repoRoot,
+        trusted: isTrusted(deps.db, deps.repoId),
         config: preMerge,
         pr: {
           title: meta.title,

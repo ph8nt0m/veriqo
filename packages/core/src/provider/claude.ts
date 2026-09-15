@@ -394,6 +394,45 @@ export function runClaude(prompt: string, opts: ClaudeOptions): RunHandle {
  * SendMessage·RemoteTrigger·Skill·ReadMcpResourceTool 이 그대로 남아 있었다 —
  * 외부 전송과 영속 스케줄이 가능한 상태였다. 네 겹으로 막는다.
  */
+/**
+ * 리뷰 세션에서 **정의 자체를 제거하는** 툴 (ADR-0010).
+ *
+ * bare 이름 deny 는 요청에서 툴 정의를 빼므로 모델이 보지도 못한다.
+ * `--tools` 가 조용히 무시되는 경우를 대비한 중복 방어다.
+ */
+export const REVIEW_DISALLOWED: readonly string[] = [
+  // 쓰기·실행
+  'Write',
+  'Edit',
+  'NotebookEdit',
+  'Bash',
+  // 외부 네트워크
+  'WebFetch',
+  'WebSearch',
+  'mcp__*',
+  'ListMcpResourcesTool',
+  'ReadMcpResourceTool',
+  'ReadMcpResourceDirTool',
+  // 외부로 나가는 채널 — 프롬프트 인젝션 유출 경로
+  'SendMessage',
+  'RemoteTrigger',
+  'PushNotification',
+  // 영속 스케줄 — 리뷰가 끝난 뒤에도 남는다
+  'CronCreate',
+  'CronDelete',
+  'CronList',
+  'ScheduleWakeup',
+  'Monitor',
+  // 간접 실행 — 하위 에이전트는 별도 정책을 가질 수 있다
+  'Task',
+  'Workflow',
+  'Skill',
+  // 리포·설정 상태 변경
+  'EnterWorktree',
+  'ExitWorktree',
+  'DesignSync',
+]
+
 export const REVIEW_TOOL_POLICY = {
   // 1. 내장 툴 집합을 닫는다. 이 목록 밖은 모델에게 존재하지 않는다.
   tools: ['Read', 'Grep', 'Glob'],
@@ -402,38 +441,7 @@ export const REVIEW_TOOL_POLICY = {
   // 3. --tools 가 조용히 무시되는 경우를 대비한 중복 방어. bare 이름 deny 는
   //    툴 정의를 요청에서 제거한다 — 모델이 보지도 못한다.
   //    `mcp__*` 는 ReadMcpResourceTool 류를 잡지 못한다 (bare 이름이다).
-  disallowedTools: [
-    // 쓰기·실행
-    'Write',
-    'Edit',
-    'NotebookEdit',
-    'Bash',
-    // 외부 네트워크
-    'WebFetch',
-    'WebSearch',
-    'mcp__*',
-    'ListMcpResourcesTool',
-    'ReadMcpResourceTool',
-    'ReadMcpResourceDirTool',
-    // 외부로 나가는 채널 — 프롬프트 인젝션 유출 경로
-    'SendMessage',
-    'RemoteTrigger',
-    'PushNotification',
-    // 영속 스케줄 — 리뷰가 끝난 뒤에도 남는다
-    'CronCreate',
-    'CronDelete',
-    'CronList',
-    'ScheduleWakeup',
-    'Monitor',
-    // 간접 실행 — 하위 에이전트는 별도 정책을 가질 수 있다
-    'Task',
-    'Workflow',
-    'Skill',
-    // 리포·설정 상태 변경
-    'EnterWorktree',
-    'ExitWorktree',
-    'DesignSync',
-  ],
+  disallowedTools: REVIEW_DISALLOWED,
   strictMcpConfig: true,
   // 4. 리뷰 대상 리포의 훅·스킬·플러그인이 실행되지 않게 한다.
   safeMode: true,
@@ -441,6 +449,36 @@ export const REVIEW_TOOL_POLICY = {
   restricted: true,
   // 프롬프트가 필요한 모든 호출을 거부한다. canUseTool 부재에 의존하지 않는다.
   permissionMode: 'dontAsk',
+} as const satisfies Pick<
+  ClaudeOptions,
+  | 'tools'
+  | 'allowedTools'
+  | 'disallowedTools'
+  | 'strictMcpConfig'
+  | 'safeMode'
+  | 'restricted'
+  | 'permissionMode'
+>
+
+/**
+ * `allow_build` 커스텀 체크용 정책 (ADR-0017).
+ *
+ * **리뷰 정책에 `Bash` 하나만 더한다.** 쓰기 툴은 여전히 없다 — 빌드·테스트를
+ * 돌리는 것과 리포를 고치는 것은 다른 권한이다.
+ *
+ * **기본값이 아니다.** CodeRabbit 은 테스트 실행을 막고 우리도 막는 것이
+ * 패리티다. 이것은 사용자가 체크마다 명시적으로 켜는 탈출구이고, 호출자가
+ * **신뢰 목록을 확인한 뒤에만** 써야 한다 (ADR-0010).
+ *
+ * `safeMode`·`restricted`·`strictMcpConfig`·`dontAsk` 는 그대로다.
+ * `bypassPermissions` 는 어떤 경로에서도 쓰지 않는다.
+ */
+export const BUILD_CHECK_TOOL_POLICY = {
+  ...REVIEW_TOOL_POLICY,
+  tools: ['Read', 'Grep', 'Glob', 'Bash'],
+  allowedTools: ['Read', 'Grep', 'Glob', 'Bash'],
+  // `Bash` 만 deny 에서 뺀다. 쓰기·네트워크·간접 실행 금지는 그대로다.
+  disallowedTools: REVIEW_DISALLOWED.filter((t) => t !== 'Bash'),
 } as const satisfies Pick<
   ClaudeOptions,
   | 'tools'

@@ -111,3 +111,37 @@ Walkthrough의 **Ignore failed checks 체크박스** → 해당 행에 `[IGNORED
 | 상태 체크만 (pre-merge checks 없음) | 판정 가능한 체크가 없으면 docstring 커버리지·제목 규칙 같은 게이트를 걸 수 없다 |
 | 커스텀 체크에 빌드/테스트 허용 (기본) | CodeRabbit과 판정이 달라진다. 100% 패리티 요구 위반 |
 | request changes 기본 활성 | CodeRabbit 기본값이 false다. 기본값까지 일치시킨다 |
+
+---
+
+## `allow_build` 구현 (2026-09-15)
+
+이 ADR 은 "로컬 실행이면 테스트 실행이 기술적으로 가능하지만 막는다. 완화하려면
+`custom_checks[].allow_build: true` 로 분리한다"고 정했다. 그 옵트인을 구현하면서
+**두 가지를 더 요구한다.**
+
+### 셸은 열되 쓰기는 열지 않는다
+
+`BUILD_CHECK_TOOL_POLICY` 는 리뷰 정책에 **`Bash` 하나만** 더한다.
+`Write`·`Edit`·`NotebookEdit` 는 그대로 막혀 있다 — 빌드·테스트를 돌리는 것과
+리포를 고치는 것은 다른 권한이고, 체크는 판정만 한다.
+
+`safeMode`·`restricted`·`strictMcpConfig`·`permissionMode: dontAsk` 는 그대로
+유지된다. `bypassPermissions` 는 어떤 경로에서도 쓰지 않는다 (ADR-0010).
+네트워크(`WebFetch`·`WebSearch`)와 간접 실행(`Task`·`Workflow`·`Skill`)도
+빌드 정책에서 여전히 막힌다 — 테스트를 돌리라고 연 문이 유출 경로가 되면 안 된다.
+
+### 신뢰 목록을 요구한다
+
+`allow_build` 는 **신뢰한 리포에서만** 열린다 (ADR-0010). 신뢰하지 않는 리포에서
+셸을 열면 리뷰가 임의 코드 실행 경로가 된다 — 조직 모드에서는 우리가 클론까지
+하므로 이 경계가 특히 중요하다.
+
+**조용히 무시하지 않는다.** 사용자가 켰는데 안 돌면 왜 안 되는지 알아야 하므로,
+읽기 전용으로 강등하고 그 사실과 해결 방법(`veriqo trust`)을 설정 문제로 보고한다.
+
+### 남은 것
+
+`ast-grep` 은 아직 없다. 린터 프로비저닝 결정(어디에 어떤 버전을 둘 것인가)과
+묶여 있고, 그전에는 `Grep`·`Glob` 으로 대신한다. `ripgrep` 은 `Grep` 툴이
+이미 제공한다.

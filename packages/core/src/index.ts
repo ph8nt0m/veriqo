@@ -112,10 +112,12 @@ export {
   maskSecrets,
 } from './prompt/mask.js'
 export {
+  BUILD_CHECK_TOOL_POLICY,
   buildArgs,
   type ClaudeOptions,
   collectResult,
   ProviderError,
+  REVIEW_DISALLOWED,
   REVIEW_TOOL_POLICY,
   type RunHandle,
   runClaude,

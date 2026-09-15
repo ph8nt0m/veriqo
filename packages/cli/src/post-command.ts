@@ -31,7 +31,7 @@ import {
   shouldWriteSummary,
   shouldWriteTitle,
 } from '@veriqo/core'
-import { closeDb, openDb } from '@veriqo/store'
+import { closeDb, isTrusted, openDb } from '@veriqo/store'
 import type { CommandIo } from './review-command.js'
 
 /**
@@ -159,6 +159,9 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
             linkedIssues: meta.linkedIssues,
             files: diffForChecks,
           },
+          // `allow_build` 는 신뢰 목록을 요구한다 (ADR-0010). 여기서 판단해
+          // 넘긴다 — 체크 실행기가 저장소를 알 이유가 없다.
+          trusted: isTrusted(db, repoId),
           ...(flags.model !== undefined ? { model: flags.model } : {}),
           ...(flags.effort !== undefined ? { effort: flags.effort } : {}),
           onProgress: (l: string) => io.stderr(l),
