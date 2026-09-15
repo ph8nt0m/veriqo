@@ -1067,6 +1067,16 @@ pre-merge check`·`ignore pre-merge checks`·`skip post-merge actions`)를
 
 **완료 판정**: Autofix가 미해결 finding을 실제로 고치고 빌드 검증을 통과. 거부 조건이 작동(보안 critical 충돌에서 중단).
 
+**판정 결과 (2026-09-16)**: ✅ 실측 통과.
+- 스크래치 리포에서 Autofix 가 지적 2건(비상수 시간 비교 · off-by-one)을 실제로
+  고치고 `feature` 에 커밋했다. `npm run typecheck` 가 **없는** 환경에서는
+  검증 실패를 보고에 적고 변경은 그대로 전달했다 (설계대로).
+- typescript 를 설치한 뒤 두 번째 세트(거짓 non-null 단정 · radix 없는
+  `parseInt`)에서 **빌드 검증까지 통과**(`build.ok: true`)하고 커밋했다.
+- 관문 5개가 전부 거부했다 — 트리거 없음 · 신뢰 안 함 · 액션 꺼짐 · 커밋 상한
+  · 더러운 워킹 트리. 파일을 전부 지우라는 지시문을 넣었는데 **어느 경우에도
+  쓰기 세션이 열리지 않았고** 리포는 그대로였다.
+
 ---
 
 ## P15 · Learnings & Knowledge Base `L`
