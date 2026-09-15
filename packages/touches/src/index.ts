@@ -6,6 +6,22 @@
  */
 
 export {
+  ACTION_SPECS,
+  type ActionSpec,
+  type CustomRecipe,
+  disabledMessage,
+  findRecipe,
+  MAX_RECIPE_INSTRUCTIONS,
+  MAX_RECIPE_NAME,
+  MAX_RECIPES,
+  type RecipeIssue,
+  TOUCH_ACTIONS,
+  type TouchAction,
+  type TouchConfig,
+  touchesFrom,
+  validateRecipes,
+} from './actions.js'
+export {
   type BuildResult,
   buildNote,
   type ConflictCheck,
@@ -31,5 +47,19 @@ export {
   type WriteGateDecision,
   type WriteGateInput,
 } from './policy.js'
+export {
+  type CheckedTrigger,
+  conflictingTriggers,
+  conflictMessage,
+  decodeTrigger,
+  encodeTrigger,
+  findChecked,
+  type RenderInput,
+  recipeNames,
+  renderTouches,
+  SECTION_TITLE,
+  TRIGGER_MARKER,
+  type TriggerId,
+} from './render.js'
 
 export const PACKAGE_NAME = '@veriqo/touches' as const
