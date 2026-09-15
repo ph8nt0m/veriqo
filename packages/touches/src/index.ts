@@ -22,6 +22,23 @@ export {
   validateRecipes,
 } from './actions.js'
 export {
+  type CleanCheck,
+  type CommitInput,
+  type CommitResult,
+  commitChanges,
+  createStackedPr,
+  currentBranch,
+  DeliverError,
+  deliveryLabel,
+  ensureCleanStart,
+  type GitOptions,
+  headSha,
+  type StackedPrInput,
+  type StackedPrResult,
+  type WorkingTree,
+  workingTree,
+} from './deliver.js'
+export {
   type BuildResult,
   buildNote,
   type ConflictCheck,
@@ -61,5 +78,12 @@ export {
   TRIGGER_MARKER,
   type TriggerId,
 } from './render.js'
+export {
+  type BuildCommand,
+  DEFAULT_VERIFY_TIMEOUT_MS,
+  detectBuildCommand,
+  type VerifyOptions,
+  verifyBuild,
+} from './verify.js'
 
 export const PACKAGE_NAME = '@veriqo/touches' as const
