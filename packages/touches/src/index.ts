@@ -22,6 +22,7 @@ export {
   validateRecipes,
 } from './actions.js'
 export {
+  type BranchPlan,
   type CleanCheck,
   type CommitInput,
   type CommitResult,
@@ -33,6 +34,7 @@ export {
   ensureCleanStart,
   type GitOptions,
   headSha,
+  planBranch,
   type StackedPrInput,
   type StackedPrResult,
   type WorkingTree,

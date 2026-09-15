@@ -29,6 +29,9 @@ importers:
       '@veriqo/store':
         specifier: workspace:*
         version: link:packages/store
+      '@veriqo/touches':
+        specifier: workspace:*
+        version: link:packages/touches
       typescript:
         specifier: ^5.9.3
         version: 5.9.3

@@ -133,6 +133,15 @@ export type CommitResult = { committed: boolean; sha?: string; reason?: string }
 
 export async function commitChanges(input: CommitInput): Promise<CommitResult> {
   const branch = await currentBranch(input)
+  // **detached HEAD 에 커밋하지 않는다.** 아무 브랜치도 가리키지 않는 커밋이
+  // 되어 푸시할 수도, 사용자가 찾을 수도 없다 — 조직 모드의 관리 클론이
+  // 정확히 이 상태다 (PR head 를 detached 로 체크아웃한다).
+  if (branch === 'HEAD') {
+    return {
+      committed: false,
+      reason: 'detached HEAD 라 커밋할 수 없다 — 브랜치를 체크아웃하거나 스택 PR 로 내라',
+    }
+  }
   // **기본 브랜치에 직접 커밋하지 않는다.** PR 브랜치에 얹는 것이 전제다.
   if (branch === input.defaultBranch) {
     return {
@@ -173,6 +182,7 @@ export type StackedPrInput = GitOptions & {
 export type StackedPrResult = { created: boolean; branch: string; url?: string; reason?: string }
 
 export async function createStackedPr(input: StackedPrInput): Promise<StackedPrResult> {
+  // 스택 PR 은 detached 여도 된다 — 새 브랜치를 만들어 거기 커밋한다.
   const slug = input.action
     .toLowerCase()
     .replace(/[^a-z0-9가-힣]+/g, '-')
@@ -222,6 +232,45 @@ export async function createStackedPr(input: StackedPrInput): Promise<StackedPrR
     const err = e as { stderr?: string; message?: string }
     throw new DeliverError(`PR 생성 실패: ${err.stderr ?? err.message ?? ''}`)
   }
+}
+
+/**
+ * 전달에 쓸 브랜치를 정한다.
+ *
+ * **조직 모드의 관리 클론은 detached HEAD 다** — PR head 를 그렇게
+ * 체크아웃하므로 `git rev-parse --abbrev-ref HEAD` 가 `HEAD` 를 돌려준다.
+ * 그것을 그대로 쓰면 `--base HEAD` 인 PR 이 만들어지고, 지운 뒤 다시 만들어야 한다.
+ *
+ * detached 에서는 **커밋이 불가능하다** (dangling commit 이 된다). 스택 PR 은
+ * 새 브랜치를 만들므로 가능하지만, base 이름을 알아야 한다.
+ */
+export type BranchPlan =
+  | { ok: true; branch: string; detached: boolean }
+  | { ok: false; reason: string }
+
+export function planBranch(input: {
+  detected: string
+  /** 호출자가 아는 PR head 브랜치 이름 */
+  prBranch?: string
+  mode: Delivery
+}): BranchPlan {
+  const detached = input.detected === 'HEAD'
+  if (!detached) return { ok: true, branch: input.detected, detached: false }
+
+  if (input.mode === 'commit') {
+    return {
+      ok: false,
+      reason: 'detached HEAD 라 커밋할 수 없다 — 스택 PR 로 내거나 브랜치를 체크아웃하라',
+    }
+  }
+  const name = input.prBranch?.trim()
+  if (name === undefined || name === '') {
+    return {
+      ok: false,
+      reason: 'PR 브랜치 이름을 알 수 없어 스택 PR 의 base 를 정하지 못했다 (detached HEAD)',
+    }
+  }
+  return { ok: true, branch: name, detached: true }
 }
 
 /** 전달 방식에 따라 사람이 읽는 한 줄 */

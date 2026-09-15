@@ -4,7 +4,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { commitChanges, currentBranch, ensureCleanStart, workingTree } from './deliver.js'
+import {
+  commitChanges,
+  currentBranch,
+  ensureCleanStart,
+  planBranch,
+  workingTree,
+} from './deliver.js'
 import { detectBuildCommand, verifyBuild } from './verify.js'
 
 const run = promisify(execFile)
@@ -78,6 +84,17 @@ describe('커밋', () => {
     expect(r.committed).toBe(true)
     expect(r.sha).toMatch(/^[0-9a-f]{40}$/)
     expect((await workingTree({ repoRoot: dir })).changed).toEqual([])
+  })
+
+  it('detached HEAD 에 커밋하지 않는다', async () => {
+    // 조직 모드의 관리 클론이 정확히 이 상태다. 커밋하면 아무 브랜치도
+    // 가리키지 않아 푸시할 수도, 사용자가 찾을 수도 없다.
+    await run('git', ['checkout', '--detach', 'HEAD'], { cwd: dir })
+    await writeFile(join(dir, 'a.txt'), 'two\n')
+    const r = await commitChanges({ repoRoot: dir, message: 'fix', defaultBranch: 'main' })
+    expect(r.committed).toBe(false)
+    expect(r.reason).toContain('detached HEAD')
+    expect(r.reason).toContain('스택 PR')
   })
 
   it('변경이 없으면 조용히 성공으로 두지 않는다', async () => {
@@ -185,5 +202,41 @@ describe('검증 실행', () => {
     )
     expect(r.ok).toBe(false)
     expect(r.output).toContain('시간 초과')
+  })
+})
+
+describe('브랜치 계획', () => {
+  it('브랜치 위에 있으면 그대로 쓴다', () => {
+    const p = planBranch({ detected: 'feature/x', mode: 'commit' })
+    expect(p).toEqual({ ok: true, branch: 'feature/x', detached: false })
+  })
+
+  it('detached 에서는 커밋을 거부한다', () => {
+    // dangling commit 이 되어 푸시할 수도, 사용자가 찾을 수도 없다.
+    const p = planBranch({ detected: 'HEAD', prBranch: 'feature/x', mode: 'commit' })
+    expect(p.ok).toBe(false)
+    expect(p.ok === false && p.reason).toContain('detached HEAD')
+  })
+
+  it('detached 여도 이름을 알면 스택 PR 은 된다', () => {
+    // 새 브랜치를 만들므로 가능하다. base 이름만 알면 된다.
+    const p = planBranch({ detected: 'HEAD', prBranch: 'feature/x', mode: 'stacked_pr' })
+    expect(p).toEqual({ ok: true, branch: 'feature/x', detached: true })
+  })
+
+  it('이름을 모르면 스택 PR 도 막는다 — base 가 HEAD 인 PR 이 된다', () => {
+    const p = planBranch({ detected: 'HEAD', mode: 'stacked_pr' })
+    expect(p.ok).toBe(false)
+    expect(p.ok === false && p.reason).toContain('base')
+  })
+
+  it('빈 이름을 이름으로 치지 않는다', () => {
+    expect(planBranch({ detected: 'HEAD', prBranch: '  ', mode: 'stacked_pr' }).ok).toBe(false)
+  })
+
+  it('브랜치 위에 있으면 prBranch 를 무시한다', () => {
+    // 실제로 체크아웃된 것이 정본이다.
+    const p = planBranch({ detected: 'real', prBranch: 'claimed', mode: 'stacked_pr' })
+    expect(p.ok === true && p.branch).toBe('real')
   })
 })

@@ -30,6 +30,7 @@
     "@veriqo/config": "workspace:*",
     "@veriqo/core": "workspace:*",
     "@veriqo/store": "workspace:*",
+    "@veriqo/touches": "workspace:*",
     "typescript": "^5.9.3",
     "vitest": "^3.2.4"
   }

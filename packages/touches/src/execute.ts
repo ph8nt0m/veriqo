@@ -4,6 +4,7 @@ import {
   createStackedPr,
   currentBranch,
   ensureCleanStart,
+  planBranch,
   workingTree,
 } from './deliver.js'
 import { type BuildResult, buildNote, type Delivery, decideDelivery } from './pipeline.js'
@@ -45,6 +46,15 @@ export type ExecuteInput = {
   requestedDelivery?: Delivery
   actionDefaultDelivery: Delivery
   commitsThisBranch: number
+  /**
+   * PR 의 실제 head 브랜치.
+   *
+   * **조직 모드의 관리 클론은 detached HEAD 다** — PR head 를 그렇게
+   * 체크아웃한다. `git rev-parse --abbrev-ref HEAD` 가 `HEAD` 를 돌려주므로
+   * 그것을 base 로 쓰면 `--base HEAD` 인 PR 을 만들게 된다. 호출자가 아는
+   * 진짜 이름을 넘긴다.
+   */
+  prBranch?: string
   /** 네 관문 (ADR-0018 Part 5) */
   explicitTrigger: boolean
   trusted: boolean
@@ -80,11 +90,22 @@ export async function executeTouch(input: ExecuteInput): Promise<TouchOutcome> {
     }
   }
 
-  const branch = await currentBranch({ repoRoot: input.repoRoot })
+  const detected = await currentBranch({ repoRoot: input.repoRoot })
 
   // 4단계 — 수정.
   log('쓰기 세션 시작')
-  const result = await runWriteSession(input, usage)
+  let result: ResultEvent | undefined
+  try {
+    result = await runWriteSession(input, usage)
+  } catch (e) {
+    // **세션을 못 띄운 것과 수정이 실패한 것은 다르다.** 예외로 새어 나가면
+    // 호출자(폴링 루프)가 죽고 다른 PR 의 요청까지 멈춘다.
+    return {
+      changed: false,
+      report: `수정 세션을 시작하지 못했다: ${e instanceof Error ? e.message : String(e)}`,
+      usage,
+    }
+  }
   if (result === undefined) {
     return { changed: false, report: '수정 세션이 result 없이 끝났다', usage }
   }
@@ -120,6 +141,16 @@ export async function executeTouch(input: ExecuteInput): Promise<TouchOutcome> {
     maxCommits: MAX_DIRECT_COMMITS,
   })
   if (decision.reason !== undefined) log(decision.reason)
+
+  // **전달 전에** 브랜치를 정한다. detached 클론에서 base 가 `HEAD` 인 PR 을
+  // 만들면 지운 뒤 다시 만들어야 한다.
+  const plan = planBranch({
+    detected,
+    ...(input.prBranch !== undefined ? { prBranch: input.prBranch } : {}),
+    mode: decision.mode,
+  })
+  if (!plan.ok) return { changed: false, report: plan.reason, usage, build }
+  const branch = plan.branch
 
   const message = commitMessage(input.prompt, input.count)
   const git = {
