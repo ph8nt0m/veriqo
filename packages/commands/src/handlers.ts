@@ -1,3 +1,4 @@
+import type { Delivery, TouchAction, TriggerSite } from '@veriqo/touches'
 import type { CommandContext, CommandResult, HandlerMap } from './dispatch.js'
 import { extractYamlFence, overrideRejectionMessage, validateOverride } from './override.js'
 
@@ -57,6 +58,43 @@ export type CommandServices = {
     prNumber: number
     names: string[]
   }) => Promise<{ skipped: number; unmatched: string[] }>
+  /**
+   * Finishing Touches 를 실행한다 (ADR-0018).
+   *
+   * **핸들러는 이 함수가 무엇을 하는지 모른다.** 스코프 판정·충돌 검사·쓰기
+   * 세션·전달은 전부 주입된 쪽의 일이다 — 여기서 하는 것은 명령을 요청으로
+   * 옮기는 것뿐이다.
+   */
+  touch?: (req: TouchRequest) => Promise<TouchReport>
+}
+
+export type TouchRequest = {
+  prNumber: number
+  /** 어떤 액션인가. `recipe` 는 커스텀 레시피다 */
+  action: TouchAction | 'recipe'
+  /**
+   * 사용자가 고른 전달 방식.
+   *
+   * **없는 것과 기본값은 다르다.** 명령이 전달 방식을 말하지 않았으면 액션
+   * 기본값을 쓰는데, 그 기본값은 액션 정의가 갖고 있다 (`ACTION_SPECS`).
+   * 여기서 채워 넣으면 두 곳이 기본값을 갖게 된다.
+   */
+  delivery?: Delivery
+  /** `run <name>` 의 레시피 이름 */
+  recipe?: string
+  /** 어디서 불렸나. 스코프 판정에 쓴다 (ADR-0018 Part 3) */
+  site: TriggerSite
+  /** 명령이 달린 코멘트. 스레드 답글이면 그 스레드를 찾는 키다 */
+  commentId: number
+  /** 명령을 쓴 사람 */
+  by: string
+}
+
+export type TouchReport = {
+  /** 실제로 무언가 바꿨나 */
+  changed: boolean
+  /** 사용자에게 돌려줄 마크다운 */
+  report: string
 }
 
 export function buildHandlers(services: CommandServices): HandlerMap {
@@ -214,6 +252,51 @@ export function buildHandlers(services: CommandServices): HandlerMap {
     }
   }
 
+  if (services.touch !== undefined) {
+    // 명령 → 액션·전달 방식. **여기서 기본값을 정하지 않는다** — 명령이
+    // 전달 방식을 말하지 않으면 `delivery` 를 비워 보내고, 액션 정의가 정한다.
+    const touch =
+      (action: TouchAction | 'recipe', delivery?: Delivery) =>
+      async (ctx: CommandContext): Promise<CommandResult> => {
+        const site = triggerSiteOf(ctx.site)
+        if (site === undefined) {
+          // 파서의 위치 제약이 먼저 걸러 여기 오지 않는다. 그래도 조용히
+          // 성공으로 두지 않는다 — 제약이 바뀌면 이 줄이 먼저 말한다.
+          return { acted: false, reply: 'PR 설명에서는 수정 명령을 쓸 수 없다.' }
+        }
+        const recipe = action === 'recipe' ? ctx.args.trim() : undefined
+        if (action === 'recipe' && (recipe === undefined || recipe === '')) {
+          return { acted: false, reply: '`run <recipe>` — 돌릴 레시피 이름이 필요하다.' }
+        }
+        const r = await services.touch?.({
+          prNumber: ctx.prNumber,
+          action,
+          ...(delivery !== undefined ? { delivery } : {}),
+          ...(recipe !== undefined ? { recipe } : {}),
+          site,
+          commentId: ctx.commentId,
+          by: ctx.author,
+        })
+        if (r === undefined) return { acted: false }
+        // **`acted` 는 바꿨는지다.** 관문에 걸려 안내만 돌려준 것과 커밋한
+        // 것을 같게 기록하면, 중복 방지가 안 한 일을 한 것으로 센다.
+        return { acted: r.changed, reply: r.report }
+      }
+
+    map.autofix = touch('autofix')
+    map['autofix stacked pr'] = touch('autofix', 'stacked_pr')
+    // 우리 코멘트에 딸린 준비된 변경을 이 브랜치에 얹는다. 코멘트 id 로
+    // 어느 변경인지 찾는 것은 주입된 쪽의 일이다.
+    map['local commit'] = touch('autofix', 'commit')
+    map['fix-ci'] = touch('fix_ci')
+    map['fix-ci commit'] = touch('fix_ci', 'commit')
+    map['generate docstrings'] = touch('docstrings')
+    map['generate unit tests'] = touch('unit_tests')
+    map.simplify = touch('simplify')
+    map['resolve merge conflict'] = touch('resolve_merge_conflict')
+    map.run = touch('recipe')
+  }
+
   if (services.configurationText !== undefined) {
     map.configuration = async () => {
       const text = await services.configurationText?.()
@@ -245,6 +328,17 @@ export function buildHandlers(services: CommandServices): HandlerMap {
   }
 
   return map
+}
+
+/**
+ * 명령 자리를 트리거 자리로 옮긴다.
+ *
+ * `pr_description` 은 트리거가 아니다 — 설명은 사람이 쓰는 문서이고 수정
+ * 세션을 여는 자리가 아니다. **없는 값을 억지로 만들지 않고 `undefined` 로
+ * 돌려준다.**
+ */
+export function triggerSiteOf(site: CommandContext['site']): TriggerSite | undefined {
+  return site === 'pr_description' ? undefined : site
 }
 
 /**

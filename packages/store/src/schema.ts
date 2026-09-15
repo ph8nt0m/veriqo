@@ -340,6 +340,32 @@ export const prState = sqliteTable(
 )
 
 /**
+ * 이미 돌린 체크박스 트리거 (ADR-0018 Part 4).
+ *
+ * **체크박스는 체크된 채로 남는다.** 처리 후 코멘트를 다시 그려 미체크로
+ * 되돌리지만 그 쓰기가 실패할 수 있고, 그 사이 폴링이 또 돈다. 돌린 것을
+ * 기억하지 않으면 같은 액션이 반복되어 커밋이 쌓인다.
+ *
+ * 반대로 **미체크로 돌아온 트리거는 잊는다** — 사용자가 다시 체크하는 것은
+ * 새 요청이고, 영원히 기억하면 두 번째 요청이 조용히 무시된다.
+ */
+export const firedTriggers = sqliteTable(
+  'fired_triggers',
+  {
+    repoId: text('repo_id').notNull(),
+    prNumber: integer('pr_number').notNull(),
+    commentId: integer('comment_id').notNull(),
+    /** `autofix:commit` 또는 `recipe:<name>` */
+    triggerKey: text('trigger_key').notNull(),
+    firedAt: integer('fired_at').notNull().$defaultFn(now),
+  },
+  (t) => [
+    primaryKey({ columns: [t.commentId, t.triggerKey] }),
+    index('fired_pr').on(t.repoId, t.prNumber),
+  ],
+)
+
+/**
  * 데몬이 감시하는 조직 (ADR-0012).
  *
  * **설정 파일이 아니라 DB 에 둔다.** 대시보드에서 켜고 끄는 것이므로 UI 가

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { dispatch } from './dispatch.js'
-import { buildHandlers, type CommandServices, formatQuota } from './handlers.js'
+import { buildHandlers, type CommandServices, formatQuota, type TouchRequest } from './handlers.js'
 import { parseCommand } from './parse.js'
 import type { CommandSite } from './registry.js'
 
@@ -271,5 +271,72 @@ describe('post-merge skip', () => {
     expect(r?.acted).toBe(false)
     expect(r?.reply).toContain('오타')
     expect(r?.reply).toContain('대소문자를 구분한다')
+  })
+})
+
+describe('Finishing Touches 명령', () => {
+  const touch = () => vi.fn(async (_req: TouchRequest) => ({ changed: true, report: '커밋했다' }))
+
+  it('명령마다 액션과 전달 방식을 정확히 넘긴다', async () => {
+    const cases: Array<[string, string, string | undefined, CommandSite]> = [
+      ['@veriqo autofix', 'autofix', undefined, 'pr_comment'],
+      ['@veriqo autofix stacked pr', 'autofix', 'stacked_pr', 'pr_comment'],
+      ['@veriqo fix-ci', 'fix_ci', undefined, 'pr_comment'],
+      ['@veriqo fix-ci commit', 'fix_ci', 'commit', 'pr_comment'],
+      ['@veriqo generate docstrings', 'docstrings', undefined, 'pr_comment'],
+      ['@veriqo generate unit tests', 'unit_tests', undefined, 'pr_comment'],
+      ['@veriqo simplify', 'simplify', undefined, 'pr_comment'],
+      ['@veriqo resolve merge conflict', 'resolve_merge_conflict', undefined, 'pr_comment'],
+      ['@veriqo local commit', 'autofix', 'commit', 'veriqo_comment_reply'],
+    ]
+    for (const [text, action, delivery, site] of cases) {
+      const t = touch()
+      const r = await run(text, { touch: t }, site)
+      expect(t, text).toHaveBeenCalledTimes(1)
+      const req = t.mock.calls[0]?.[0] as Record<string, unknown> | undefined
+      expect(req?.action, text).toBe(action)
+      expect(req?.delivery, text).toBe(delivery)
+      expect(r?.acted, text).toBe(true)
+    }
+  })
+
+  it('전달 방식을 말하지 않으면 비워 보낸다 — 기본값은 액션 정의가 갖는다', async () => {
+    const t = touch()
+    await run('@veriqo autofix', { touch: t })
+    const req = t.mock.calls[0]?.[0] as Record<string, unknown> | undefined
+    expect(req !== undefined && 'delivery' in req).toBe(false)
+  })
+
+  it('스레드 답글이면 그 자리를 그대로 넘긴다 — 스코프 판정이 이것에 기댄다', async () => {
+    const t = touch()
+    await run('@veriqo autofix', { touch: t }, 'review_thread_reply')
+    const req = t.mock.calls[0]?.[0] as Record<string, unknown> | undefined
+    expect(req?.site).toBe('review_thread_reply')
+    expect(req?.commentId).toBe(1)
+    expect(req?.by).toBe('dongjun')
+  })
+
+  it('레시피 이름을 넘긴다', async () => {
+    const t = touch()
+    await run('@veriqo run My Recipe', { touch: t })
+    const req = t.mock.calls[0]?.[0] as Record<string, unknown> | undefined
+    expect(req?.action).toBe('recipe')
+    expect(req?.recipe).toBe('My Recipe')
+  })
+
+  it('바꾸지 않았으면 acted 가 아니다 — 안 한 일을 한 것으로 세면 안 된다', async () => {
+    const t = vi.fn(async (_req: TouchRequest) => ({
+      changed: false,
+      report: '이 액션이 설정에서 꺼져 있다',
+    }))
+    const r = await run('@veriqo autofix', { touch: t })
+    expect(r?.acted).toBe(false)
+    expect(r?.reply).toContain('꺼져 있다')
+  })
+
+  it('주입하지 않으면 실행하지 않는다', async () => {
+    const r = await run('@veriqo autofix', {})
+    expect(r?.acted).toBe(false)
+    expect(r?.reply).toContain('핸들러가 등록되지 않았다')
   })
 })

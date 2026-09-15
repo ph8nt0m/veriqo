@@ -68,6 +68,7 @@ export {
   dismissals,
   feedback,
   findings,
+  firedTriggers,
   processedComments,
   prState,
   rejectedCandidates,
@@ -78,6 +79,13 @@ export {
   securityLearnings,
   watchedOrgs,
 } from './schema.js'
+export {
+  type FiredTrigger,
+  firedKeys,
+  forgetFired,
+  forgetPrTriggers,
+  markFired,
+} from './triggers.js'
 export {
   activeWatchedOrgs,
   getWatchedOrg,

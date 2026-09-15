@@ -293,6 +293,23 @@ const MIGRATIONS: Migration[] = [
       'CREATE INDEX IF NOT EXISTS watched_enabled ON watched_orgs (enabled)',
     ],
   },
+  {
+    version: 6,
+    name: 'fired_triggers',
+    // 체크박스는 체크된 채로 남는다. 어느 것을 이미 돌렸는지 기억하지 않으면
+    // 폴링마다 같은 액션이 다시 돈다 — 커밋이 쌓이고 PR 이 늘어난다.
+    up: [
+      `CREATE TABLE IF NOT EXISTS fired_triggers (
+        repo_id TEXT NOT NULL,
+        pr_number INTEGER NOT NULL,
+        comment_id INTEGER NOT NULL,
+        trigger_key TEXT NOT NULL,
+        fired_at INTEGER NOT NULL,
+        PRIMARY KEY (comment_id, trigger_key)
+      )`,
+      'CREATE INDEX IF NOT EXISTS fired_pr ON fired_triggers (repo_id, pr_number)',
+    ],
+  },
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)?.version ?? 0

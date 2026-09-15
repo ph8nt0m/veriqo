@@ -1,7 +1,7 @@
 /**
- * `@veriqo` 명령 표면 — 25개 + 별칭 (ADR-0016).
+ * `@veriqo` 명령 표면 — 32개 + 별칭 (ADR-0016).
  *
- * **선언적 테이블 하나가 정본이다.** 25개 × 위치 제약 × 별칭이면 파서 테스트
+ * **선언적 테이블 하나가 정본이다.** 32개 × 위치 제약 × 별칭이면 파서 테스트
  * 매트릭스가 크다. 테이블을 두면 테스트가 테이블을 순회할 수 있고, `help` 출력도
  * 같은 테이블에서 나온다 — 구현과 안내가 벌어질 수 없다.
  */
@@ -41,6 +41,8 @@ export type CommandName =
   | 'local commit'
   | 'fix-ci'
   | 'fix-ci commit'
+  | 'simplify'
+  | 'resolve merge conflict'
   | 'generate sequence diagram'
   | 'approve'
   | 'resolve'
@@ -88,7 +90,7 @@ export type CommandSpec = {
 const ALL_PR: readonly CommandSite[] = ['pr_comment']
 
 /**
- * 명령 25개.
+ * 명령 32개.
  *
  * 순서는 의미가 없다 — 파서가 **긴 별칭부터** 맞춰 보므로 여기 순서에 기대지
  * 않는다. `full review` 가 `review` 보다 먼저 매칭되어야 하는 것은 파서의 몫이다.
@@ -129,21 +131,18 @@ export const COMMANDS: readonly CommandSpec[] = [
     aliases: ['generate docstrings'],
     sites: ALL_PR,
     summary: 'docstring 을 생성하는 PR 을 연다',
-    needs: 'P14 (finishing touches)',
   },
   {
     name: 'generate unit tests',
     aliases: ['generate unit tests'],
     sites: ALL_PR,
     summary: '단위 테스트를 생성한다',
-    needs: 'P14 (finishing touches)',
   },
   {
     name: 'autofix stacked pr',
     aliases: ['autofix stacked pr', 'auto-fix stacked pr', 'auto fix stacked pr'],
     sites: ['pr_comment', 'review_thread_reply'],
     summary: '미해결 finding 을 스택 PR 로 고친다 (원본 브랜치 무손상)',
-    needs: 'P14 (finishing touches)',
   },
   {
     name: 'autofix',
@@ -151,7 +150,6 @@ export const COMMANDS: readonly CommandSpec[] = [
     // 스레드 답글이면 **그 스레드만**, PR 대화면 전체 미해결 스레드.
     sites: ['pr_comment', 'review_thread_reply'],
     summary: '미해결 finding 을 고쳐 커밋한다 (스레드 답글이면 그 스레드만)',
-    needs: 'P14 (finishing touches)',
   },
   {
     name: 'local commit',
@@ -159,21 +157,31 @@ export const COMMANDS: readonly CommandSpec[] = [
     // 준비된 변경이 어느 코멘트에 딸려 있는지 알아야 하므로 우리 코멘트 답글이다.
     sites: ['veriqo_comment_reply'],
     summary: '준비된 변경을 현재 브랜치에 커밋한다',
-    needs: 'P14 (finishing touches)',
   },
   {
     name: 'fix-ci commit',
     aliases: ['fix-ci commit', 'fix ci commit', 'fixci commit'],
     sites: ALL_PR,
     summary: 'CI 실패를 고쳐 이 브랜치에 커밋한다',
-    needs: 'P14 (finishing touches)',
   },
   {
     name: 'fix-ci',
     aliases: ['fix-ci', 'fix ci', 'fixci'],
     sites: ALL_PR,
     summary: 'CI 실패를 고친다 (commit 없으면 스택 PR)',
-    needs: 'P14 (finishing touches)',
+  },
+  {
+    name: 'simplify',
+    aliases: ['simplify'],
+    sites: ALL_PR,
+    summary: '코드를 단순화한다 (public API·export 이름·테스트 단정은 건드리지 않는다)',
+  },
+  {
+    name: 'resolve merge conflict',
+    // 단수·복수 둘 다 받는다. 실제로 둘 다 쓴다.
+    aliases: ['resolve merge conflicts', 'resolve merge conflict'],
+    sites: ALL_PR,
+    summary: '머지 충돌을 풀어 브랜치에 머지 커밋을 만든다',
   },
   {
     name: 'generate sequence diagram',
@@ -249,7 +257,6 @@ export const COMMANDS: readonly CommandSpec[] = [
     sites: ALL_PR,
     requiresArgs: true,
     summary: '커스텀 finishing touch 레시피를 돌린다 — `run <recipe>`',
-    needs: 'P14 (커스텀 레시피)',
   },
   {
     name: 'evaluate custom pre-merge check',

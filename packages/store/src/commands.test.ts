@@ -11,6 +11,7 @@ import {
   setPrState,
 } from './commands.js'
 import { closeDb, type Db, openDb } from './db.js'
+import { firedKeys, forgetFired, forgetPrTriggers, markFired } from './triggers.js'
 import {
   activeWatchedOrgs,
   getWatchedOrg,
@@ -225,5 +226,57 @@ describe('감시 조직 (마이그레이션 5)', () => {
     expect(removeWatchedOrg(db, 'o')).toBe(true)
     expect(removeWatchedOrg(db, 'o')).toBe(false)
     expect(listWatchedOrgs(db)).toEqual([])
+  })
+})
+
+describe('체크박스 트리거 기록', () => {
+  const t = (triggerKey: string, commentId = 100, prNumber = 7) => ({
+    repoId: 'r',
+    prNumber,
+    commentId,
+    triggerKey,
+  })
+
+  it('돌린 것을 기억한다', () => {
+    markFired(db, t('autofix:commit'))
+    expect(firedKeys(db, 'r', 7)).toEqual(new Set(['100:autofix:commit']))
+  })
+
+  it('같은 키를 두 번 기록해도 터지지 않는다 — 재시도가 죽으면 안 된다', () => {
+    markFired(db, t('autofix:commit'))
+    markFired(db, t('autofix:commit'))
+    expect(firedKeys(db, 'r', 7).size).toBe(1)
+  })
+
+  it('전달 방식이 다르면 다른 요청이다', () => {
+    markFired(db, t('autofix:commit'))
+    markFired(db, t('autofix:stacked_pr'))
+    expect(firedKeys(db, 'r', 7).size).toBe(2)
+  })
+
+  it('다른 PR 의 기록은 섞이지 않는다', () => {
+    markFired(db, t('autofix:commit', 100, 7))
+    markFired(db, t('autofix:commit', 200, 8))
+    expect(firedKeys(db, 'r', 7)).toEqual(new Set(['100:autofix:commit']))
+  })
+
+  it('잊으면 다시 돌 수 있다', () => {
+    markFired(db, t('autofix:commit'))
+    expect(forgetFired(db, 100, ['autofix:commit'])).toBe(1)
+    expect(firedKeys(db, 'r', 7).size).toBe(0)
+  })
+
+  it('빈 목록을 주면 아무것도 지우지 않는다 — 전부 지우면 재실행 폭주다', () => {
+    markFired(db, t('autofix:commit'))
+    expect(forgetFired(db, 100, [])).toBe(0)
+    expect(firedKeys(db, 'r', 7).size).toBe(1)
+  })
+
+  it('PR 기록을 통째로 지운다', () => {
+    markFired(db, t('autofix:commit', 100, 7))
+    markFired(db, t('fix_ci:stacked_pr', 101, 7))
+    markFired(db, t('autofix:commit', 200, 8))
+    expect(forgetPrTriggers(db, 'r', 7)).toBe(2)
+    expect(firedKeys(db, 'r', 8).size).toBe(1)
   })
 })

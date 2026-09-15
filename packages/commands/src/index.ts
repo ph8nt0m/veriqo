@@ -17,6 +17,16 @@ export {
   resumeDecision,
 } from './autoreview.js'
 export {
+  type CheckboxComment,
+  type CheckboxDeps,
+  type CheckboxOutcome,
+  type CheckboxPlan,
+  type PlanInput,
+  planCheckboxRun,
+  runCheckboxes,
+  triggerKey,
+} from './checkbox.js'
+export {
   type CommentLike,
   type Detected,
   type DetectOptions,
@@ -40,6 +50,9 @@ export {
   type CommandServices,
   formatQuota,
   type QuotaInfo,
+  type TouchReport,
+  type TouchRequest,
+  triggerSiteOf,
 } from './handlers.js'
 export { helpText } from './help.js'
 export {

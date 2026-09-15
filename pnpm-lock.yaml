@@ -83,6 +83,9 @@ importers:
       '@veriqo/store':
         specifier: workspace:*
         version: link:../store
+      '@veriqo/touches':
+        specifier: workspace:*
+        version: link:../touches
 
   packages/config:
     dependencies:
