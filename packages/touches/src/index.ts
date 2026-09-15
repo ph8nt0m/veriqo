@@ -39,6 +39,11 @@ export {
   workingTree,
 } from './deliver.js'
 export {
+  type ExecuteInput,
+  executeTouch,
+  type TouchOutcome,
+} from './execute.js'
+export {
   type BuildResult,
   buildNote,
   type ConflictCheck,
@@ -64,6 +69,18 @@ export {
   type WriteGateDecision,
   type WriteGateInput,
 } from './policy.js'
+export {
+  type AutofixInput,
+  buildTouchPrompt,
+  COMMON_RULES,
+  commitMessage,
+  type DocstringsInput,
+  type FixCiInput,
+  type PromptContext,
+  type RecipeInput,
+  type TouchPromptInput,
+  type UnitTestsInput,
+} from './prompt.js'
 export {
   type CheckedTrigger,
   conflictingTriggers,
