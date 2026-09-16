@@ -9,6 +9,7 @@
     { "path": "packages/checks" },
     { "path": "packages/touches" },
     { "path": "packages/learnings" },
+    { "path": "packages/stack" },
     { "path": "packages/issues" },
     { "path": "packages/security" },
     { "path": "packages/daemon" },

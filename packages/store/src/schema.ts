@@ -372,6 +372,32 @@ export const prState = sqliteTable(
 )
 
 /**
+ * Change Stack 레이어 구조 (ADR-0020).
+ *
+ * **스냅샷 단위로 고정한다.** `patchId` 가 키다 — 같은 변경을 다시 리뷰해도
+ * 레이어가 흔들리면 사용자가 저장한 링크와 코멘트 앵커가 전부 깨진다.
+ * 모델 생성물이라 재생성하면 다르게 나올 수 있으므로, 한 번 만든 것을 둔다.
+ */
+export const changeStacks = sqliteTable(
+  'change_stacks',
+  {
+    /** `patchId`. 스냅샷 id 다 */
+    snapshotId: text('snapshot_id').primaryKey(),
+    repoId: text('repo_id').notNull(),
+    /** 어느 리뷰가 만들었나. 리뷰가 지워져도 스택은 남는다 */
+    reviewId: integer('review_id'),
+    /** `generated` · `repaired` · **`synthetic`** — 신뢰 신호다 */
+    origin: text('origin', { enum: ['generated', 'repaired', 'synthetic'] }).notNull(),
+    /** JSON. `Layer[]` */
+    layers: text('layers', { mode: 'json' }).notNull().$type<unknown[]>(),
+    /** JSON. 복구·대체 기록. **사용자에게 보여 준다** */
+    notes: text('notes', { mode: 'json' }).notNull().$type<string[]>(),
+    createdAt: integer('created_at').notNull().$defaultFn(now),
+  },
+  (t) => [index('stacks_repo').on(t.repoId)],
+)
+
+/**
  * 이미 돌린 체크박스 트리거 (ADR-0018 Part 4).
  *
  * **체크박스는 체크된 채로 남는다.** 처리 후 코멘트를 다시 그려 미체크로
@@ -427,6 +453,8 @@ export const schema = {
   repos,
   reviews,
   findings,
+  changeStacks,
+  firedTriggers,
   rejectedCandidates,
   feedback,
   learnings,

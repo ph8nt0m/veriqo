@@ -6,11 +6,13 @@ import { serve } from '@hono/node-server'
 import { loadConfig } from '@veriqo/config'
 import {
   applyFilter,
+  type Finding,
   mergeReadiness,
   type ProgressEvent,
   type ReviewRequest,
   repoIdentity,
   repoRoot,
+  rowToFinding,
   runReview,
   type Severity,
   severityBuckets,
@@ -20,6 +22,14 @@ import {
   validateOrg,
 } from '@veriqo/core'
 import {
+  anchorFindings,
+  architectureImpact,
+  blastRadius,
+  type ChangeStack,
+  originLabel,
+  overview,
+} from '@veriqo/stack'
+import {
   activeFindings,
   closeDb,
   deleteLearning,
@@ -27,6 +37,7 @@ import {
   findingCounts,
   findRepo,
   findReviewById,
+  findStack,
   getWatchedOrg,
   learningStats,
   listLearnings,
@@ -34,6 +45,7 @@ import {
   openDb,
   purgeLearnings,
   recentReviews,
+  recentStacks,
   removeWatchedOrg,
   repoSummaries,
   sourcePrs,
@@ -416,6 +428,59 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
     const removed = purgeLearnings(db, body.repoId)
     log(`learnings ${removed}개 삭제 (${body.repoId ?? '전체'})`)
     return c.json({ removed })
+  })
+
+  /**
+   * Change Stack — 레이어 > 파일 > range (ADR-0020).
+   *
+   * primary view 4개가 **같은 스냅샷을 다르게 읽는다**. 뷰마다 다른 응답을
+   * 주면 전환할 때마다 왕복이 생기고, 그 사이에 데이터가 달라 보인다.
+   */
+  app.get('/api/stacks/:snapshotId', (c) => {
+    const id = c.req.param('snapshotId')
+    const row = findStack(db, id)
+    if (row === undefined) return c.json({ error: `스냅샷 ${id} 의 레이어가 없다` }, 404)
+
+    const stack: ChangeStack = {
+      snapshotId: row.snapshotId,
+      origin: row.origin,
+      layers: row.layers as ChangeStack['layers'],
+      notes: row.notes,
+    }
+    // 이 스냅샷을 만든 리뷰의 살아 있는 finding 을 붙인다. 없으면 빈 배열 —
+    // **레이어만 보여주는 것도 유효하다.**
+    const findings: Finding[] =
+      row.reviewId === null ? [] : activeFindings(db, row.reviewId).map(rowToFinding)
+
+    return c.json({
+      stack,
+      origin: row.origin,
+      originLabel: originLabel(row.origin),
+      notes: row.notes,
+      overview: overview(stack, findings),
+      blastRadius: blastRadius(stack, findings),
+      architecture: architectureImpact(stack),
+      anchored: anchorFindings(stack, findings).anchored.map((a) => ({
+        findingId: a.finding.id,
+        layer: a.layer,
+        path: a.path,
+        ...(a.range !== undefined ? { range: { start: a.range.start, end: a.range.end } } : {}),
+      })),
+    })
+  })
+
+  /** 이 리포의 최근 스냅샷. 셀렉터가 쓴다 (최대 25개) */
+  app.get('/api/repos/:repoId{.+}/stacks', (c) => {
+    const repoId = decodeURIComponent(c.req.param('repoId'))
+    return c.json({
+      stacks: recentStacks(db, repoId).map((s) => ({
+        snapshotId: s.snapshotId,
+        origin: s.origin,
+        layers: (s.layers as unknown[]).length,
+        createdAt: s.createdAt,
+        ...(s.reviewId !== null ? { reviewId: s.reviewId } : {}),
+      })),
+    })
   })
 
   /** 리뷰 기록이 있는 리포 목록. 대시보드 선택기가 쓴다 */

@@ -53,6 +53,7 @@ import {
 import { renderTouches, simulateMerge, touchesFrom } from '@veriqo/touches'
 import { recordAcceptance } from './acceptance-service.js'
 import type { CommandIo } from './review-command.js'
+import { ensureStack } from './stack-service.js'
 
 /**
  * `veriqo pr <번호|URL>` — PR 을 리뷰하고 결과를 게시한다 (ADR-0013).
@@ -203,6 +204,23 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
         db,
         picked.selected.map((l) => l.id),
       )
+    }
+
+    // Change Stack 레이어 (ADR-0020). **실패해도 리뷰를 깨뜨리지 않는다** —
+    // 레이어는 읽기 보조이고, 없다고 결함이 사라지는 것은 아니다.
+    if (result.skipped === undefined) {
+      await ensureStack(db, {
+        repoId,
+        repoRoot: root,
+        snapshotId: result.patchId,
+        reviewId: result.reviewId,
+        files: diffForChecks,
+        prTitle: meta.title,
+        prDescription: meta.body,
+        ...(config.config.language !== undefined ? { language: config.config.language } : {}),
+        ...(flags.model !== undefined ? { model: flags.model } : {}),
+        onLog: (l) => io.stderr(l),
+      })
     }
 
     // **수락 판정** (ADR-0008). 직전 리뷰의 지적이 이번 변경에서 어떻게

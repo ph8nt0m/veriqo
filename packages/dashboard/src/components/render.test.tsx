@@ -5,6 +5,8 @@ import type {
   MergeReadiness,
   OrgEntry,
   ReviewListItem,
+  StackLayer,
+  StackResponse,
   Triaged,
   ViewableFinding,
   ViewStatus,
@@ -19,6 +21,7 @@ import { Learnings, metaOf } from './Learnings'
 import { Orgs, stateOf } from './Orgs'
 import { Readiness } from './Readiness'
 import { Runs } from './Runs'
+import { Stack } from './Stack'
 import { Triage } from './Triage'
 
 /**
@@ -719,5 +722,121 @@ describe('Learnings 필터 칩', () => {
 
   it('아무것도 안 골랐으면 켜진 칩이 없다', () => {
     expect(chips({})).not.toContain('aria-pressed="true"')
+  })
+})
+
+describe('Change Stack', () => {
+  const layer = (over: Partial<StackLayer> = {}): StackLayer => ({
+    number: 1,
+    title: '세션 검증 추가',
+    rationale: '계약과 구현과 테스트가 한 덩이로 움직인다',
+    files: [
+      {
+        path: 'src/a.ts',
+        ranges: [{ start: 1, end: 5, summary: '토큰을 비교한다', complexity: 'low' }],
+      },
+    ],
+    dependsOn: [],
+    ...over,
+  })
+
+  const data = (over: Partial<StackResponse> = {}): StackResponse => ({
+    stack: { snapshotId: 's1', origin: 'generated', layers: [layer()], notes: [] },
+    origin: 'generated',
+    originLabel: '정상 생성',
+    notes: [],
+    overview: {
+      layers: [
+        { number: 1, title: '세션 검증 추가', files: 1, ranges: 1, findings: 0, dependsOn: [] },
+      ],
+      totalFiles: 1,
+      totalFindings: 0,
+      unanchored: 0,
+      complete: true,
+      notes: [],
+    },
+    blastRadius: {
+      nodes: [{ path: 'src/a.ts', layers: [1], findings: 0, ranges: 1 }],
+      crossLayer: [],
+    },
+    architecture: {
+      layers: [{ number: 1, title: '세션 검증 추가' }],
+      edges: [],
+      withDiagram: 0,
+      cycles: [],
+    },
+    anchored: [],
+    ...over,
+  })
+
+  const render = (over: Partial<StackResponse> = {}) =>
+    renderToStaticMarkup(<Stack data={data(over)} />)
+
+  it('primary view 4개를 낸다', () => {
+    const h = render()
+    for (const v of ['Overview', 'Layer', 'Blast Radius', 'Architecture Impact']) {
+      expect(h).toContain(v)
+    }
+  })
+
+  it('정상 생성이면 배너를 띄우지 않는다', () => {
+    expect(render()).not.toContain('banner')
+  })
+
+  it('합성이면 경고한다 — 조용한 화면이 좋은 소식으로 읽히면 안 된다', () => {
+    const h = render({
+      origin: 'synthetic',
+      originLabel: '⚠️ 합성 — 생성이 누락되어 대체했다. 내용이 불완전하다',
+      notes: ['출력이 스키마를 어겼다'],
+    })
+    expect(h).toContain('banner bad')
+    expect(h).toContain('불완전')
+    expect(h).toContain('출력이 스키마를 어겼다')
+  })
+
+  it('복구되면 경고하되 bad 는 아니다', () => {
+    const h = render({ origin: 'repaired', originLabel: '생성 후 복구됨', notes: ['x.ts 를 뺐다'] })
+    expect(h).toContain('banner warn')
+    expect(h).not.toContain('banner bad')
+  })
+
+  it('못 붙인 finding 을 숨기지 않는다 — 합이 안 맞으면 신뢰를 잃는다', () => {
+    const d = data()
+    const h = renderToStaticMarkup(
+      <Stack data={{ ...d, overview: { ...d.overview, unanchored: 3, totalFindings: 5 } }} />,
+    )
+    expect(h).toContain('못 붙인 finding 3개')
+  })
+
+  it('레이어 목록에 range 수를 낸다 — range 가 요점이다', () => {
+    expect(render()).toContain('range 1')
+  })
+
+  it('finding 이 없으면 severity 배지를 내지 않는다', () => {
+    expect(render()).not.toContain('class="sev')
+  })
+})
+
+describe('Change Stack — 빈 상태', () => {
+  const base = {
+    stack: { snapshotId: 's1', origin: 'generated', layers: [], notes: [] },
+    origin: 'generated' as const,
+    originLabel: '정상 생성',
+    notes: [],
+    overview: {
+      layers: [],
+      totalFiles: 0,
+      totalFindings: 0,
+      unanchored: 0,
+      complete: true,
+      notes: [],
+    },
+    blastRadius: { nodes: [], crossLayer: [] },
+    architecture: { layers: [], edges: [], withDiagram: 0, cycles: [] },
+    anchored: [],
+  }
+
+  it('Overview 는 레이어가 없어도 터지지 않는다', () => {
+    expect(renderToStaticMarkup(<Stack data={base} />)).toContain('Change Stack')
   })
 })

@@ -95,6 +95,7 @@ export {
 } from './reviews.js'
 export {
   agentTranscripts,
+  changeStacks,
   dismissals,
   feedback,
   findings,
@@ -109,6 +110,15 @@ export {
   securityLearnings,
   watchedOrgs,
 } from './schema.js'
+export {
+  deleteStack,
+  findStack,
+  MAX_SNAPSHOTS,
+  type NewStack,
+  recentStacks,
+  type StackRow,
+  saveStack,
+} from './stacks.js'
 export {
   type FiredTrigger,
   firedKeys,

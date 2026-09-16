@@ -97,6 +97,79 @@ export type OrgsResponse = {
   running: string[]
 }
 
+/** Change Stack (ADR-0020). **레이어 > 파일 > range** */
+export const PRIMARY_VIEWS = ['overview', 'layer', 'blast-radius', 'architecture'] as const
+export type PrimaryView = (typeof PRIMARY_VIEWS)[number]
+
+export type StackRange = {
+  start: number
+  end: number
+  summary: string
+  complexity: 'low' | 'medium' | 'high'
+}
+
+export type StackFile = { path: string; ranges: StackRange[] }
+
+export type StackLayer = {
+  number: number
+  title: string
+  rationale: string
+  files: StackFile[]
+  dependsOn: number[]
+  diagram?: { kind: string; mermaid: string }
+}
+
+export type LayerSummary = {
+  number: number
+  title: string
+  files: number
+  ranges: number
+  findings: number
+  /** 없으면 finding 이 없다. **`none` 과 다르다** */
+  topSeverity?: Severity
+  dependsOn: number[]
+}
+
+export type StackResponse = {
+  stack: { snapshotId: string; origin: string; layers: StackLayer[]; notes: string[] }
+  origin: 'generated' | 'repaired' | 'synthetic'
+  originLabel: string
+  notes: string[]
+  overview: {
+    layers: LayerSummary[]
+    totalFiles: number
+    totalFindings: number
+    /** 어느 레이어에도 못 붙은 finding. **숨기지 않는다** */
+    unanchored: number
+    complete: boolean
+    notes: string[]
+  }
+  blastRadius: {
+    nodes: Array<{ path: string; layers: number[]; findings: number; ranges: number }>
+    crossLayer: string[]
+  }
+  architecture: {
+    layers: Array<{ number: number; title: string; diagram?: { kind: string; mermaid: string } }>
+    edges: Array<{ from: number; to: number }>
+    withDiagram: number
+    cycles: number[][]
+  }
+  anchored: Array<{
+    findingId: string
+    layer: number
+    path: string
+    range?: { start: number; end: number }
+  }>
+}
+
+export type SnapshotEntry = {
+  snapshotId: string
+  origin: 'generated' | 'repaired' | 'synthetic'
+  layers: number
+  createdAt: number
+  reviewId?: number
+}
+
 /** learning 한 건 (ADR-0008) */
 export type LearningEntry = {
   id: number

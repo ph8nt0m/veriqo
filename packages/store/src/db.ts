@@ -342,6 +342,24 @@ const MIGRATIONS: Migration[] = [
       'CREATE INDEX IF NOT EXISTS findings_fingerprint ON findings (fingerprint)',
     ],
   },
+  {
+    version: 9,
+    name: 'change_stacks',
+    // 레이어 구조는 **스냅샷(patchId) 단위로 고정**된다 (ADR-0020). 같은
+    // 변경을 다시 리뷰해도 레이어가 흔들리면 링크·앵커가 전부 깨진다.
+    up: [
+      `CREATE TABLE IF NOT EXISTS change_stacks (
+        snapshot_id TEXT PRIMARY KEY,
+        repo_id TEXT NOT NULL,
+        review_id INTEGER,
+        origin TEXT NOT NULL,
+        layers TEXT NOT NULL,
+        notes TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS stacks_repo ON change_stacks (repo_id)',
+    ],
+  },
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)?.version ?? 0

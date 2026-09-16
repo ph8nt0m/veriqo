@@ -1077,3 +1077,160 @@ button {
   color: var(--bad);
   border-color: var(--bad);
 }
+
+/* Change Stack (ADR-0020) — 레이어 > 파일 > range */
+.stack {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  padding: var(--s3);
+  margin-bottom: var(--s4);
+}
+
+.stack-toggle {
+  margin-bottom: var(--s3);
+}
+
+.views {
+  display: flex;
+  gap: var(--s2);
+  margin: var(--s3) 0;
+  flex-wrap: wrap;
+}
+
+.stack-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+}
+
+.stack-meta {
+  font-size: var(--t-meta);
+  color: var(--fg-muted);
+  margin-bottom: var(--s2);
+}
+
+.stack-notes {
+  margin: 0;
+  padding-left: var(--s4);
+}
+
+.layer-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--fg);
+  text-align: left;
+  width: 100%;
+}
+
+.layer-row:hover {
+  background: var(--card-hi);
+}
+
+.layer-no {
+  font-family: var(--font-mono);
+  color: var(--fg-muted);
+  min-width: 28px;
+}
+
+.layer-title {
+  color: var(--fg);
+}
+
+.layer-title-big {
+  font-size: var(--t-lead);
+  color: var(--fg);
+  margin-bottom: var(--s1);
+}
+
+.layer-meta,
+.range-lines,
+.range-findings {
+  font-size: var(--t-meta);
+  color: var(--fg-muted);
+  font-family: var(--font-mono);
+}
+
+.layer-picker {
+  display: flex;
+  gap: var(--s1);
+  flex-wrap: wrap;
+  margin-bottom: var(--s2);
+}
+
+.stack-file {
+  border-top: 1px solid var(--border);
+  padding-top: var(--s2);
+  margin-top: var(--s2);
+}
+
+.blast-path {
+  font-family: var(--font-mono);
+  font-size: var(--t-meta);
+  color: var(--fg);
+}
+
+.blast-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s1) 0;
+  border-top: 1px solid var(--border);
+}
+
+.range-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  padding: 2px 0 2px var(--s3);
+}
+
+.range-lines {
+  min-width: 72px;
+}
+
+/* 복잡도는 글자로도 읽혀야 한다 — 색만 쓰면 색각 이상에서 사라진다 */
+.range-cx {
+  font-size: var(--t-meta);
+  font-family: var(--font-mono);
+  min-width: 52px;
+  color: var(--fg-dim);
+}
+
+.range-cx.medium {
+  color: var(--fg-muted);
+}
+
+.range-cx.high {
+  color: var(--warn);
+}
+
+.range-summary {
+  color: var(--fg);
+  font-size: var(--t-meta);
+}
+
+.range-findings {
+  color: var(--warn);
+}
+
+.diagram {
+  border-top: 1px solid var(--border);
+  padding-top: var(--s2);
+  margin-top: var(--s2);
+}
+
+.mermaid-src {
+  background: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: var(--s2);
+  overflow-x: auto;
+  font-size: var(--t-meta);
+  margin: var(--s1) 0 0;
+}

@@ -1,0 +1,24 @@
+{
+  "name": "@veriqo/stack",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Change Stack — 레이어 > 파일 > range 구조 (ADR-0020)",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@veriqo/config": "workspace:*",
+    "@veriqo/core": "workspace:*",
+    "@veriqo/store": "workspace:*",
+    "ajv": "^8.20.0"
+  }
+}

@@ -71,6 +71,9 @@ importers:
       '@veriqo/learnings':
         specifier: workspace:*
         version: link:../learnings
+      '@veriqo/stack':
+        specifier: workspace:*
+        version: link:../stack
       '@veriqo/store':
         specifier: workspace:*
         version: link:../store
@@ -147,6 +150,9 @@ importers:
       '@veriqo/security':
         specifier: workspace:*
         version: link:../security
+      '@veriqo/stack':
+        specifier: workspace:*
+        version: link:../stack
       '@veriqo/store':
         specifier: workspace:*
         version: link:../store
@@ -225,6 +231,21 @@ importers:
       '@veriqo/store':
         specifier: workspace:*
         version: link:../store
+
+  packages/stack:
+    dependencies:
+      '@veriqo/config':
+        specifier: workspace:*
+        version: link:../config
+      '@veriqo/core':
+        specifier: workspace:*
+        version: link:../core
+      '@veriqo/store':
+        specifier: workspace:*
+        version: link:../store
+      ajv:
+        specifier: ^8.20.0
+        version: 8.20.0
 
   packages/store:
     dependencies:

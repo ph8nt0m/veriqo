@@ -11,6 +11,7 @@ import { Learnings } from './components/Learnings'
 import { Orgs } from './components/Orgs'
 import { Readiness } from './components/Readiness'
 import { Runs } from './components/Runs'
+import { Stack } from './components/Stack'
 import { Triage } from './components/Triage'
 import { parseHash, type Route, sameRoute, toHash } from './route'
 import { flatten, keyAction, move } from './select'
@@ -22,6 +23,7 @@ import type {
   ReviewDetail,
   ReviewListItem,
   Session,
+  StackResponse,
 } from './types'
 import { useEvents } from './useEvents'
 
@@ -56,6 +58,8 @@ export function App(): JSX.Element {
     sourcePrs: [],
   })
   const [learningFilter, setLearningFilter] = useState<LearningFilter>({})
+  const [stack, setStack] = useState<StackResponse | undefined>(undefined)
+  const [showStack, setShowStack] = useState(false)
   const [orgBusy, setOrgBusy] = useState(false)
   const [busy, setBusy] = useState(false)
   const [dismissing, setDismissing] = useState(false)
@@ -383,6 +387,29 @@ export function App(): JSX.Element {
     }
   }
 
+  // 선택한 리뷰의 스냅샷에 레이어가 있으면 읽는다. **없는 것이 정상이다** —
+  // 레이어 생성 전 리뷰이거나 `veriqo review` 로컬 실행일 수 있다.
+  const patchId = detail?.patchId
+  useEffect(() => {
+    if (patchId === undefined) {
+      setStack(undefined)
+      return
+    }
+    let live = true
+    void client
+      .stack(patchId)
+      .then((s) => {
+        if (live) setStack(s)
+      })
+      .catch(() => {
+        // 404 가 정상이다. 오류 배너를 띄우면 없는 문제를 보여주게 된다.
+        if (live) setStack(undefined)
+      })
+    return () => {
+      live = false
+    }
+  }, [patchId])
+
   const filtered =
     route.severity !== undefined || route.hideResolved === true || route.hideOutdated === true
 
@@ -461,6 +488,22 @@ export function App(): JSX.Element {
             <>
               <Banner status={detail.status} statusDetail={detail.statusDetail} />
               <Readiness readiness={detail.readiness} />
+              {stack !== undefined && (
+                <>
+                  <div className="stack-toggle">
+                    <button
+                      type="button"
+                      className="chip"
+                      aria-pressed={showStack}
+                      onClick={() => setShowStack((v) => !v)}
+                    >
+                      Change Stack · 레이어 {stack.stack.layers.length}
+                      {stack.origin !== 'generated' ? ' ⚠️' : ''}
+                    </button>
+                  </div>
+                  {showStack && <Stack data={stack} />}
+                </>
+              )}
               <Filters
                 buckets={detail.buckets}
                 total={detail.total}
