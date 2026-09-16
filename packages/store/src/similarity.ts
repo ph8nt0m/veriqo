@@ -23,13 +23,13 @@ const B = 0.75
 /**
  * 토큰화.
  *
- * **CJK 를 글자 단위로 자른다.** 한국어·중국어·일본어는 공백으로 단어가
+ * **CJK 를 bigram 으로 자른다.** 한국어·중국어·일본어는 공백으로 단어가
  * 나뉘지 않아서, 공백 분리만 쓰면 한 문장이 토큰 하나가 되고 유사도가
  * 전부 0 이 된다.
  */
 export function tokenize(text: string): string[] {
   const out: string[] = []
-  // 라틴·숫자는 단어 단위, CJK 는 글자 단위 + 인접 2글자(bigram).
+  // 라틴·숫자는 단어 단위, CJK 는 인접 2글자(bigram).
   const words = text.toLowerCase().match(/[a-z0-9_]+|[ㄱ-힝一-鿿぀-ヿ]+/g)
   if (words === null) return out
   for (const w of words) {
@@ -37,13 +37,19 @@ export function tokenize(text: string): string[] {
       out.push(w)
       continue
     }
-    // CJK 덩어리. 글자와 bigram 을 모두 넣는다 — 글자만 쓰면 너무 흔하고,
-    // bigram 만 쓰면 한 글자 단어를 놓친다.
-    for (let i = 0; i < w.length; i += 1) {
-      const ch = w[i]
-      if (ch !== undefined) out.push(ch)
-      if (i + 1 < w.length) out.push(w.slice(i, i + 2))
+    // CJK 덩어리는 **bigram 으로만** 자른다.
+    //
+    // 처음엔 글자와 bigram 을 둘 다 넣었는데, 한국어 조사·어미가 한 글자라
+    // (`이`·`다`·`의`·`을`) 거의 모든 문서에 나타난다. 코퍼스가 작으면 IDF 로
+    // 눌리지 않아서, 어휘가 전혀 안 겹치는 이슈까지 유사로 올라왔다 —
+    // 실측에서 "문서 오탈자 수정"이 "세션 토큰 비교"의 중복 후보가 됐다.
+    //
+    // 한 글자짜리 덩어리는 bigram 을 못 만드므로 그때만 글자를 쓴다.
+    if (w.length === 1) {
+      out.push(w)
+      continue
     }
+    for (let i = 0; i + 1 < w.length; i += 1) out.push(w.slice(i, i + 2))
   }
   return out
 }

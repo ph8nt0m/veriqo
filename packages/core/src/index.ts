@@ -285,6 +285,7 @@ export {
   type CheckState,
   type ExistingComment,
   type FailingCheck,
+  type IssueSummary,
   type PostResult,
   // SCM 이 돌려주는 PR 정보. 컨텍스트 팩의 `PrMeta`(assemble.ts)와 다른 타입이다 —
   // 전자는 API 응답, 후자는 프롬프트에 넣을 것.

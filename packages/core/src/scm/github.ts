@@ -13,6 +13,7 @@ import type {
   CheckState,
   ExistingComment,
   FailingCheck,
+  IssueSummary,
   PostResult,
   PrMeta,
   PrRef,
@@ -666,6 +667,98 @@ export class GithubAdapter implements ScmAdapter {
     } catch (e) {
       return `로그를 읽지 못했다 (${name}): ${e instanceof Error ? e.message.split('\n')[0] : String(e)}`
     }
+  }
+
+  /**
+   * 열린 이슈 목록 (ADR-0019).
+   *
+   * **PR 을 제외한다.** GitHub REST 의 `issues` 는 PR 도 돌려주므로,
+   * 걸러내지 않으면 "유사 이슈"에 PR 이 섞인다.
+   */
+  async listIssues(owner: string, repo: string, limit = 100): Promise<IssueSummary[]> {
+    type Raw = {
+      number: number
+      title: string
+      body: string | null
+      url: string
+      state: string
+      labels: Array<{ name: string }>
+      author?: { login?: string }
+      updatedAt?: string
+      isPullRequest?: boolean
+    }
+    const rows = await this.json<Raw[]>([
+      'issue',
+      'list',
+      '--repo',
+      `${owner}/${repo}`,
+      '--state',
+      'open',
+      '--limit',
+      String(limit),
+      '--json',
+      'number,title,body,url,state,labels,author,updatedAt',
+    ]).catch(() => [] as Raw[])
+
+    return rows.map((r) => ({
+      number: r.number,
+      title: r.title,
+      body: r.body ?? '',
+      url: r.url,
+      state: r.state.toLowerCase() === 'closed' ? ('closed' as const) : ('open' as const),
+      labels: r.labels.map((l) => l.name),
+      ...(r.author?.login !== undefined ? { author: r.author.login } : {}),
+      ...(r.updatedAt !== undefined ? { updatedAt: r.updatedAt } : {}),
+    }))
+  }
+
+  async commentOnIssue(owner: string, repo: string, number: number, body: string): Promise<void> {
+    await this.write(
+      ['issue', 'comment', String(number), '--repo', `${owner}/${repo}`, '--body', body],
+      `이슈 #${number} 에 코멘트`,
+    )
+  }
+
+  async updateIssueComment(
+    owner: string,
+    repo: string,
+    commentId: number,
+    body: string,
+  ): Promise<void> {
+    await this.write(
+      [
+        'api',
+        '--method',
+        'PATCH',
+        `repos/${owner}/${repo}/issues/comments/${commentId}`,
+        '-f',
+        `body=${body}`,
+      ],
+      `이슈 코멘트 ${commentId} 갱신`,
+    )
+  }
+
+  async issueComments(owner: string, repo: string, number: number): Promise<ExistingComment[]> {
+    type Raw = {
+      id: number
+      body: string
+      user?: { login?: string; type?: string }
+      created_at?: string
+    }
+    const rows = await this.json<Raw[]>([
+      'api',
+      '--paginate',
+      `repos/${owner}/${repo}/issues/${number}/comments`,
+    ]).catch(() => [] as Raw[])
+    return rows.map((r) => ({
+      id: r.id,
+      // 이슈 코멘트는 전부 `issue` 종류다. 리뷰 스레드가 아니므로 라인 앵커가 없다.
+      kind: 'issue' as const,
+      body: r.body,
+      ...(r.user?.login !== undefined ? { author: r.user.login } : {}),
+      ...(r.user?.type !== undefined ? { authorIsBot: r.user.type === 'Bot' } : {}),
+      ...(r.created_at !== undefined ? { createdAt: r.created_at } : {}),
+    }))
   }
 
   async resolveThread(nodeId: string): Promise<void> {

@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.veriqo.cloudflared</string>
+
+  <!--
+    아웃바운드 전용 연결이다. 포트를 열지 않으므로 공유기·방화벽 설정이 필요 없다.
+    설정은 ~/.cloudflared/config.yml 에서 읽는다 (scripts/tunnel/setup.sh 가 쓴다).
+  -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/bin/cloudflared</string>
+    <string>--config</string>
+    <string>/Users/me/.cloudflared/config.yml</string>
+    <string>--no-autoupdate</string>
+    <string>tunnel</string>
+    <string>run</string>
+    <string>veriqo</string>
+  </array>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>HOME</key>
+    <string>/Users/me</string>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+
+  <key>ProcessType</key>
+  <string>Background</string>
+
+  <key>StandardOutPath</key>
+  <string>/Users/me/Library/Logs/veriqo/cloudflared.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/me/Library/Logs/veriqo/cloudflared.log</string>
+</dict>
+</plist>

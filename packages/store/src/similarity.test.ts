@@ -10,11 +10,19 @@ describe('토큰화', () => {
     expect(tokenize('Error')).toEqual(['error'])
   })
 
-  it('한국어를 글자와 bigram 으로 자른다 — 공백 분리만 쓰면 전부 토큰 하나가 된다', () => {
-    const t = tokenize('토큰')
-    expect(t).toContain('토')
-    expect(t).toContain('큰')
-    expect(t).toContain('토큰')
+  it('한국어를 bigram 으로 자른다 — 공백 분리만 쓰면 전부 토큰 하나가 된다', () => {
+    expect(tokenize('토큰')).toEqual(['토큰'])
+    expect(tokenize('세션토큰')).toEqual(['세션', '션토', '토큰'])
+  })
+
+  it('한 글자 조사를 토큰으로 만들지 않는다 — 거의 모든 문서에 나타난다', () => {
+    // `이`·`다` 같은 한 글자가 토큰이면 어휘가 안 겹치는 문서끼리도 점수가 붙는다.
+    expect(tokenize('토큰이다')).not.toContain('이')
+    expect(tokenize('토큰이다')).not.toContain('다')
+  })
+
+  it('한 글자 단어는 그대로 쓴다 — bigram 을 만들 수 없다', () => {
+    expect(tokenize('키')).toEqual(['키'])
   })
 
   it('구두점을 버린다', () => {

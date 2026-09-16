@@ -134,6 +134,31 @@ export interface ScmAdapter {
   requestChanges?(pr: PrRef, body: string): Promise<void>
   /** head 커밋의 실패한 체크. `fix-ci` 가 읽는다 (ADR-0018) */
   fetchFailingChecks?(pr: PrRef): Promise<FailingCheck[]>
+  /** 열린 이슈. Issue Enrichment 가 읽는다 (ADR-0019) */
+  listIssues?(owner: string, repo: string, limit?: number): Promise<IssueSummary[]>
+  /** 이슈에 코멘트를 단다 */
+  commentOnIssue?(owner: string, repo: string, number: number, body: string): Promise<void>
+  /** 이슈 코멘트를 고친다. enrichment 갱신이 쓴다 */
+  updateIssueComment?(owner: string, repo: string, commentId: number, body: string): Promise<void>
+  /** 이슈에 달린 코멘트. 우리 enrichment 를 찾는다 */
+  issueComments?(owner: string, repo: string, number: number): Promise<ExistingComment[]>
+}
+
+/**
+ * 이슈 요약 (ADR-0019).
+ *
+ * **본문을 함께 가져온다.** 유사도는 제목만으로는 부족하다 — 제목이 다르고
+ * 본문이 같은 중복이 흔하다.
+ */
+export type IssueSummary = {
+  number: number
+  title: string
+  body: string
+  url: string
+  state: 'open' | 'closed'
+  labels: string[]
+  author?: string
+  updatedAt?: string
 }
 
 /**

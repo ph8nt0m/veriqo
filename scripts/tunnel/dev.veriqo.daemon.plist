@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.veriqo.daemon</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/me/.local/share/mise/installs/node/24/bin/node</string>
+    <string>/Users/me/veriqo/packages/cli/dist/cli.js</string>
+    <string>daemon</string>
+    <string>--port</string>
+    <string>9920</string>
+    <string>--public-url</string>
+    <string>https://veriqo.example.com</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>/Users/me/veriqo</string>
+
+  <!--
+    launchd 는 로그인 셸의 PATH 를 주지 않는다. 데몬은 git·gh·claude 를
+    직접 실행하므로, 여기서 경로를 주지 않으면 리뷰가 "명령을 찾을 수 없다"로
+    조용히 실패한다 — 대시보드는 떠 있는데 아무것도 안 돌아간다.
+  -->
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/Users/me/.local/share/mise/installs/node/24/bin:/Users/me/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>HOME</key>
+    <string>/Users/me</string>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+
+  <!-- 죽자마자 다시 띄우면 부팅 직후 실패 루프가 돈다. 10초 쉬고 다시 건다. -->
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+
+  <key>ProcessType</key>
+  <string>Background</string>
+
+  <key>StandardOutPath</key>
+  <string>/Users/me/Library/Logs/veriqo/daemon.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/me/Library/Logs/veriqo/daemon.log</string>
+</dict>
+</plist>

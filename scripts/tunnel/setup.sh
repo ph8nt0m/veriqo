@@ -20,6 +20,9 @@ die() { printf '%s\n' "$*" >&2; exit 1; }
 
 command -v cloudflared >/dev/null || die 'cloudflared 가 없다: brew install cloudflared'
 
+# launchd 는 로그 디렉터리를 만들어 주지 않는다. 없으면 기동이 통째로 실패한다.
+mkdir -p "$HOME/Library/Logs/veriqo"
+
 # 1. 로그인 인증서. 이것 없이는 터널을 만들 수 없고, 로그인은 브라우저가 필요하다.
 if [[ ! -f "$CF_DIR/cert.pem" ]]; then
   die "먼저 로그인해야 한다 (브라우저가 열린다):
