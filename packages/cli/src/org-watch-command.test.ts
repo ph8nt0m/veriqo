@@ -1,6 +1,6 @@
 import type { OrgPr } from '@veriqo/core'
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_MAX_PER_CYCLE, planCycle, prKey } from './org-watch-command.js'
+import { DEFAULT_MAX_PER_CYCLE, planCycle, prKey, startLine } from './org-watch-command.js'
 import type { PrState } from './watch-command.js'
 
 const pr = (over: Partial<OrgPr> = {}): OrgPr => ({
@@ -113,5 +113,31 @@ describe('회차 계획', () => {
     const { review } = planCycle([a, b], s, {}, NOW, 5)
     expect(review).toHaveLength(2)
     expect(s.size).toBe(2)
+  })
+})
+
+describe('감시 시작 로그', () => {
+  /**
+   * 데몬은 이 명령을 `once: true` 로 부르고 주기는 자기가 잡는다.
+   * 그런데 쓰지도 않는 기본 간격(60초)을 찍고 있어서, 대시보드에서 120초로
+   * 설정해도 로그가 "60초 간격"이라 **설정이 안 먹은 것처럼 보였다.**
+   * 실제로 그렇게 오해하고 디버깅에 시간을 썼다.
+   */
+  it('`once` 면 간격을 말하지 않는다 — 쓰지 않는 값이다', () => {
+    expect(startLine({ org: 'acme', once: true, maxPerCycle: 2 })).toBe(
+      'acme 조직 감시 1회 · 회차당 최대 2개',
+    )
+  })
+
+  it('계속 도는 모드에서는 간격을 말한다', () => {
+    expect(startLine({ org: 'acme', intervalSeconds: 120, maxPerCycle: 2 })).toBe(
+      'acme 조직 감시 시작 — 120초 간격 · 회차당 최대 2개',
+    )
+  })
+
+  it('dry-run 을 표시한다', () => {
+    expect(startLine({ org: 'acme', once: true, maxPerCycle: 1, dryRun: true })).toContain(
+      '(dry-run)',
+    )
   })
 })

@@ -130,9 +130,22 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
   const state = new Map<string, PrState>()
   const db = openDb()
 
+  /**
+   * **`once` 면 간격을 말하지 않는다.**
+   *
+   * 데몬은 이 명령을 `once: true` 로 부르고 주기는 자기가 잡는다 (DB 의
+   * `intervalSeconds`). 그런데 여기서 쓰지도 않는 기본값 60초를 찍고 있어서,
+   * 대시보드에서 120초로 설정해도 로그가 "60초 간격"이라고 말했다 — 설정이
+   * 안 먹은 것처럼 보인다. 실제로 그렇게 오해했다.
+   */
   io.stderr(
-    `${org} 조직 감시 시작 — ${intervalMs / 1000}초 간격 · 회차당 최대 ${maxPerCycle}개` +
-      `${flags.dryRun === true ? ' (dry-run)' : ''}`,
+    startLine({
+      org,
+      ...(flags.once === true ? { once: true } : {}),
+      maxPerCycle,
+      intervalSeconds: intervalMs / 1000,
+      ...(flags.dryRun === true ? { dryRun: true } : {}),
+    }),
   )
   io.stderr(`클론 위치: ${workspace}`)
 
@@ -309,4 +322,25 @@ async function sweepMergeQueues(
       )
     }
   }
+}
+
+/**
+ * 감시 시작 줄.
+ *
+ * **`once` 면 간격을 말하지 않는다.** 데몬은 이 명령을 `once: true` 로 부르고
+ * 주기는 자기가 잡으므로(DB 의 `intervalSeconds`), 여기서 기본값을 찍으면
+ * 대시보드 설정과 어긋난 숫자가 로그에 남는다 — 설정이 안 먹은 것처럼 보인다.
+ */
+export function startLine(input: {
+  org: string
+  once?: boolean
+  intervalSeconds?: number
+  maxPerCycle: number
+  dryRun?: boolean
+}): string {
+  const how = input.once === true ? '1회' : `시작 — ${input.intervalSeconds ?? 60}초 간격`
+  return (
+    `${input.org} 조직 감시 ${how} · 회차당 최대 ${input.maxPerCycle}개` +
+    `${input.dryRun === true ? ' (dry-run)' : ''}`
+  )
 }
