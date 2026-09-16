@@ -15,4 +15,52 @@ export {
   type NotAcceptedRule,
 } from './acceptance.js'
 
+export {
+  buildChatPrompt,
+  CHAT_OUTPUT_SCHEMA,
+  type ChatAnswer,
+  type ChatPromptInput,
+  type ExtractedLearning,
+  type ParsedChat,
+  parseChatOutput,
+} from './extract.js'
+export {
+  type ImportedLearning,
+  type ImportResult,
+  MAX_IMPORT_LEARNINGS,
+  parseCsv,
+  parseLearningCsv,
+  parseLearningFile,
+} from './import.js'
+export {
+  type Applicability,
+  type ApplicabilityInput,
+  approvalDelayOf,
+  autoApproveAt,
+  configuredScope,
+  isApplicable,
+  isOptedOut,
+  type KnowledgeConfig,
+  LEARNING_SCOPES,
+  LEARNING_SOURCES,
+  LEARNING_STATUSES,
+  type Learning,
+  type LearningScope,
+  type LearningSource,
+  type LearningStatus,
+  MAX_APPROVAL_DELAY_DAYS,
+  matchesFilePattern,
+  normalizeFilePattern,
+  type ResolvedScope,
+  resolveLearningScope,
+  sanitizeLearningText,
+} from './record.js'
+export {
+  type AddedLearning,
+  LEARNINGS_ADDED_TITLE,
+  learningSummary,
+  renderLearningsAdded,
+  renderLearningsBlock,
+} from './render.js'
+
 export const PACKAGE_NAME = '@veriqo/learnings' as const

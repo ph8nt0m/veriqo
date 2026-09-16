@@ -66,6 +66,30 @@ export type CommandServices = {
    * 옮기는 것뿐이다.
    */
   touch?: (req: TouchRequest) => Promise<TouchReport>
+  /**
+   * 파일·CSV 를 learnings 로 넣는다 (ADR-0008 생성 경로 ②③).
+   *
+   * 경로 해석과 읽기는 주입된 쪽의 일이다 — 핸들러가 파일 시스템을 만지면
+   * 진입 경로에 독립적이지 않게 된다.
+   */
+  importLearnings?: (input: {
+    prNumber: number
+    /** 사용자가 적은 경로 원문 */
+    path: string
+    /** `csv` 면 CSV 로 읽는다 */
+    format: 'text' | 'csv'
+    by: string
+  }) => Promise<ImportOutcome>
+}
+
+export type ImportOutcome = {
+  added: number
+  /** 건너뛴 줄과 이유. **조용히 버리지 않는다** */
+  skipped: Array<{ line: number; reason: string }>
+  /** 실패했으면 이유. 성공이면 비운다 */
+  error?: string
+  /** 사용자에게 보여 줄 "Learnings Added" 섹션 */
+  section?: string
 }
 
 export type TouchRequest = {
@@ -297,6 +321,53 @@ export function buildHandlers(services: CommandServices): HandlerMap {
     map.run = touch('recipe')
   }
 
+  if (services.importLearnings !== undefined) {
+    const doImport =
+      (format: 'text' | 'csv') =>
+      async (ctx: CommandContext): Promise<CommandResult> => {
+        const path = importPath(ctx.args, format)
+        if (path === undefined) {
+          return {
+            acted: false,
+            reply:
+              format === 'csv'
+                ? '`import file <경로>.csv as Learnings data` — 읽을 CSV 경로가 필요하다.'
+                : '`add a learning using <경로>` — 읽을 파일 경로가 필요하다.',
+          }
+        }
+        const r = await services.importLearnings?.({
+          prNumber: ctx.prNumber,
+          path,
+          format,
+          by: ctx.author,
+        })
+        if (r === undefined) return { acted: false }
+        if (r.error !== undefined) return { acted: false, reply: r.error }
+
+        const lines = [
+          r.added === 0
+            ? `\`${path}\` 에서 넣을 규약을 찾지 못했다.`
+            : `\`${path}\` 에서 규약 ${r.added}개를 넣었다.`,
+        ]
+        // **건너뛴 줄을 조용히 버리지 않는다.** 30줄짜리 파일을 넣었는데 3개만
+        // 들어가면 사용자는 나머지가 어디 갔는지 알아야 한다.
+        if (r.skipped.length > 0) {
+          const shown = r.skipped.slice(0, 5).map((s) => `- ${s.line}행: ${s.reason}`)
+          lines.push(
+            '',
+            `건너뛴 줄 ${r.skipped.length}개:`,
+            ...shown,
+            ...(r.skipped.length > 5 ? [`- 그 밖에 ${r.skipped.length - 5}개`] : []),
+          )
+        }
+        if (r.section !== undefined && r.section !== '') lines.push('', r.section)
+        return { acted: r.added > 0, reply: lines.join('\n') }
+      }
+
+    map['add a learning using'] = doImport('text')
+    map['import file'] = doImport('csv')
+  }
+
   if (services.configurationText !== undefined) {
     map.configuration = async () => {
       const text = await services.configurationText?.()
@@ -328,6 +399,27 @@ export function buildHandlers(services: CommandServices): HandlerMap {
   }
 
   return map
+}
+
+/**
+ * 임포트 명령의 인자에서 경로를 뽑는다.
+ *
+ * CSV 는 `import file rules.csv as Learnings data` 형태라 **뒤에 꼬리말이
+ * 붙는다.** 그것을 경로에 포함시키면 파일을 못 찾는다.
+ */
+export function importPath(args: string, format: 'text' | 'csv'): string | undefined {
+  let s = args.trim()
+  if (s === '') return undefined
+  if (format === 'csv') {
+    // `as Learnings data` · `as learnings` 등 — `as` 이후를 버린다.
+    s = s.replace(/\s+as\s+.*$/i, '').trim()
+  }
+  // 사용자가 백틱이나 따옴표로 감싸는 경우가 흔하다.
+  s = s
+    .replace(/^[`'"]+/, '')
+    .replace(/[`'"]+$/, '')
+    .trim()
+  return s === '' ? undefined : s
 }
 
 /**

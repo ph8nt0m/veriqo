@@ -68,6 +68,9 @@ importers:
       '@veriqo/daemon':
         specifier: workspace:*
         version: link:../daemon
+      '@veriqo/learnings':
+        specifier: workspace:*
+        version: link:../learnings
       '@veriqo/store':
         specifier: workspace:*
         version: link:../store
@@ -205,6 +208,9 @@ importers:
       '@veriqo/store':
         specifier: workspace:*
         version: link:../store
+      ajv:
+        specifier: ^8.20.0
+        version: 8.20.0
 
   packages/plugin: {}
 

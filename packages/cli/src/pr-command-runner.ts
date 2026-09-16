@@ -41,6 +41,7 @@ import {
   processedIds,
   setPrState,
 } from '@veriqo/store'
+import { buildChatService, buildImportService } from './learning-service.js'
 import { ownerRepoFrom } from './post-command.js'
 import type { CommandIo } from './review-command.js'
 import { buildTouchService } from './touch-service.js'
@@ -63,6 +64,10 @@ export type ServiceDeps = {
   review?: CommandServices['review']
   /** Finishing Touches 실행기. 주지 않으면 `buildTouchService` 로 만든다 */
   touch?: CommandServices['touch']
+  /** learnings 임포트. 주지 않으면 `buildImportService` 로 만든다 */
+  importLearnings?: CommandServices['importLearnings']
+  /** PR 이 아직 열려 있나. 소스 PR 스코핑이 본다 */
+  prOpen?: boolean
   /** 관리 클론은 detached HEAD 다. PR 의 진짜 head 브랜치 이름 */
   prBranch?: string
   dryRun?: boolean
@@ -197,6 +202,7 @@ export function buildServices(deps: ServiceDeps): CommandServices {
   if (deps.review !== undefined) services.review = deps.review
   // Finishing Touches 는 **쓰기 세션**이다. 관문 네 개는 `executeTouch` 안에
   // 있고, 여기서는 조립만 한다 (ADR-0018 Part 5).
+  services.importLearnings = deps.importLearnings ?? buildImportService(learningDeps(deps))
   services.touch =
     deps.touch ??
     buildTouchService({
@@ -211,6 +217,20 @@ export function buildServices(deps: ServiceDeps): CommandServices {
       ...(deps.onLog !== undefined ? { onLog: deps.onLog } : {}),
     })
   return services
+}
+
+/** 세 learnings 경로가 같은 의존성을 쓴다 */
+function learningDeps(deps: ServiceDeps): Parameters<typeof buildImportService>[0] {
+  return {
+    gh: deps.gh,
+    pr: deps.pr,
+    repoId: deps.repoId,
+    repoRoot: deps.repoRoot,
+    db: deps.db,
+    ...(deps.prOpen !== undefined ? { prOpen: deps.prOpen } : {}),
+    ...(deps.model !== undefined ? { model: deps.model } : {}),
+    ...(deps.onLog !== undefined ? { onLog: deps.onLog } : {}),
+  }
 }
 
 /**
@@ -279,12 +299,18 @@ export async function runPrCommand(
  * 것이지 봇을 끈 것이 아니다 (ADR-0016).
  */
 export async function sweepPrCommands(
-  deps: ServiceDeps & { handle?: string; selfLogin: string },
+  deps: ServiceDeps & {
+    handle?: string
+    selfLogin: string
+    /** 채팅 응답기. 주지 않으면 `buildChatService` 로 만든다 */
+    chat?: ReturnType<typeof buildChatService>
+  },
   io?: CommandIo,
 ): Promise<{ handled: number; acted: number }> {
   const comments = await deps.gh.fetchExistingComments(deps.pr)
   const known: ProcessedIds = processedIds(deps.db, deps.repoId, deps.pr.number)
   const services = buildServices(deps)
+  const chat = deps.chat ?? buildChatService(learningDeps(deps))
 
   const out = await pollCommands(
     {
@@ -297,6 +323,10 @@ export async function sweepPrCommands(
       ...(deps.handle !== undefined ? { handle: deps.handle } : {}),
       processed: known,
       handlers: buildHandlers(services),
+      // 명령이 아닌 자연어는 채팅으로 간다 (ADR-0016). **읽기 전용 세션**이고,
+      // 규약을 말하면 learning 이 된다 (ADR-0008 생성 경로 ①).
+      onNatural: async (text, ctx) =>
+        await chat(text, { prNumber: ctx.prNumber, author: ctx.author }),
       reply: async ({ body, inReplyToId }) => {
         if (inReplyToId === undefined) await deps.gh.postComment?.(deps.pr, body)
         else await deps.gh.replyToReviewComment?.(deps.pr, inReplyToId, body)

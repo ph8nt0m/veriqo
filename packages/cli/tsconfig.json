@@ -23,6 +23,12 @@
     },
     {
       "path": "../checks"
+    },
+    {
+      "path": "../touches"
+    },
+    {
+      "path": "../learnings"
     }
   ]
 }

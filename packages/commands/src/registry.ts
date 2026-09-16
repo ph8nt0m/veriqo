@@ -284,7 +284,6 @@ export const COMMANDS: readonly CommandSpec[] = [
     sites: ALL_PR,
     requiresArgs: true,
     summary: '파일 내용을 learnings 로 넣는다 — `add a learning using <경로>`',
-    needs: 'P15 (learnings)',
   },
   {
     name: 'import file',
@@ -292,7 +291,6 @@ export const COMMANDS: readonly CommandSpec[] = [
     sites: ALL_PR,
     requiresArgs: true,
     summary: 'CSV 를 learnings 로 임포트한다 — `import file <x>.csv as Learnings data`',
-    needs: 'P15 (learnings)',
   },
 ]
 

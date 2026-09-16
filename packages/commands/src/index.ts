@@ -49,6 +49,8 @@ export {
   buildHandlers,
   type CommandServices,
   formatQuota,
+  type ImportOutcome,
+  importPath,
   type QuotaInfo,
   type TouchReport,
   type TouchRequest,

@@ -180,6 +180,35 @@ export function matchesFilePattern(pattern: string, filePath: string): boolean {
   return false
 }
 
+/** 설정에서 learnings 관련 값을 읽는다 (ADR-0006 · ADR-0008) */
+export type KnowledgeConfig = {
+  knowledge_base?: {
+    opt_out?: boolean
+    learnings?: { scope?: LearningScope; approval_delay?: number }
+  }
+}
+
+/** `learnings.approval_delay`. 없으면 0 — **기본이 즉시다** */
+export function approvalDelayOf(config: KnowledgeConfig): number {
+  const raw = config.knowledge_base?.learnings?.approval_delay
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw : 0
+}
+
+/** `learnings.scope`. 없으면 `auto` */
+export function configuredScope(config: KnowledgeConfig): LearningScope {
+  return config.knowledge_base?.learnings?.scope ?? 'auto'
+}
+
+/**
+ * `knowledge_base.opt_out` — 전체 KB 를 끈다.
+ *
+ * **무상태 소스는 계속 동작한다** (ADR-0008) — code guidelines·웹 검색은
+ * 저장된 지식이 아니므로 끌 대상이 아니다. 끄는 것은 learnings 뿐이다.
+ */
+export function isOptedOut(config: KnowledgeConfig): boolean {
+  return config.knowledge_base?.opt_out === true
+}
+
 /**
  * 저장 전 정리.
  *

@@ -340,3 +340,80 @@ describe('Finishing Touches 명령', () => {
     expect(r?.reply).toContain('핸들러가 등록되지 않았다')
   })
 })
+
+describe('learnings 임포트', () => {
+  type ImportReq = Parameters<NonNullable<CommandServices['importLearnings']>>[0]
+  const ok = () =>
+    vi.fn(async (_r: ImportReq) => ({
+      added: 3,
+      skipped: [] as Array<{ line: number; reason: string }>,
+    }))
+
+  it('경로를 넘긴다', async () => {
+    const f = ok()
+    await run('@veriqo add a learning using docs/standards.md', { importLearnings: f })
+    const req = f.mock.calls[0]?.[0] as Record<string, unknown> | undefined
+    expect(req?.path).toBe('docs/standards.md')
+    expect(req?.format).toBe('text')
+  })
+
+  it('CSV 의 `as Learnings data` 꼬리말을 경로에서 뺀다', async () => {
+    const f = ok()
+    await run('@veriqo import file rules.csv as Learnings data', { importLearnings: f })
+    expect((f.mock.calls[0]?.[0] as Record<string, unknown> | undefined)?.path).toBe('rules.csv')
+  })
+
+  it('백틱으로 감싼 경로를 받는다', async () => {
+    const f = ok()
+    await run('@veriqo add a learning using `docs/a.md`', { importLearnings: f })
+    expect((f.mock.calls[0]?.[0] as Record<string, unknown> | undefined)?.path).toBe('docs/a.md')
+  })
+
+  it('넣은 개수를 말한다', async () => {
+    const r = await run('@veriqo add a learning using a.md', { importLearnings: ok() })
+    expect(r?.acted).toBe(true)
+    expect(r?.reply).toContain('3개')
+  })
+
+  it('하나도 못 넣으면 acted 가 아니다', async () => {
+    const f = vi.fn(async () => ({ added: 0, skipped: [] }))
+    const r = await run('@veriqo add a learning using a.md', { importLearnings: f })
+    expect(r?.acted).toBe(false)
+    expect(r?.reply).toContain('찾지 못했다')
+  })
+
+  it('건너뛴 줄을 조용히 버리지 않는다', async () => {
+    const f = vi.fn(async () => ({
+      added: 1,
+      skipped: [
+        { line: 2, reason: '너무 짧다' },
+        { line: 5, reason: '500자를 넘는다' },
+      ],
+    }))
+    const r = await run('@veriqo add a learning using a.md', { importLearnings: f })
+    expect(r?.reply).toContain('건너뛴 줄 2개')
+    expect(r?.reply).toContain('2행: 너무 짧다')
+  })
+
+  it('건너뛴 줄이 많으면 앞 5개만 보이고 나머지 수를 말한다', async () => {
+    const f = vi.fn(async () => ({
+      added: 1,
+      skipped: Array.from({ length: 9 }, (_, i) => ({ line: i + 1, reason: '짧다' })),
+    }))
+    const r = await run('@veriqo add a learning using a.md', { importLearnings: f })
+    expect(r?.reply).toContain('그 밖에 4개')
+  })
+
+  it('실패 이유를 그대로 돌려준다', async () => {
+    const f = vi.fn(async () => ({ added: 0, skipped: [], error: '파일을 찾을 수 없다: a.md' }))
+    const r = await run('@veriqo add a learning using a.md', { importLearnings: f })
+    expect(r?.acted).toBe(false)
+    expect(r?.reply).toBe('파일을 찾을 수 없다: a.md')
+  })
+
+  it('Learnings Added 섹션을 붙인다', async () => {
+    const f = vi.fn(async () => ({ added: 1, skipped: [], section: '<details>…</details>' }))
+    const r = await run('@veriqo add a learning using a.md', { importLearnings: f })
+    expect(r?.reply).toContain('<details>')
+  })
+})
