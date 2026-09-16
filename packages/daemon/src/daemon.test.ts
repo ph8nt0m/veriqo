@@ -2,9 +2,11 @@ import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  addLearning,
   closeDb,
   type Db,
   finishReview,
+  listLearnings,
   type NewFinding,
   openDb,
   saveFindings,
@@ -29,6 +31,7 @@ import {
   checkOrigin,
   DaemonError,
   omitNullish,
+  PURGE_CONFIRM,
   startDaemon,
 } from './server.js'
 
@@ -931,3 +934,135 @@ async function post(port: number, token: string, path: string, body: unknown): P
     body: JSON.stringify(body),
   })
 }
+
+describe('learnings API', () => {
+  /** 데몬과 **같은 DB** 를 연다 — 데몬은 `openDb()` 로 기본 경로를 쓴다 */
+  const seed = (over: Record<string, unknown> = {}) => {
+    const db = openDb()
+    try {
+      return addLearning(db, { repoId: REPO, text: '에러를 삼키지 마라', ...over })
+    } finally {
+      closeDb(db)
+    }
+  }
+  const rows = () => {
+    const db = openDb()
+    try {
+      return listLearnings(db)
+    } finally {
+      closeDb(db)
+    }
+  }
+
+  const withDaemon = async (
+    offset: number,
+    fn: (port: number, token: string) => Promise<void>,
+  ): Promise<void> => {
+    const port = await findFreePort(DEFAULT_PORT + offset)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, noStatic: true })
+    try {
+      await fn(port, handle.info.token)
+    } finally {
+      await handle.close()
+    }
+  }
+
+  it('목록과 KPI 를 함께 준다', async () => {
+    seed()
+    seed({ text: '테스트를 지우지 마라' })
+    await withDaemon(1400, async (port) => {
+      const res = await fetch(`http://${HOST}:${port}/api/learnings`)
+      expect(res.status).toBe(200)
+      const body = (await res.json()) as { learnings: unknown[]; stats: { total: number } }
+      expect(body.learnings).toHaveLength(2)
+      expect(body.stats.total).toBe(2)
+    })
+  })
+
+  it('KPI 는 필터와 무관하게 전체를 센다 — 필터에 따라 흔들리면 총계를 알 수 없다', async () => {
+    seed({ status: 'approved' })
+    seed({ status: 'pending' })
+    await withDaemon(1420, async (port) => {
+      const res = await fetch(`http://${HOST}:${port}/api/learnings?status=approved`)
+      const body = (await res.json()) as { learnings: unknown[]; stats: { total: number } }
+      expect(body.learnings).toHaveLength(1)
+      expect(body.stats.total).toBe(2)
+    })
+  })
+
+  it('null 을 내보내지 않는다 — 빈 칸이 UI 에 그대로 나온다', async () => {
+    seed()
+    await withDaemon(1440, async (port) => {
+      const res = await fetch(`http://${HOST}:${port}/api/learnings`)
+      const body = (await res.json()) as { learnings: Array<Record<string, unknown>> }
+      expect(body.learnings[0]).not.toHaveProperty('filePattern')
+      expect(body.learnings[0]).not.toHaveProperty('lastUsedAt')
+    })
+  })
+
+  it('텍스트를 고친다', async () => {
+    const l = seed()
+    await withDaemon(1460, async (port, token) => {
+      const res = await post(port, token, `/api/learnings/${l.id}/update`, { text: '새 규약' })
+      expect(res.status).toBe(200)
+    })
+    expect(rows()[0]?.text).toBe('새 규약')
+  })
+
+  it('빈 텍스트로 덮지 않는다 — 실수로 지우면 복구할 수 없다', async () => {
+    const l = seed()
+    await withDaemon(1480, async (port, token) => {
+      const res = await post(port, token, `/api/learnings/${l.id}/update`, { text: '   ' })
+      expect(res.status).toBe(400)
+    })
+    expect(rows()[0]?.text).toBe('에러를 삼키지 마라')
+  })
+
+  it('승인한다', async () => {
+    const l = seed()
+    await withDaemon(1500, async (port, token) => {
+      await post(port, token, `/api/learnings/${l.id}/update`, { status: 'approved' })
+    })
+    expect(rows()[0]?.status).toBe('approved')
+  })
+
+  it('없는 id 를 조용히 넘기지 않는다', async () => {
+    await withDaemon(1520, async (port, token) => {
+      expect((await post(port, token, '/api/learnings/999/update', { text: 'x' })).status).toBe(404)
+      expect((await post(port, token, '/api/learnings/999/delete', {})).status).toBe(404)
+    })
+  })
+
+  it('삭제한다', async () => {
+    const l = seed()
+    await withDaemon(1540, async (port, token) => {
+      expect((await post(port, token, `/api/learnings/${l.id}/delete`, {})).status).toBe(200)
+    })
+    expect(rows()).toHaveLength(0)
+  })
+
+  it('전체 삭제는 확인 문구를 요구한다 — 한 번의 클릭으로 두지 않는다', async () => {
+    seed()
+    await withDaemon(1560, async (port, token) => {
+      expect((await post(port, token, '/api/learnings/purge', {})).status).toBe(400)
+      expect(rows()).toHaveLength(1)
+      const ok = await post(port, token, '/api/learnings/purge', { confirm: PURGE_CONFIRM })
+      expect(ok.status).toBe(200)
+    })
+    expect(rows()).toHaveLength(0)
+  })
+
+  it('쓰기는 CSRF 토큰을 요구한다', async () => {
+    const l = seed()
+    await withDaemon(1580, async (port) => {
+      const res = await fetch(`http://${HOST}:${port}/api/learnings/${l.id}/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: `http://${HOST}:${port}` },
+        body: '{}',
+      })
+      expect(res.status).toBe(403)
+    })
+    expect(rows()).toHaveLength(1)
+  })
+})

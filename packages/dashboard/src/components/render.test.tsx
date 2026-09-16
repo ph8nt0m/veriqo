@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type {
+  LearningEntry,
   MergeReadiness,
   OrgEntry,
   ReviewListItem,
@@ -14,6 +15,7 @@ import { Detail, diffClass } from './Detail'
 import { Empty } from './Empty'
 import { Filters } from './Filters'
 import { optionLabel } from './Header'
+import { Learnings, metaOf } from './Learnings'
 import { Orgs, stateOf } from './Orgs'
 import { Readiness } from './Readiness'
 import { Runs } from './Runs'
@@ -576,5 +578,146 @@ describe('빈 화면 렌더', () => {
       <Empty status="success" total={0} filtered={false} onClearFilter={noop} />,
     )
     expect(html).not.toContain('필터 해제')
+  })
+})
+
+describe('Learnings', () => {
+  const stats = { total: 3, active: 1, neverUsed: 2, createdThisWeek: 3 }
+  const l = (over: Partial<LearningEntry> = {}): LearningEntry => ({
+    id: 1,
+    repoId: 'r',
+    text: '에러를 삼키지 마라',
+    scope: 'auto',
+    status: 'approved',
+    source: 'chat',
+    prScoped: false,
+    usageCount: 0,
+    createdAt: 1,
+    updatedAt: 1,
+    ...over,
+  })
+  const noop = () => {}
+  const render = (learnings: LearningEntry[], filter = {}) =>
+    renderToStaticMarkup(
+      <Learnings
+        learnings={learnings}
+        stats={stats}
+        filter={filter}
+        busy={false}
+        onFilter={noop}
+        onEdit={noop}
+        onDelete={noop}
+        onStatus={noop}
+        onPurge={noop}
+      />,
+    )
+
+  it('KPI 4개를 낸다', () => {
+    const h = render([])
+    for (const label of ['전체', '30일 내 사용', '한 번도 안 씀', '이번 주 생성']) {
+      expect(h).toContain(label)
+    }
+  })
+
+  it('안 쓴 것이 있으면 강조한다', () => {
+    expect(render([])).toContain('kpi warn')
+  })
+
+  it('path instructions 가 이긴다는 것을 말한다 — 안 먹는 이유 1위다', () => {
+    expect(render([])).toContain('path instructions')
+  })
+
+  it('필터가 걸렸으면 빈 상태 문구가 다르다', () => {
+    expect(render([])).toContain('learning 이 아직 없다')
+    expect(render([], { status: 'pending' as const })).toContain('이 필터에 맞는')
+  })
+
+  it('상태를 글자로 낸다 — 색만으로 구분하면 색각 이상에서 사라진다', () => {
+    expect(render([l({ status: 'pending' })])).toContain('대기')
+    expect(render([l({ status: 'approved' })])).toContain('적용')
+  })
+
+  it('대기 중인 것만 승인 버튼을 낸다', () => {
+    expect(render([l({ status: 'pending' })])).toContain('승인')
+    expect(render([l({ status: 'approved' })])).not.toContain('>승인<')
+  })
+
+  it('learning 이 없으면 전부 삭제를 내지 않는다', () => {
+    const h = renderToStaticMarkup(
+      <Learnings
+        learnings={[]}
+        stats={{ total: 0, active: 0, neverUsed: 0, createdThisWeek: 0 }}
+        filter={{}}
+        busy={false}
+        onFilter={noop}
+        onEdit={noop}
+        onDelete={noop}
+        onStatus={noop}
+        onPurge={noop}
+      />,
+    )
+    expect(h).not.toContain('전부 삭제')
+  })
+})
+
+describe('learning 메타', () => {
+  const base: LearningEntry = {
+    id: 1,
+    repoId: 'r',
+    text: 't',
+    scope: 'auto',
+    status: 'approved',
+    source: 'chat',
+    prScoped: false,
+    usageCount: 0,
+    createdAt: 1,
+    updatedAt: 1,
+  }
+
+  it('한 번도 안 쓴 것을 시각으로 위장하지 않는다 — "56년 전"이 나오면 거짓이다', () => {
+    const m = metaOf(base)
+    expect(m).toContain('한 번도 안 씀')
+    expect(m).not.toContain('전')
+  })
+
+  it('쓴 것은 횟수와 시각을 낸다', () => {
+    const m = metaOf({ ...base, usageCount: 3, lastUsedAt: Math.floor(Date.now() / 1000) })
+    expect(m).toContain('사용 3회')
+    expect(m).toContain('사용')
+  })
+
+  it('PR 한정을 말한다', () => {
+    expect(metaOf({ ...base, prScoped: true, sourcePrNumber: 7 })).toContain('#7 한정')
+  })
+
+  it('머지된 뒤에는 PR 한정을 말하지 않는다', () => {
+    expect(metaOf({ ...base, prScoped: false, sourcePrNumber: 7 })).not.toContain('한정')
+  })
+})
+
+describe('Learnings 필터 칩', () => {
+  const noop = () => {}
+  const stats = { total: 1, active: 0, neverUsed: 1, createdThisWeek: 1 }
+  const chips = (filter: { status?: 'pending' | 'approved' | 'rejected' }) =>
+    renderToStaticMarkup(
+      <Learnings
+        learnings={[]}
+        stats={stats}
+        filter={filter}
+        busy={false}
+        onFilter={noop}
+        onEdit={noop}
+        onDelete={noop}
+        onStatus={noop}
+        onPurge={noop}
+      />,
+    )
+
+  it('켜짐을 aria-pressed 로 표시한다 — 스크린리더도 읽고 스타일도 붙는다', () => {
+    expect(chips({ status: 'pending' })).toContain('aria-pressed="true"')
+  })
+
+  it('아무것도 안 골랐으면 켜진 칩이 없다', () => {
+    expect(chips({})).not.toContain('aria-pressed="true"')
   })
 })

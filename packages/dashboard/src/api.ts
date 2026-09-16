@@ -41,6 +41,25 @@ export function reviewDetailPath(id: number, f: FilterQuery = {}): string {
   return `/api/reviews/${id}${filterQuery(f)}`
 }
 
+/**
+ * learnings 목록 경로.
+ *
+ * **빈 값은 파라미터를 만들지 않는다.** `createdBy=` 를 보내면 서버가 빈
+ * 문자열로 필터링해 결과가 0 이 된다.
+ */
+export function learningsPath(
+  repoId: string | undefined,
+  f: import('./types').LearningFilter = {},
+): string {
+  const q = new URLSearchParams()
+  if (repoId !== undefined && repoId !== '') q.set('repoId', repoId)
+  if (f.status !== undefined) q.set('status', f.status)
+  if (f.createdBy !== undefined && f.createdBy !== '') q.set('createdBy', f.createdBy)
+  if (f.filePattern !== undefined && f.filePattern !== '') q.set('filePattern', f.filePattern)
+  const s = q.toString()
+  return s === '' ? '/api/learnings' : `/api/learnings?${s}`
+}
+
 export function reviewListPath(repoId: string): string {
   // repoId 는 `github.com/acme/app` 처럼 슬래시를 포함한다. 반드시 인코딩한다 —
   // 안 하면 경로가 쪼개져 다른 리포의 목록이 온다.
@@ -99,6 +118,28 @@ export class Client {
 
   async removeOrg(org: string): Promise<{ ok: true }> {
     return await this.write(`/api/orgs/${encodeURIComponent(org)}/remove`, {})
+  }
+
+  async learnings(
+    repoId: string | undefined,
+    filter: import('./types').LearningFilter = {},
+  ): Promise<import('./types').LearningsResponse> {
+    return await this.json(learningsPath(repoId, filter))
+  }
+
+  async updateLearning(
+    id: number,
+    input: { text?: string; filePattern?: string; status?: string },
+  ): Promise<import('./types').LearningEntry> {
+    return await this.write(`/api/learnings/${id}/update`, input)
+  }
+
+  async deleteLearning(id: number): Promise<{ ok: true }> {
+    return await this.write(`/api/learnings/${id}/delete`, {})
+  }
+
+  async purgeLearnings(input: { repoId?: string; confirm: string }): Promise<{ removed: number }> {
+    return await this.write('/api/learnings/purge', input)
   }
 
   async reviews(repoId: string): Promise<{ reviews: ReviewListItem[] }> {

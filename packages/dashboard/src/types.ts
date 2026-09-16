@@ -97,6 +97,46 @@ export type OrgsResponse = {
   running: string[]
 }
 
+/** learning 한 건 (ADR-0008) */
+export type LearningEntry = {
+  id: number
+  repoId: string
+  text: string
+  scope: 'auto' | 'local' | 'global'
+  status: 'pending' | 'approved' | 'rejected'
+  source: 'chat' | 'file' | 'csv' | 'auto'
+  prScoped: boolean
+  usageCount: number
+  createdAt: number
+  updatedAt: number
+  createdBy?: string
+  filePattern?: string
+  sourcePrNumber?: number
+  /** 한 번도 안 썼으면 없다. **0 이 아니다** */
+  lastUsedAt?: number
+  approvedAt?: number
+}
+
+/** KPI 카드 4개. **필터와 무관하게 리포 전체를 센다** */
+export type LearningStats = {
+  total: number
+  active: number
+  neverUsed: number
+  createdThisWeek: number
+}
+
+export type LearningsResponse = {
+  learnings: LearningEntry[]
+  stats: LearningStats
+  sourcePrs: number[]
+}
+
+export type LearningFilter = {
+  status?: 'pending' | 'approved' | 'rejected'
+  createdBy?: string
+  filePattern?: string
+}
+
 export type ReviewDetail = {
   id: number
   status: ViewStatus

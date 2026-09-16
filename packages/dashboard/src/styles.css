@@ -943,3 +943,137 @@ button {
 .warn-text {
   color: var(--warn);
 }
+
+/* learnings (ADR-0008) — 조직 감시와 같은 카드 모양을 쓴다 */
+.learnings {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  padding: var(--s3);
+  margin-bottom: var(--s4);
+}
+
+.kpis {
+  display: flex;
+  gap: var(--s2);
+  margin: var(--s3) 0;
+  flex-wrap: wrap;
+}
+
+.kpi {
+  flex: 1 1 100px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: var(--s2);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.kpi.warn {
+  border-color: var(--warn);
+}
+
+.kpi-value {
+  font-family: var(--font-mono);
+  font-size: var(--t-title);
+  color: var(--fg);
+}
+
+.kpi.warn .kpi-value {
+  color: var(--warn);
+}
+
+.kpi-label {
+  font-size: var(--t-meta);
+  color: var(--fg-muted);
+}
+
+.learning-filters {
+  display: flex;
+  gap: var(--s2);
+  align-items: center;
+  margin-bottom: var(--s2);
+  flex-wrap: wrap;
+}
+
+.learning-input {
+  background: var(--muted);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: var(--s1) var(--s2);
+  font-size: var(--t-meta);
+  min-height: 28px;
+  min-width: 0;
+}
+
+.learning-input.grow {
+  flex: 1;
+}
+
+.learning-input::placeholder {
+  color: var(--fg-dim);
+}
+
+.learning-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s2) 0;
+  border-top: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.learning-edit {
+  display: flex;
+  gap: var(--s2);
+  align-items: center;
+  width: 100%;
+  flex-wrap: wrap;
+}
+
+.learning-text {
+  color: var(--fg);
+}
+
+.learning-meta {
+  font-size: var(--t-meta);
+  color: var(--fg-muted);
+  font-family: var(--font-mono);
+}
+
+/* 상태는 글자로도 읽혀야 한다 — 색만으로 구분하면 색각 이상에서 사라진다 */
+.learning-status {
+  font-size: var(--t-meta);
+  font-family: var(--font-mono);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0 var(--s1);
+  color: var(--fg-muted);
+}
+
+.learning-status.approved {
+  color: var(--ok);
+  border-color: var(--ok);
+}
+
+.learning-status.pending {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+
+.learning-status.rejected {
+  color: var(--fg-dim);
+}
+
+.learning-purge {
+  margin-top: var(--s3);
+  padding-top: var(--s2);
+  border-top: 1px solid var(--border);
+}
+
+.btn.danger {
+  color: var(--bad);
+  border-color: var(--bad);
+}

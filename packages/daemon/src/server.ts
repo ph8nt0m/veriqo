@@ -22,16 +22,22 @@ import {
 import {
   activeFindings,
   closeDb,
+  deleteLearning,
   dismissFinding,
   findingCounts,
   findRepo,
   findReviewById,
   getWatchedOrg,
+  learningStats,
+  listLearnings,
   listWatchedOrgs,
   openDb,
+  purgeLearnings,
   recentReviews,
   removeWatchedOrg,
   repoSummaries,
+  sourcePrs,
+  updateLearning,
   upsertWatchedOrg,
 } from '@veriqo/store'
 import { Hono } from 'hono'
@@ -91,6 +97,14 @@ export class DaemonError extends Error {}
  *
  * 없는 것은 키를 만들지 않는 쪽이 정확하다. 선택 필드의 계약이 하나가 된다.
  */
+/**
+ * learnings 전체 삭제 확인 문구.
+ *
+ * 되돌릴 수 없는 삭제를 한 번의 클릭으로 두지 않는다 — 대시보드가 사용자에게
+ * 이것을 입력하게 한다.
+ */
+export const PURGE_CONFIRM = 'DELETE ALL LEARNINGS'
+
 export function omitNullish<T extends Record<string, unknown>>(obj: T): Partial<T> {
   const out: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(obj)) {
@@ -326,6 +340,82 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
     const org = decodeURIComponent(c.req.param('org'))
     const removed = removeWatchedOrg(db, org)
     return removed ? c.json({ ok: true }) : c.json({ error: `감시 중이 아니다: ${org}` }, 404)
+  })
+
+  /**
+   * learnings 목록 + KPI 카드 4개 (ADR-0008).
+   *
+   * 필터는 **서버에서** 건다. 전부 보내고 브라우저에서 거르면 KPI 가 필터에
+   * 따라 흔들려서 "전체 몇 개"를 알 수 없게 된다.
+   */
+  app.get('/api/learnings', (c) => {
+    const q = c.req.query()
+    const repoId = q.repoId !== undefined && q.repoId !== '' ? q.repoId : undefined
+    const status =
+      q.status === 'pending' || q.status === 'approved' || q.status === 'rejected'
+        ? q.status
+        : undefined
+    const rows = listLearnings(db, {
+      ...(repoId !== undefined ? { repoId } : {}),
+      ...(status !== undefined ? { status } : {}),
+      ...(q.createdBy !== undefined && q.createdBy !== '' ? { createdBy: q.createdBy } : {}),
+      ...(q.filePattern !== undefined && q.filePattern !== ''
+        ? { filePattern: q.filePattern }
+        : {}),
+    })
+    return c.json({
+      learnings: rows.map(omitNullish),
+      // KPI 는 **필터와 무관하게** 리포 전체를 센다.
+      stats: learningStats(db, repoId),
+      sourcePrs: repoId === undefined ? [] : sourcePrs(db, repoId),
+    })
+  })
+
+  /** learning 하나를 고친다 — 텍스트·범위·상태 */
+  app.post('/api/learnings/:id/update', async (c) => {
+    const id = Number(c.req.param('id'))
+    if (!Number.isInteger(id)) return c.json({ error: 'id 가 정수가 아니다' }, 400)
+    const body = (await c.req.json().catch(() => ({}))) as {
+      text?: string
+      scope?: 'auto' | 'local' | 'global'
+      filePattern?: string
+      status?: 'pending' | 'approved' | 'rejected'
+    }
+    // **빈 텍스트로 덮지 않는다.** 실수로 지우면 무엇이었는지 복구할 수 없다.
+    if (body.text !== undefined && body.text.trim() === '') {
+      return c.json({ error: 'learning 텍스트를 비울 수 없다 — 지우려면 삭제하라' }, 400)
+    }
+    const row = updateLearning(db, id, {
+      ...(body.text !== undefined ? { text: body.text.trim() } : {}),
+      ...(body.scope !== undefined ? { scope: body.scope } : {}),
+      ...(body.filePattern !== undefined ? { filePattern: body.filePattern.trim() } : {}),
+      ...(body.status !== undefined ? { status: body.status } : {}),
+    })
+    if (row === undefined) return c.json({ error: `learning #${id} 가 없다` }, 404)
+    return c.json(omitNullish(row))
+  })
+
+  app.post('/api/learnings/:id/delete', (c) => {
+    const id = Number(c.req.param('id'))
+    if (!Number.isInteger(id)) return c.json({ error: 'id 가 정수가 아니다' }, 400)
+    return deleteLearning(db, id)
+      ? c.json({ ok: true })
+      : c.json({ error: `learning #${id} 가 없다` }, 404)
+  })
+
+  /**
+   * `knowledge_base.opt_out` — **즉시·불가역 삭제** (ADR-0008).
+   *
+   * 확인 문구를 요구한다. 되돌릴 수 없는 삭제를 한 번의 클릭으로 두면 안 된다.
+   */
+  app.post('/api/learnings/purge', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { repoId?: string; confirm?: string }
+    if (body.confirm !== PURGE_CONFIRM) {
+      return c.json({ error: `확인 문구가 필요하다: "${PURGE_CONFIRM}"` }, 400)
+    }
+    const removed = purgeLearnings(db, body.repoId)
+    log(`learnings ${removed}개 삭제 (${body.repoId ?? '전체'})`)
+    return c.json({ removed })
   })
 
   /** 리뷰 기록이 있는 리포 목록. 대시보드 선택기가 쓴다 */

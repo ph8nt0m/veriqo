@@ -7,13 +7,22 @@ import { Empty } from './components/Empty'
 import { Filters } from './components/Filters'
 import { Footer } from './components/Footer'
 import { Header } from './components/Header'
+import { Learnings } from './components/Learnings'
 import { Orgs } from './components/Orgs'
 import { Readiness } from './components/Readiness'
 import { Runs } from './components/Runs'
 import { Triage } from './components/Triage'
 import { parseHash, type Route, sameRoute, toHash } from './route'
 import { flatten, keyAction, move } from './select'
-import type { OrgsResponse, RepoEntry, ReviewDetail, ReviewListItem, Session } from './types'
+import type {
+  LearningFilter,
+  LearningsResponse,
+  OrgsResponse,
+  RepoEntry,
+  ReviewDetail,
+  ReviewListItem,
+  Session,
+} from './types'
 import { useEvents } from './useEvents'
 
 /**
@@ -41,6 +50,12 @@ export function App(): JSX.Element {
   // 무엇을 보고 있었는지 잃지 않는다.
   const [showSettings, setShowSettings] = useState(false)
   const [orgs, setOrgs] = useState<OrgsResponse>({ orgs: [], watching: false, running: [] })
+  const [learnings, setLearnings] = useState<LearningsResponse>({
+    learnings: [],
+    stats: { total: 0, active: 0, neverUsed: 0, createdThisWeek: 0 },
+    sourcePrs: [],
+  })
+  const [learningFilter, setLearningFilter] = useState<LearningFilter>({})
   const [orgBusy, setOrgBusy] = useState(false)
   const [busy, setBusy] = useState(false)
   const [dismissing, setDismissing] = useState(false)
@@ -327,6 +342,34 @@ export function App(): JSX.Element {
     return () => window.clearInterval(t)
   }, [showSettings, loadOrgs])
 
+  const loadLearnings = useCallback(async () => {
+    try {
+      setLearnings(await client.learnings(repoId, learningFilter))
+    } catch (e) {
+      fail(e)
+    }
+  }, [fail, repoId, learningFilter])
+
+  // learnings 는 **폴링하지 않는다.** 조직 감시와 달리 시간이 지난다고 바뀌지
+  // 않는다 — 우리가 쓰거나 사용자가 고칠 때만 바뀐다.
+  useEffect(() => {
+    if (!showSettings) return
+    void loadLearnings()
+  }, [showSettings, loadLearnings])
+
+  const learningAction = async (fn: () => Promise<unknown>): Promise<void> => {
+    setOrgBusy(true)
+    setError(undefined)
+    try {
+      await fn()
+      await loadLearnings()
+    } catch (e) {
+      fail(e)
+    } finally {
+      setOrgBusy(false)
+    }
+  }
+
   const orgAction = async (fn: () => Promise<unknown>): Promise<void> => {
     setOrgBusy(true)
     setError(undefined)
@@ -383,6 +426,29 @@ export function App(): JSX.Element {
               onToggle={(org, enabled) => void orgAction(() => client.saveOrg({ org, enabled }))}
               onAdd={(org) => void orgAction(() => client.saveOrg({ org }))}
               onRemove={(org) => void orgAction(() => client.removeOrg(org))}
+            />
+          )}
+
+          {showSettings && (
+            <Learnings
+              learnings={learnings.learnings}
+              stats={learnings.stats}
+              filter={learningFilter}
+              busy={orgBusy}
+              onFilter={setLearningFilter}
+              onEdit={(id, text) => void learningAction(() => client.updateLearning(id, { text }))}
+              onDelete={(id) => void learningAction(() => client.deleteLearning(id))}
+              onStatus={(id, status) =>
+                void learningAction(() => client.updateLearning(id, { status }))
+              }
+              onPurge={(confirm) =>
+                void learningAction(() =>
+                  client.purgeLearnings({
+                    confirm,
+                    ...(repoId !== undefined ? { repoId } : {}),
+                  }),
+                )
+              }
             />
           )}
 
