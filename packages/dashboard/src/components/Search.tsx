@@ -34,6 +34,10 @@ export function Search({
   if (!open) return null
 
   return (
+    // 배경 클릭은 **닫는 유일한 방법이 아니다.** Escape 가 App 의 전역 키
+    // 처리(`case 'close'`)로 닫고, `keys.ts` 는 입력 중에도 Escape 를 살려 둔다.
+    // 여기 키 핸들러를 또 달면 같은 동작이 두 곳에 생긴다.
+    // biome-ignore lint/a11y/noStaticElementInteractions: Escape 로 닫는 경로가 전역에 있다
     <div
       className="palette-backdrop"
       role="presentation"

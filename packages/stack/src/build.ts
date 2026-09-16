@@ -1,6 +1,6 @@
 import type { FileDiff } from '@veriqo/core'
 import { Ajv } from 'ajv'
-import type { ChangeStack, Layer, LayerFile, Range, StackOrigin } from './model.js'
+import type { ChangeStack, Diagram, Layer, LayerFile, Range, StackOrigin } from './model.js'
 import { STACK_OUTPUT_SCHEMA } from './prompt.js'
 
 /**
@@ -26,7 +26,9 @@ type RawLayer = {
   rationale: string
   files: RawFile[]
   dependsOn: number[]
-  diagram?: { kind: Layer['diagram'] extends infer D ? never : never; mermaid: string }
+  // `Layer['diagram']` 을 조건부 타입으로 우회해 적었더니 `kind` 가 `never` 로
+  // 풀려서, **어떤 값도 넣을 수 없는 필드**가 돼 있었다. 그대로 쓴다.
+  diagram?: Diagram
 }
 
 export type BuildInput = {

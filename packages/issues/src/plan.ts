@@ -266,7 +266,7 @@ export function buildPlanPrompt(input: PlanPromptInput): string {
 
   if (input.previous !== undefined) {
     out.push(
-      '## 이전 계획 (버전 ' + String(input.previous.version) + ')',
+      `## 이전 계획 (버전 ${String(input.previous.version)})`,
       '',
       input.previous.markdown,
       '',

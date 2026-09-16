@@ -501,6 +501,10 @@ export function App(): JSX.Element {
   // **셀렉터가 고른 것이 리뷰의 것을 이긴다.** 사용자가 옛 스냅샷을 보다가
   // 리뷰를 바꾸면 선택이 유효하지 않으므로, 리뷰가 바뀔 때 선택을 비운다.
   const patchId = snapshotId ?? detail?.patchId
+  // 이펙트 본문이 `detail?.id` 를 읽지 않으니 biome 은 불필요한 의존성이라고
+  // 본다. 그러나 여기서 의존성이 **트리거 그 자체**다 — 빼면 마운트 때 한 번만
+  // 돌고, 리뷰를 바꿔도 옛 스냅샷 선택이 그대로 남는다. 제안대로 고치면 버그다.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 의존성이 리셋 트리거다
   useEffect(() => {
     setSnapshotId(undefined)
   }, [detail?.id])

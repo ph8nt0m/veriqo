@@ -4,7 +4,10 @@ import {
   consentText,
   MANIFESTS,
   manifestFor,
+  PLATFORMS,
   planProvision,
+  platformKey,
+  resolveAsset,
   runCommandFor,
 } from './provision.js'
 
@@ -24,7 +27,46 @@ describe('매니페스트', () => {
     for (const m of MANIFESTS) {
       if (m.runner === 'npx' || m.runner === 'uvx') expect(m.pkg, m.id).toBeTruthy()
       if (m.runner === 'go') expect(m.module, m.id).toBeTruthy()
-      if (m.runner === 'binary') expect(m.urlTemplate, m.id).toBeTruthy()
+      if (m.runner === 'binary') {
+        expect(m.releaseBase, m.id).toBeTruthy()
+        expect(m.assets, m.id).toBeTruthy()
+      }
+    }
+  })
+
+  it('바이너리는 **모든 지원 플랫폼**의 자산 이름을 갖는다', () => {
+    // 하나라도 비면 그 플랫폼 사용자는 설치 시점에야 안다.
+    for (const m of MANIFESTS) {
+      if (m.runner !== 'binary') continue
+      for (const key of PLATFORMS) expect(m.assets?.[key], `${m.id} ${key}`).toBeTruthy()
+    }
+  })
+
+  it('자산 이름에 치환 자리표시자가 남아 있지 않다', () => {
+    // 이전 구현이 템플릿이었다. 옮기다 만 흔적이 남으면 URL 에 `{version}` 이
+    // 그대로 들어가 404 가 된다.
+    for (const m of MANIFESTS) {
+      for (const name of Object.values(m.assets ?? {})) {
+        expect(name, `${m.id} ${name}`).not.toContain('{')
+      }
+    }
+  })
+
+  it('릴리스 URL 에 고정 버전이 들어 있다 — 태그가 곧 신뢰 경계다', () => {
+    for (const m of MANIFESTS) {
+      if (m.releaseBase === undefined) continue
+      expect(m.releaseBase, m.id).toContain(m.version)
+      expect(m.releaseBase, m.id).toMatch(/^https:\/\//)
+    }
+  })
+
+  it('압축이면 형식을 적고, 자산 이름과 어긋나지 않는다', () => {
+    for (const m of MANIFESTS) {
+      for (const name of Object.values(m.assets ?? {})) {
+        const looksArchive = /\.(tar\.gz|tar\.xz|zip)$/.test(name)
+        expect(m.archive !== undefined, `${m.id} ${name}`).toBe(looksArchive)
+        if (m.archive !== undefined) expect(name.endsWith(m.archive), `${m.id} ${name}`).toBe(true)
+      }
     }
   })
 
@@ -47,6 +89,7 @@ describe('프로비저닝 계획', () => {
   })
 
   it('매니페스트가 없으면 직접 설치하라고 한다 — 조용히 넘기지 않는다', () => {
+    // detekt·RuboCop 처럼 JVM·gem 이 관리하는 툴이 여기 해당한다.
     const p = planProvision({ installed: [], wanted: ['detekt'] })
     expect(p[0]?.provisionable).toBe(false)
     expect(p[0]?.note).toContain('직접 설치')
@@ -85,27 +128,57 @@ describe('동의 문구', () => {
   })
 })
 
-describe('바이너리 URL', () => {
-  it('플랫폼 이름을 툴마다 맞춘다', () => {
+describe('플랫폼 키', () => {
+  it('아는 조합만 만든다', () => {
+    expect(platformKey('darwin', 'arm64')).toBe('darwin-arm64')
+    expect(platformKey('linux', 'x64')).toBe('linux-x64')
+  })
+
+  it('모르는 조합이면 만들지 않는다 — 추측한 URL 로 404 를 받지 않는다', () => {
+    expect(platformKey('win32', 'x64')).toBeUndefined()
+    expect(platformKey('linux', 'riscv64')).toBeUndefined()
+  })
+})
+
+describe('자산 해석', () => {
+  it('플랫폼별 실제 파일명을 쓴다', () => {
     const m = manifestFor('hadolint')
     if (m === undefined) throw new Error('매니페스트가 없다')
-    // hadolint 는 `Darwin`·`x86_64` 를 쓴다.
-    expect(binaryUrl(m, { os: 'darwin', arch: 'x64' })).toContain('hadolint-Darwin-x86_64')
+    // v2.13 부터 `Darwin-x86_64` 가 아니라 `macos-x86_64` 다.
+    expect(binaryUrl(m, { os: 'darwin', arch: 'x64' })).toContain('hadolint-macos-x86_64')
+    expect(binaryUrl(m, { os: 'linux', arch: 'arm64' })).toContain('hadolint-linux-arm64')
   })
 
-  it('shellcheck 는 다른 이름을 쓴다', () => {
+  it('os·arch 가 교차로 불규칙해도 맞춘다', () => {
+    const m = manifestFor('trivy')
+    if (m === undefined) throw new Error('매니페스트가 없다')
+    // trivy 는 macOS 쪽만 `ARM64`, 리눅스 x64 는 `64bit` 라고 쓴다.
+    expect(binaryUrl(m, { os: 'darwin', arch: 'arm64' })).toContain('macOS-ARM64')
+    expect(binaryUrl(m, { os: 'linux', arch: 'x64' })).toContain('Linux-64bit')
+  })
+
+  it('압축이면 형식과 찾을 이름을 같이 준다', () => {
     const m = manifestFor('shellcheck')
     if (m === undefined) throw new Error('매니페스트가 없다')
-    expect(binaryUrl(m, { os: 'darwin', arch: 'arm64' })).toContain('darwin.aarch64')
+    const a = resolveAsset(m, { os: 'darwin', arch: 'arm64' })
+    expect(a?.archive).toBe('tar.gz')
+    // 압축 안 경로는 적지 않는다 — 이름으로 찾는다.
+    expect(a?.binaryName).toBe('shellcheck')
   })
 
-  it('버전을 치환한다', () => {
-    const m = manifestFor('shellcheck')
+  it('단일 실행파일이면 압축 형식이 없다', () => {
+    const m = manifestFor('hadolint')
     if (m === undefined) throw new Error('매니페스트가 없다')
-    expect(binaryUrl(m, { os: 'linux', arch: 'x64' })).toContain(m.version)
+    expect(resolveAsset(m, { os: 'linux', arch: 'x64' })?.archive).toBeUndefined()
   })
 
-  it('템플릿이 없으면 만들지 않는다', () => {
+  it('지원하지 않는 플랫폼이면 만들지 않는다', () => {
+    const m = manifestFor('hadolint')
+    if (m === undefined) throw new Error('매니페스트가 없다')
+    expect(binaryUrl(m, { os: 'win32', arch: 'x64' })).toBeUndefined()
+  })
+
+  it('ephemeral 툴은 자산이 없다', () => {
     const m = manifestFor('ruff')
     if (m === undefined) throw new Error('매니페스트가 없다')
     expect(binaryUrl(m, { os: 'linux', arch: 'x64' })).toBeUndefined()
@@ -116,7 +189,7 @@ describe('실행 명령', () => {
   it('npx 는 버전을 붙인다', () => {
     const m = manifestFor('eslint')
     if (m === undefined) throw new Error('매니페스트가 없다')
-    expect(runCommandFor(m, '/cache')).toEqual({ command: 'npx', args: ['eslint@9.18.0'] })
+    expect(runCommandFor(m, '/cache')).toEqual({ command: 'npx', args: [`eslint@${m.version}`] })
   })
 
   it('uvx 는 `==` 를 쓴다', () => {

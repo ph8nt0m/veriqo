@@ -87,6 +87,14 @@ export type CommandSpec = {
    * 방어해야 한다 (research/04 §tools③ OpenGrep 항목과 같은 이유).
    */
   separator?: boolean
+  /**
+   * 파일 목록 대신 `.` 하나를 넘긴다.
+   *
+   * Trivy 처럼 **경로 인자를 하나만 받는** 스캐너가 있다. 변경 파일 목록을
+   * 그대로 넘기면 두 번째 파일부터 인자 오류가 난다. 리포 전체를 훑은 뒤
+   * `filterToChangedLines` 로 좁힌다 — 느리지만 틀리지는 않는다.
+   */
+  wholeRepo?: boolean
 }
 
 /**
@@ -104,6 +112,20 @@ export const COMMANDS: Readonly<Record<string, CommandSpec>> = {
   oxlint: { lead: ['--format=json'], separator: true },
   eslint: { lead: ['--format', 'json'], separator: true },
   'golangci-lint': { lead: ['run', '--out-format', 'json'], separator: false },
+  pylint: { lead: ['--output-format=json'], separator: true },
+  // **이 포맷 문자열은 `parseFlake8` 의 정규식과 한 쌍이다.** flake8 은 JSON
+  // 출력이 없어서 구분자를 우리가 정한다. 한쪽만 바꾸면 조용히 0개가 된다.
+  flake8: { lead: ['--format=%(path)s:%(row)d:%(col)d:%(code)s:%(text)s'], separator: true },
+  sqlfluff: { lead: ['lint', '--format', 'json'], separator: true },
+  stylelint: { lead: ['--formatter', 'json'], separator: true },
+  markdownlint: { lead: [], separator: true },
+  // actionlint 는 `--` 를 모른다.
+  actionlint: { lead: ['-format', '{{json .}}'], separator: false },
+  rubocop: { lead: ['--format', 'json'], separator: true },
+  'ast-grep': { lead: ['scan', '--json=compact'], separator: true },
+  trivy: { lead: ['fs', '--format', 'sarif', '--quiet'], wholeRepo: true },
+  opengrep: { lead: ['scan', '--sarif', '--quiet'], wholeRepo: true },
+  tflint: { lead: ['--format', 'sarif'], wholeRepo: true },
 }
 
 export type RunResult =
@@ -114,6 +136,13 @@ export type RunResult =
       durationMs: number
       /** 종료 코드. 린터는 문제를 찾으면 0 이 아니다 — 실패가 아니다 */
       exitCode: number
+      /**
+       * 툴이 문제를 보고했는데(비0 종료) 우리가 하나도 읽어내지 못했다.
+       *
+       * **"깨끗함"이 아니다.** 출력 포맷이 바뀌었거나 명령이 틀렸을 때 나는
+       * 신호다. 진단 0개와 구별하지 않으면 툴이 조용히 무력해진다.
+       */
+      unparsed?: true
     }
   | {
       ok: false
@@ -184,8 +213,9 @@ export async function executeTool(
   const args = [
     ...command.lead,
     ...plan.args,
-    ...(command.separator === true ? ['--'] : []),
-    ...plan.targets,
+    ...(command.wholeRepo === true
+      ? ['.']
+      : [...(command.separator === true ? ['--'] : []), ...plan.targets]),
   ]
 
   let stdout = ''
@@ -230,6 +260,14 @@ export async function executeTool(
   const diagnostics = parser(stdout, ctx)
   // 출력이 있는데 하나도 파싱되지 않았다면 형식이 바뀐 것일 수 있다.
   // 진단 0개(깨끗함)와 구별할 수 없으므로 여기서는 성공으로 둔다 —
-  // 대신 exitCode 를 함께 돌려 호출자가 판단할 수 있게 한다.
-  return { ok: true, toolId, diagnostics, durationMs: Date.now() - started, exitCode }
+  // 대신 **의심 표시**를 달아 호출자가 "깨끗함"으로 읽지 않게 한다.
+  const suspect = exitCode !== 0 && stdout.trim() !== '' && diagnostics.length === 0
+  return {
+    ok: true,
+    toolId,
+    diagnostics,
+    durationMs: Date.now() - started,
+    exitCode,
+    ...(suspect ? { unparsed: true } : {}),
+  }
 }

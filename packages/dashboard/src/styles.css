@@ -516,7 +516,9 @@ button {
   background: var(--card-hi);
 }
 
-.chip[aria-pressed='true'] {
+/* 눌림(toggle)과 선택됨(tab)은 다른 속성이다. 보이는 모양은 같아야 한다 */
+.chip[aria-pressed='true'],
+.chip[aria-selected='true'] {
   border-color: var(--fg-muted);
   background: var(--card-hi);
   color: var(--fg);

@@ -1,12 +1,12 @@
-import { chmod, mkdir, writeFile } from 'node:fs/promises'
 import { arch, platform } from 'node:os'
 import { join } from 'node:path'
 import {
-  binaryUrl,
   consentText,
+  installBinary,
   MANIFESTS,
   manifestFor,
   planProvision,
+  platformKey,
   type ToolManifest,
 } from '@veriqo/tools'
 import type { CommandIo } from './review-command.js'
@@ -66,14 +66,26 @@ export async function toolsCommand(flags: ToolsFlags, io: CommandIo): Promise<nu
 
   if (flags.install !== true) {
     io.stdout(`프로비저닝 가능한 툴 ${manifests.length}종. 캐시: ${cacheDir}`)
-    io.stdout('')
-    for (const m of manifests) {
-      const how = m.ephemeral ? `${m.runner} (설치 없음)` : '바이너리 다운로드'
-      io.stdout(`  ${m.id.padEnd(12)} ${m.version.padEnd(10)} ${how.padEnd(22)} ${m.what}`)
+    // 러너별로 묶는다. 목록이 길어서 한 줄씩 늘어놓으면 무엇이 설치를
+    // 요구하는지 한눈에 안 보인다.
+    for (const runner of ['npx', 'uvx', 'go', 'binary'] as const) {
+      const group = manifests.filter((m) => m.runner === runner)
+      if (group.length === 0) continue
+      io.stdout('')
+      io.stdout(
+        runner === 'binary'
+          ? `[binary] ${group.length}종 — 내려받아야 쓴다`
+          : `[${runner}] ${group.length}종 — 설치 없이 실행만 한다`,
+      )
+      for (const m of group) {
+        io.stdout(`  ${m.id.padEnd(20)} ${m.version.padEnd(10)} ${m.what}`)
+      }
     }
     io.stdout('')
     io.stdout('설치하려면 `veriqo tools --install --yes` 를 쓴다.')
     io.stdout('**이미 설치된 툴은 건드리지 않는다** — 프로젝트 버전이 더 정확하다.')
+    io.stdout('RuboCop·PHPStan·detekt 처럼 그 언어 패키지 매니저가 관리하는 툴은')
+    io.stdout('여기 없다 — 프로젝트가 쓰는 버전과 어긋나는 쪽이 더 나쁘다.')
     return 0
   }
 
@@ -100,45 +112,31 @@ export async function toolsCommand(flags: ToolsFlags, io: CommandIo): Promise<nu
     return 0
   }
 
-  await mkdir(cacheDir, { recursive: true })
   const plat = { os: platform(), arch: arch() }
-  let ok = 0
-  let failed = 0
-
-  for (const m of downloads) {
-    const url = binaryUrl(m, plat)
-    if (url === undefined) {
-      // **모르는 플랫폼을 추측하지 않는다.**
-      io.stderr(`${m.id}: ${plat.os}/${plat.arch} 용 URL 을 만들 수 없다 — 건너뛴다`)
-      failed += 1
-      continue
-    }
-    if (url.endsWith('.tar.xz') || url.endsWith('.tar.gz') || url.endsWith('.zip')) {
-      // 압축 해제는 별도 도구가 필요하다. **반쯤 받아 두고 성공이라 하지 않는다.**
-      io.stderr(`${m.id}: 압축 배포라 자동 설치를 지원하지 않는다 — ${url}`)
-      failed += 1
-      continue
-    }
-    try {
-      const res = await fetch(url)
-      if (!res.ok) {
-        io.stderr(`${m.id}: 내려받지 못했다 (HTTP ${res.status})`)
-        failed += 1
-        continue
-      }
-      const target = join(cacheDir, m.id)
-      await writeFile(target, Buffer.from(await res.arrayBuffer()))
-      await chmod(target, 0o755)
-      io.stdout(`${m.id} ${m.version} → ${target}`)
-      ok += 1
-    } catch (e) {
-      io.stderr(`${m.id}: ${e instanceof Error ? e.message : String(e)}`)
-      failed += 1
-    }
+  if (platformKey(plat.os, plat.arch) === undefined) {
+    // **추측해서 받으러 가지 않는다.** 404 를 우리 버그로 오해하게 된다.
+    io.stderr(`${plat.os}/${plat.arch} 는 지원 플랫폼이 아니다 — 바이너리를 받지 않는다`)
+    return 1
   }
 
-  io.stderr(`받음 ${ok}종${failed > 0 ? `, 실패 ${failed}종` : ''}`)
+  let ok = 0
+  const failures: string[] = []
+
+  for (const m of downloads) {
+    const r = await installBinary(m, plat, cacheDir)
+    if (r.ok) {
+      io.stdout(`${m.id} ${m.version} → ${r.path}`)
+      ok += 1
+      continue
+    }
+    io.stderr(`${m.id}: ${r.reason}`)
+    failures.push(m.id)
+  }
+
+  io.stderr(
+    `받음 ${ok}종${failures.length > 0 ? `, 실패 ${failures.length}종 (${failures.join(', ')})` : ''}`,
+  )
   // **하나라도 실패하면 0 을 돌려주지 않는다.** 스크립트가 성공으로 읽으면
   // 없는 툴을 있다고 가정하게 된다.
-  return failed > 0 ? 1 : 0
+  return failures.length > 0 ? 1 : 0
 }

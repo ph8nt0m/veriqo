@@ -17,6 +17,9 @@ import {
 
 const finding = (over: Partial<Finding> = {}): Finding => ({
   id: 'v1',
+  // `fingerprint` 는 `Finding` 의 필수 필드다 (ADR-0008 수락 판정이 쓴다).
+  // 벤치마크는 패치를 가로지르지 않으므로 값 자체는 중요하지 않다.
+  fingerprint: 'bench-fp',
   file: 'src/a.ts',
   lineStart: 10,
   lineEnd: 12,

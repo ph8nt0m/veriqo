@@ -41,7 +41,10 @@ describe('스택 저장', () => {
     const again = save({ layers: [{ number: 1, title: '다른 제목' }] })
     expect(again.saved).toBe(false)
     expect(again.reason).toContain('고정한다')
-    expect((findStack(db, 'snap1')?.layers[0] as { title: string }).title).toBe('L1')
+    // `?.` 뒤에 바로 `.title` 을 붙이면 stack 이 없을 때 TypeError 가 난다 —
+    // 단언 실패가 아니라 예외라서 무엇이 틀렸는지 안 보인다.
+    const kept = findStack(db, 'snap1')?.layers[0] as { title: string } | undefined
+    expect(kept?.title).toBe('L1')
   })
 
   it('합성이 정상 생성을 덮지 않는다 — 좋은 데이터를 잃으면 안 된다', () => {

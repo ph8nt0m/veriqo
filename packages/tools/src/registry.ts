@@ -12,7 +12,15 @@ import {
 /**
  * 정적분석 툴 레지스트리 (ADR-0005 · research/04 §tools).
  *
- * 1차 15종. 전체 60+ 는 P16 이다.
+ * **여기 있는 툴은 전부 실행 가능해야 한다.** `execute.ts` 의 `COMMANDS` 와
+ * `parse.ts` 의 `PARSERS` 에 짝이 있어야 한다는 뜻이다 — 한때 16종 중 8종이
+ * 레지스트리에만 있고 실행 방법이 없어서, 계획 단계는 통과하고 실행에서
+ * "실행 방법이 정의되지 않았다" 로 죽었다. `registry.test.ts` 가 이것을 막는다.
+ *
+ * 프로비저닝 매니페스트(`provision.ts`)와도 별개다. 매니페스트에는 있지만
+ * 여기 없는 툴이 있다 — zizmor 가 그렇다. SARIF 를 내지만 `logicalLocations`
+ * 만 써서 줄 번호가 없다(실측). 줄에 못 붙이는 진단은 우리 파이프라인에서
+ * 쓸 데가 없으므로, 받아 둘 수는 있어도 리뷰에서 돌리지는 않는다.
  *
  * 각 항목이 답해야 하는 질문:
  * - 이 툴은 **어떤 확장자**를 이해하나 (변경 파일에 없으면 아예 호출하지 않는다)
@@ -208,6 +216,56 @@ export const TOOLS: readonly ToolSpec[] = [
     displayName: 'SQLFluff',
     extensions: ['.sql'],
     configFiles: ['.sqlfluff', 'setup.cfg', 'pyproject.toml'],
+    profileArgs: {
+      // **dialect 가 없으면 SQLFluff 는 아예 실행되지 않는다.** 설정이 있으면
+      // 거기 적혀 있으므로 이 값은 쓰이지 않는다 (`skip.ts` 가 그렇게 건넨다).
+      chill: ['--dialect', 'ansi'],
+      assertive: ['--dialect', 'ansi'],
+    },
+  },
+  {
+    id: 'stylelint',
+    displayName: 'Stylelint',
+    extensions: ['.css', '.scss', '.sass', '.less'],
+    configFiles: [
+      '.stylelintrc',
+      '.stylelintrc.json',
+      '.stylelintrc.yaml',
+      '.stylelintrc.yml',
+      '.stylelintrc.js',
+      '.stylelintrc.cjs',
+      'stylelint.config.js',
+      'stylelint.config.cjs',
+      'stylelint.config.mjs',
+    ],
+    // **설정 없이는 돌지 않는다.** stylelint 는 기본 룰 셋이 없어서 설정이
+    // 없으면 "No configuration provided" 로 끝난다 — ast-grep 과 같은 이유다.
+    requiredProjectFiles: [
+      '.stylelintrc',
+      '.stylelintrc.json',
+      '.stylelintrc.yaml',
+      '.stylelintrc.yml',
+      '.stylelintrc.js',
+      '.stylelintrc.cjs',
+      'stylelint.config.js',
+      'stylelint.config.cjs',
+      'stylelint.config.mjs',
+    ],
+  },
+  {
+    id: 'actionlint',
+    displayName: 'actionlint',
+    // 워크플로 파일만 본다. 경로 제한은 `FILENAME_RULES` 가 아니라 아래
+    // `matchesTool` 의 디렉터리 규칙이 건다 — `.yml` 전부를 넘기면
+    // actionlint 가 "워크플로가 아니다" 로 에러를 낸다.
+    extensions: ['.yml', '.yaml'],
+    configFiles: ['.github/actionlint.yaml', '.github/actionlint.yml'],
+  },
+  {
+    id: 'tflint',
+    displayName: 'TFLint',
+    extensions: ['.tf', '.tfvars'],
+    configFiles: ['.tflint.hcl'],
   },
   {
     id: 'trivy',
@@ -310,8 +368,21 @@ export function toolById(id: string): ToolSpec | undefined {
   return TOOLS.find((t) => t.id === id)
 }
 
+/**
+ * 툴이 **경로**로 대상을 가리는 경우.
+ *
+ * 확장자만으로는 부족한 툴이 있다. actionlint 에 아무 `.yml` 이나 넘기면
+ * "워크플로 파일이 아니다" 로 에러가 나고, 그 에러 때문에 진짜 워크플로
+ * 진단까지 같이 사라진다.
+ */
+const PATH_RULES: Readonly<Record<string, RegExp>> = {
+  actionlint: /(^|\/)\.github\/workflows\/[^/]+\.ya?ml$/i,
+}
+
 /** 이 경로가 이 툴의 대상인가 */
 export function matchesTool(path: string, tool: ToolSpec): boolean {
+  const pathRule = PATH_RULES[tool.id]
+  if (pathRule !== undefined) return pathRule.test(path)
   const name = path.split('/').pop() ?? path
   const lower = name.toLowerCase()
   const dot = lower.lastIndexOf('.')

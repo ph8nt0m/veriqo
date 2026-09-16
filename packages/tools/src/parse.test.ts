@@ -317,9 +317,29 @@ describe('파서 견고성', () => {
   })
 
   it('실행 대상 툴에 파서가 있다', () => {
-    for (const id of ['biome', 'ruff', 'shellcheck', 'hadolint', 'yamllint', 'oxlint', 'eslint']) {
+    for (const id of [
+      'biome',
+      'ruff',
+      'shellcheck',
+      'hadolint',
+      'yamllint',
+      'oxlint',
+      'eslint',
+      'pylint',
+      'flake8',
+      'sqlfluff',
+      'stylelint',
+      'markdownlint',
+      'actionlint',
+      'rubocop',
+      'trivy',
+      'tflint',
+    ]) {
       expect(hasParser(id), id).toBe(true)
     }
-    expect(hasParser('rubocop')).toBe(false)
+    // 매니페스트에는 있지만 리뷰에서 돌리지 않는 툴. zizmor 는 SARIF 에
+    // 줄 번호를 주지 않아 레지스트리에 넣지 않았다 (실측).
+    expect(hasParser('zizmor')).toBe(false)
+    expect(hasParser('semgrep')).toBe(false)
   })
 })

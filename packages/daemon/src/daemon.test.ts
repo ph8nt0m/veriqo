@@ -1264,12 +1264,12 @@ describe('PR URL', () => {
 
 describe('blame 파싱', () => {
   const porcelain = [
-    'a'.repeat(40) + ' 1 12 1',
+    `${'a'.repeat(40)} 1 12 1`,
     'author Dongjun',
     'author-time 1700000000',
     'summary 세션 검증 추가',
     '\tconst x = 1',
-    'b'.repeat(40) + ' 2 13 1',
+    `${'b'.repeat(40)} 2 13 1`,
     'author Someone Else',
     'author-time 1700000100',
     '\tconst y = 2',
@@ -1297,7 +1297,7 @@ describe('blame 파싱', () => {
   })
 
   it('탭 줄이 없으면 아무것도 만들지 않는다 — 불완전한 블록을 지어내지 않는다', () => {
-    expect(parseBlame('a'.repeat(40) + ' 1 1 1\nauthor X')).toEqual([])
+    expect(parseBlame(`${'a'.repeat(40)} 1 1 1\nauthor X`)).toEqual([])
   })
 })
 

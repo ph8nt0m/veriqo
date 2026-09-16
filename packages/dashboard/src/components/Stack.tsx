@@ -92,8 +92,10 @@ export function Stack({
             type="button"
             role="tab"
             className="chip"
+            // **`aria-pressed` 를 같이 쓰지 않는다.** tab 롤이 지원하지 않는
+            // 속성이라 스크린리더가 "선택됨"과 "눌림"을 둘 다 읽는다.
+            // 선택 표시 CSS 는 `.chip[aria-selected='true']` 가 맡는다.
             aria-selected={view === v}
-            aria-pressed={view === v}
             onClick={() => setView(v)}
           >
             {VIEW_LABEL[v]}

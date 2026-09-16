@@ -143,7 +143,8 @@ export function search(input: SearchInput): SearchResult {
 
 /** 부분 일치. **대소문자만 무시한다** — 퍼지 매칭은 엉뚱한 것을 위로 올린다 */
 function match(q: string, ...fields: Array<string | undefined>): boolean {
-  return fields.some((f) => f !== undefined && f.toLowerCase().includes(q))
+  // `=== true` 가 필요하다. `f?.…includes(q)` 는 f 가 없으면 undefined 다.
+  return fields.some((f) => f?.toLowerCase().includes(q) === true)
 }
 
 /** 소스별로 묶는다. 화면이 섹션으로 나뉜다 */

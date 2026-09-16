@@ -5,6 +5,7 @@ import { LINE_SLACK, overlaps, reasonMatches, scoreCase } from './score.ts'
 
 const finding = (over: Partial<Finding> = {}): Finding => ({
   id: 'x'.repeat(32),
+  fingerprint: 'bench-fp',
   file: 'src/a.ts',
   lineStart: 10,
   lineEnd: 12,

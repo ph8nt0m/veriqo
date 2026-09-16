@@ -177,7 +177,16 @@ describe('실행', () => {
   })
 
   it('실행 방법이 없는 툴은 실패한다', async () => {
-    const r = await executeTool(plan('rubocop', ['a.rb']), { repoRoot: await realRepo() })
+    // 레지스트리의 모든 툴에는 명령이 있다(`registry.test.ts` 가 강제한다).
+    // 그래서 여기서는 레지스트리에 없는 id 를 직접 만들어 확인한다 —
+    // 표가 어긋났을 때 조용히 진단 0개가 되지 않는다는 것이 요점이다.
+    const ghost: Extract<ToolPlan, { run: true }> = {
+      run: true,
+      tool: { id: 'zizmor', displayName: 'zizmor', extensions: ['.yml'], configFiles: [] },
+      targets: ['.github/workflows/a.yml'],
+      args: [],
+    }
+    const r = await executeTool(ghost, { repoRoot: await realRepo() })
     expect(r.ok).toBe(false)
     if (!r.ok) expect(r.error).toContain('실행 방법')
   })
@@ -217,12 +226,25 @@ describe('명령 구성', () => {
     }
   })
 
-  it('모든 명령이 JSON·parsable 출력을 요구한다', () => {
+  it('모든 명령이 기계가 읽는 출력을 요구한다', () => {
     // 사람이 읽는 출력은 파싱이 취약하고 버전마다 바뀐다.
+    //
+    // **예외를 목록으로 적는다.** 정규식을 느슨하게 고치면 앞으로 아무 툴이나
+    // 사람용 출력으로 들어와도 통과한다. 두 툴은 실측으로 확인한 예외다:
+    // - flake8: JSON 출력이 없다. 플러그인을 깔아야 생긴다
+    // - markdownlint-cli2: JSON 포매터가 별도 패키지고 설정 파일을 요구한다
+    const humanReadableOk = new Set(['flake8', 'markdownlint'])
     for (const [id, c] of Object.entries(COMMANDS)) {
+      if (humanReadableOk.has(id)) continue
       const joined = c.lead.join(' ')
-      expect(/json|parsable/.test(joined), `${id}: ${joined}`).toBe(true)
+      expect(/json|parsable|sarif/.test(joined), `${id}: ${joined}`).toBe(true)
     }
+  })
+
+  it('사람용 출력을 쓰는 툴은 포맷을 우리가 고정한다', () => {
+    // flake8 은 구분자를 우리가 정한다. 이 문자열이 `parseFlake8` 의 정규식과
+    // 한 쌍이다 — 한쪽만 바뀌면 조용히 진단 0개가 된다.
+    expect(COMMANDS.flake8?.lead.join(' ')).toContain('%(path)s:%(row)d:%(col)d:%(code)s:%(text)s')
   })
 
   it('레지스트리에 있는 툴만 명령을 가진다', () => {
