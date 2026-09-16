@@ -7,6 +7,7 @@ import type { FileDiff } from '../diff/parse.js'
 import type { Finding } from '../finding.js'
 import type { PrSnapshot } from '../watch/gating.js'
 import { buildAnchorIndex, resolveAnchor } from './anchor.js'
+import { maskCredentials } from './app-auth.js'
 import { parseQueueRef, QUEUE_PREFIX, type QueuedGroup } from './merge-queue.js'
 import { buildSuggestion } from './patch.js'
 import { FINDING_MARKER, readMarker, renderInlineComment, WALKTHROUGH_MARKER } from './render.js'
@@ -43,6 +44,16 @@ export type GithubOptions = {
   promptForAiAgents?: boolean
   /** `gh` 대신 쓸 실행 파일. 테스트에서 가짜로 바꾼다 */
   executable?: string
+  /**
+   * GitHub App 설치 토큰 공급자 (ADR-0013 개정).
+   *
+   * 주면 **쓰기가 App 명의로** 올라간다. 안 주면 예전처럼 사용자의 `gh`
+   * 로그인으로 올라간다 — 조용히 바뀌지 않는다.
+   *
+   * `gh` 를 그대로 쓰고 `GH_TOKEN` 만 환경으로 넘긴다. 호출을 전부 다시 쓰지
+   * 않아도 되고, `gh` 가 인자 조립·레이트리밋·재시도를 계속 맡는다.
+   */
+  appToken?: () => Promise<string>
   onLog?: (line: string) => void
 }
 
@@ -84,9 +95,12 @@ export class GithubAdapter implements ScmAdapter {
 
   private async run(args: readonly string[]): Promise<string> {
     try {
+      const token = await this.opts.appToken?.()
       const { stdout } = await exec(this.gh, [...args], {
         maxBuffer: 64 * 1024 * 1024,
         shell: false,
+        // **토큰은 환경으로만 넘긴다.** 인자로 넘기면 `ps` 에 보인다.
+        ...(token !== undefined ? { env: { ...process.env, GH_TOKEN: token } } : {}),
       })
       return stdout
     } catch (e) {
@@ -101,10 +115,10 @@ export class GithubAdapter implements ScmAdapter {
           '',
         )
       }
-      throw new GithubError(
-        `gh ${args[0] ?? ''} 실패: ${(err.stderr ?? err.message ?? '').split('\n')[0] ?? ''}`,
-        err.stderr ?? '',
-      )
+      // **오류 본문을 그대로 싣지 않는다.** 토큰이 섞여 나가면 로그에 남고,
+      // 한 번 샌 토큰은 회수할 수 없다.
+      const first = maskCredentials((err.stderr ?? err.message ?? '').split('\n')[0] ?? '')
+      throw new GithubError(`gh ${args[0] ?? ''} 실패: ${first}`, maskCredentials(err.stderr ?? ''))
     }
   }
 

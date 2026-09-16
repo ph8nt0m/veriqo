@@ -254,6 +254,15 @@ export {
   resolveAnchor,
 } from './scm/anchor.js'
 export {
+  type AppCredentials,
+  type AppToken,
+  AppTokenSource,
+  appCredentialsFrom,
+  appJwt,
+  fetchInstallationToken,
+  maskCredentials,
+} from './scm/app-auth.js'
+export {
   CODEOWNERS_PATHS,
   matchesPattern,
   type OwnerRule,

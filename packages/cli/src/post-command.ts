@@ -13,6 +13,8 @@ import {
 } from '@veriqo/checks'
 import { formatIssue, loadConfig } from '@veriqo/config'
 import {
+  AppTokenSource,
+  appCredentialsFrom,
   applySummary,
   autoApplyLabels,
   autoAssignReviewers,
@@ -126,9 +128,20 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
   const config = await loadConfig({ repoRoot: root })
   for (const issue of config.issues) io.stderr(`설정: ${formatIssue(issue)}`)
 
+  /**
+   * GitHub App 명의로 쓸지 (ADR-0013 개정).
+   *
+   * 환경변수 셋이 다 있을 때만 켠다. **조용히 바뀌지 않는다** — 봇 명의로
+   * 올라간다고 믿는데 사용자 명의로 올라가면 이 기능을 넣은 이유가 없어진다.
+   */
+  const appCreds = appCredentialsFrom(process.env)
+  const appTokens = appCreds === undefined ? undefined : new AppTokenSource(appCreds)
+  if (appTokens !== undefined) io.stderr('GitHub App 명의로 게시한다')
+
   const gh = new GithubAdapter({
     repoRoot: root,
     ...(flags.dryRun === true ? { dryRun: true } : {}),
+    ...(appTokens !== undefined ? { appToken: () => appTokens.token() } : {}),
     onLog: (l) => io.stderr(`게시: ${l}`),
   })
 

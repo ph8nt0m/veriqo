@@ -106,7 +106,16 @@ export function renderInlineComment(f: Finding, opts: RenderCommentOptions = {})
 
   out.push(
     '',
-    `<sub>${f.provenance.dimension} · ${f.verdict} · 확신 ${Math.round(f.confidence * 100)}%</sub>`,
+    /**
+     * **누가 썼는지 밝힌다.**
+     *
+     * Veriqo 는 이미 인증된 `gh` 를 부르므로 코멘트가 **사용자 계정**으로
+     * 올라간다 (ADR-0013 — 토큰을 다루지 않는 대가다). 워크스루에는
+     * `## Veriqo 리뷰` 가 있지만 인라인 코멘트에는 아무 표시가 없어서,
+     * 동료가 보면 사람이 직접 쓴 지적으로 읽는다. 그것은 오해를 만들고,
+     * 오해는 이 도구가 만들어서는 안 되는 종류다.
+     */
+    `<sub>🐇 Veriqo · ${f.provenance.dimension} · ${f.verdict} · 확신 ${Math.round(f.confidence * 100)}%</sub>`,
     '',
     findingMarker(f.id),
   )

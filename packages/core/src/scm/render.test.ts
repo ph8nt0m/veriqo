@@ -205,3 +205,21 @@ describe('표시 정렬', () => {
     expect(sorted.map((f) => f.id)).toEqual(['2', '3', '1'])
   })
 })
+
+describe('누가 썼는지 밝힌다', () => {
+  /**
+   * Veriqo 는 이미 인증된 `gh` 를 부르므로 코멘트가 **사용자 계정**으로
+   * 올라간다 (ADR-0013). 워크스루에는 `## Veriqo 리뷰` 가 있지만 인라인
+   * 코멘트에는 표시가 없어서 동료가 사람이 쓴 지적으로 읽었다.
+   */
+  it('인라인 코멘트에 Veriqo 표시가 있다', () => {
+    const body = renderInlineComment(finding())
+    expect(body).toContain('Veriqo')
+  })
+
+  it('워크스루에도 있다', () => {
+    expect(
+      renderWalkthrough({ reviewKey: 'k', findings: [], files: [], excludedCount: 0 }),
+    ).toContain('Veriqo')
+  })
+})
