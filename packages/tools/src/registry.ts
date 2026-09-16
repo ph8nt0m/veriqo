@@ -129,9 +129,11 @@ export const TOOLS: readonly ToolSpec[] = [
     configFiles: ['ruff.toml', '.ruff.toml', 'pyproject.toml'],
     profileArgs: {
       // research/04 §tools④ 의 룰 집합을 그대로 옮긴다.
-      chill: ['--select=F,B,S,BLE,T10,EXE,RUF,PLE,A'],
+      // `E4,E7,E9` 는 조사표의 "선택된 pycodestyle error" 다 — ruff 가 기본으로
+      // 켜는 pycodestyle 하위집합이고, 나머지 `E`(줄 길이·공백)는 포매터의 일이다.
+      chill: ['--select=F,B,S,BLE,T10,EXE,RUF,PLE,A,E4,E7,E9'],
       assertive: [
-        '--select=F,B,S,BLE,T10,EXE,RUF,PLE,A,ANN,ASYNC,FBT,C4,DTZ,DJ,ISC,LOG,G,PIE,PT,FLY,UP,PLR,SIM,PERF,RET,ARG,TRY,PLW',
+        '--select=F,B,S,BLE,T10,EXE,RUF,PLE,A,E4,E7,E9,ANN,ASYNC,FBT,C4,DTZ,DJ,ISC,LOG,G,PIE,PT,FLY,UP,PLR,SIM,PERF,RET,ARG,TRY,PLW',
       ],
     },
   },

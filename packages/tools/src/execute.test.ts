@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { availableRunners, COMMANDS, executeTool, resolveRunner } from './execute.js'
 import { PARSERS } from './parse.js'
+import type { Profile } from './registry.js'
 import { toolById } from './registry.js'
 import type { ToolPlan } from './skip.js'
 
@@ -17,11 +18,15 @@ const plan = (
   id: string,
   targets: string[],
   args: string[] = [],
+  profile: Profile = 'assertive',
 ): Extract<ToolPlan, { run: true }> => ({
   run: true,
   tool: spec(id),
   targets,
   args,
+  // 기본을 assertive 로 둔다 — chill 이 기본이면 프로파일 필터가 조용히
+  // 진단을 지워서, 파서를 고쳤는지 필터가 먹었는지 구별되지 않는다.
+  profile,
 })
 
 /** 지정한 출력을 내고 지정한 코드로 끝나는 가짜 툴 */
@@ -185,6 +190,7 @@ describe('실행', () => {
       tool: { id: 'zizmor', displayName: 'zizmor', extensions: ['.yml'], configFiles: [] },
       targets: ['.github/workflows/a.yml'],
       args: [],
+      profile: 'assertive',
     }
     const r = await executeTool(ghost, { repoRoot: await realRepo() })
     expect(r.ok).toBe(false)

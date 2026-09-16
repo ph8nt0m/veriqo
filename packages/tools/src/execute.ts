@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { Diagnostic } from './diagnostics.js'
 import { PARSERS, type ParseContext } from './parse.js'
+import { applyProfile } from './profile.js'
 import type { ToolPlan } from './skip.js'
 
 const exec = promisify(execFile)
@@ -143,6 +144,13 @@ export type RunResult =
        * 신호다. 진단 0개와 구별하지 않으면 툴이 조용히 무력해진다.
        */
       unparsed?: true
+      /**
+       * 프로파일 규칙이 걸러낸 진단 수.
+       *
+       * **0개와 구별해 보여 준다.** 툴이 조용한 이유가 "깨끗해서"인지
+       * "chill 이라서"인지 모르면 사용자는 툴이 안 도는 줄 안다.
+       */
+      profileDropped?: number
     }
   | {
       ok: false
@@ -257,17 +265,22 @@ export async function executeTool(
     cwd,
     ...(aliases.length > 0 ? { repoRootAliases: aliases } : {}),
   }
-  const diagnostics = parser(stdout, ctx)
+  const parsed = parser(stdout, ctx)
+  // **프로파일 필터는 파싱 뒤다.** 툴이 CLI 로 룰 선택을 지원하면 `plan.args`
+  // 가 이미 줄여 놨고, 여기는 CLI 로 표현할 수 없는 것만 맡는다.
+  const { kept: diagnostics, dropped } = applyProfile(toolId, plan.profile, parsed)
   // 출력이 있는데 하나도 파싱되지 않았다면 형식이 바뀐 것일 수 있다.
   // 진단 0개(깨끗함)와 구별할 수 없으므로 여기서는 성공으로 둔다 —
   // 대신 **의심 표시**를 달아 호출자가 "깨끗함"으로 읽지 않게 한다.
-  const suspect = exitCode !== 0 && stdout.trim() !== '' && diagnostics.length === 0
+  // 프로파일이 전부 걸러낸 경우는 의심이 아니다 — 우리가 의도한 것이다.
+  const suspect = exitCode !== 0 && stdout.trim() !== '' && parsed.length === 0
   return {
     ok: true,
     toolId,
     diagnostics,
     durationMs: Date.now() - started,
     exitCode,
+    ...(dropped > 0 ? { profileDropped: dropped } : {}),
     ...(suspect ? { unparsed: true } : {}),
   }
 }

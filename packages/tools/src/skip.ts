@@ -35,6 +35,14 @@ export type ToolPlan =
       configPath?: string
       /** 설정이 없을 때 쓸 인자 */
       args: readonly string[]
+      /**
+       * 이 실행의 프로파일.
+       *
+       * 인자로 표현되지 않는 룰 필터가 **실행 뒤에** 적용된다
+       * (`profile.ts`). 계획에 실어 두지 않으면 실행 단계가 프로파일을
+       * 알 수 없어서, 조사표의 절반(출력 필터)이 구현되지 않는다.
+       */
+      profile: Profile
     }
   | { run: false; tool: ToolSpec; reason: SkipReason }
 
@@ -110,6 +118,7 @@ export function planTool(tool: ToolSpec, input: PlanInput): ToolPlan {
     ...(configPath !== undefined ? { configPath } : {}),
     // 설정이 있으면 그대로 쓰므로 profile 인자를 얹지 않는다.
     args: configPath !== undefined ? [] : (tool.profileArgs?.[input.profile] ?? []),
+    profile: input.profile,
   }
 }
 

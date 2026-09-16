@@ -199,8 +199,19 @@ export async function runStaticAnalysis(opts: AnalyzeOptions): Promise<StaticAna
         }
         result.ran.push(r.toolId)
         collected.push(...r.diagnostics)
+        // **왜 조용한지 같이 말한다.** 진단 0개가 "깨끗해서"인지 "chill 이
+        // 걸러서"인지 "출력을 못 읽어서"인지 구별되지 않으면, 사용자는 툴이
+        // 안 도는 줄 안다.
+        const why = [
+          r.profileDropped !== undefined
+            ? `${p.profile} 가 ${r.profileDropped}개 걸렀다`
+            : undefined,
+          r.unparsed === true ? '출력을 읽지 못했다 — 형식이 바뀌었을 수 있다' : undefined,
+        ].filter((x) => x !== undefined)
         opts.onProgress?.(
-          `${p.tool.displayName}: 진단 ${r.diagnostics.length}개 (${r.durationMs}ms)`,
+          `${p.tool.displayName}: 진단 ${r.diagnostics.length}개 (${r.durationMs}ms)${
+            why.length > 0 ? ` · ${why.join(' · ')}` : ''
+          }`,
         )
       }),
     ),

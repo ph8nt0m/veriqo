@@ -75,6 +75,13 @@ export {
   parseYamllint,
 } from './parse.js'
 export {
+  applyProfile,
+  type FilterResult as ProfileFilterResult,
+  PROFILE_RULES,
+  type ProfileRules,
+  type RuleFilter,
+} from './profile.js'
+export {
   type ArchiveKind,
   type Availability,
   binaryUrl,
