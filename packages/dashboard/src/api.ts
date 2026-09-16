@@ -120,6 +120,10 @@ export class Client {
     return await this.write(`/api/orgs/${encodeURIComponent(org)}/remove`, {})
   }
 
+  async config(repoId: string): Promise<import('./types').ConfigResponse> {
+    return await this.json(`/api/repos/${encodeURIComponent(repoId)}/config`)
+  }
+
   async stack(snapshotId: string): Promise<import('./types').StackResponse> {
     return await this.json(`/api/stacks/${encodeURIComponent(snapshotId)}`)
   }

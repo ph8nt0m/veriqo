@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { serve } from '@hono/node-server'
-import { loadConfig } from '@veriqo/config'
+import { configPreview, formatWithProvenance, loadConfig } from '@veriqo/config'
 import {
   applyFilter,
   type Finding,
@@ -533,6 +533,35 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
       // 삭제된 파일이거나 아직 커밋 안 된 상태다. **조용히 빈 배열을 주지
       // 않는다** — 빈 파일과 없는 파일은 다르다.
       return c.json({ error: `\`${rel}\` 를 읽지 못했다 — 삭제됐거나 브랜치가 다르다` }, 404)
+    }
+  })
+
+  /**
+   * 설정 + 라이브 Preview (ADR-0020).
+   *
+   * **값이 아니라 결과를 보여준다.** 사용자가 키를 바꾸고도 무엇이 달라지는지
+   * 모르는 것이 설정 화면의 흔한 실패다.
+   */
+  app.get('/api/repos/:repoId{.+}/config', async (c) => {
+    const repoId = decodeURIComponent(c.req.param('repoId'))
+    const row = findRepo(db, repoId)
+    if (row?.path === undefined || row.path === null) {
+      return c.json({ error: '이 리포의 로컬 경로를 모른다' }, 404)
+    }
+    try {
+      const loaded = await loadConfig({ repoRoot: row.path })
+      return c.json({
+        yaml: formatWithProvenance(loaded.config, loaded.provenance),
+        preview: configPreview({ config: loaded.config }),
+        // **설정 파일이 없는 것도 정상이다.** 그때는 전부 기본값이고,
+        // 그 사실을 화면이 말해야 한다.
+        files: loaded.files.map((f) => f.path),
+      })
+    } catch (e) {
+      return c.json(
+        { error: `설정을 읽지 못했다: ${e instanceof Error ? e.message : String(e)}` },
+        500,
+      )
     }
   })
 

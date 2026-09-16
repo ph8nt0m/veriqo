@@ -2,6 +2,7 @@ import type { JSX } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, Client, type FilterQuery } from './api'
 import { Banner } from './components/Banner'
+import { Config } from './components/Config'
 import { Detail } from './components/Detail'
 import { Empty } from './components/Empty'
 import { Filters } from './components/Filters'
@@ -12,12 +13,14 @@ import { Orgs } from './components/Orgs'
 import { Palette } from './components/Palette'
 import { Readiness } from './components/Readiness'
 import { Runs } from './components/Runs'
+import { Search } from './components/Search'
 import { Stack } from './components/Stack'
 import { Triage } from './components/Triage'
 import { type Command, resolveKey } from './keys'
 import { parseHash, type Route, sameRoute, toHash } from './route'
 import { flatten, move } from './select'
 import type {
+  ConfigResponse,
   LearningFilter,
   LearningsResponse,
   OrgsResponse,
@@ -60,9 +63,11 @@ export function App(): JSX.Element {
     sourcePrs: [],
   })
   const [learningFilter, setLearningFilter] = useState<LearningFilter>({})
+  const [config, setConfig] = useState<ConfigResponse | undefined>(undefined)
   const [stack, setStack] = useState<StackResponse | undefined>(undefined)
   const [showStack, setShowStack] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [searchOpen, setSearchOpen] = useState(false)
   const [unified, setUnified] = useState(true)
   const [leftRail, setLeftRail] = useState(true)
   const [rightPanel, setRightPanel] = useState(true)
@@ -249,6 +254,8 @@ export function App(): JSX.Element {
   detailRef.current = detail
   const paletteRef = useRef(paletteOpen)
   paletteRef.current = paletteOpen
+  const searchRef = useRef(searchOpen)
+  searchRef.current = searchOpen
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       const target = e.target as HTMLElement | null
@@ -291,7 +298,7 @@ export function App(): JSX.Element {
           break
         }
         case 'search':
-          setPaletteOpen(true)
+          setSearchOpen(true)
           break
         case 'nextLayer':
         case 'prevLayer':
@@ -317,7 +324,12 @@ export function App(): JSX.Element {
           break
         }
         case 'close': {
-          // 팔레트가 열려 있으면 그것부터 닫는다 — 가장 위에 있는 것이 먼저다.
+          // 위에 떠 있는 것부터 닫는다. 아래 것까지 한꺼번에 닫으면 사용자가
+          // 보던 화면이 두 단계 뒤로 간다.
+          if (searchRef.current) {
+            setSearchOpen(false)
+            break
+          }
           if (paletteRef.current) {
             setPaletteOpen(false)
             break
@@ -410,6 +422,25 @@ export function App(): JSX.Element {
     }
   }, [fail, repoId, learningFilter])
 
+  // 설정도 폴링하지 않는다 — 파일이 바뀌어야 바뀐다.
+  useEffect(() => {
+    if (!showSettings || repoId === undefined) return
+    let live = true
+    void client
+      .config(repoId)
+      .then((c) => {
+        if (live) setConfig(c)
+      })
+      .catch(() => {
+        // 로컬 경로를 모르는 리포가 있다. **오류 배너를 띄우지 않는다** —
+        // 설정을 못 읽는 것은 화면 전체의 실패가 아니다.
+        if (live) setConfig(undefined)
+      })
+    return () => {
+      live = false
+    }
+  }, [showSettings, repoId])
+
   // learnings 는 **폴링하지 않는다.** 조직 감시와 달리 시간이 지난다고 바뀌지
   // 않는다 — 우리가 쓰거나 사용자가 고칠 때만 바뀐다.
   useEffect(() => {
@@ -474,7 +505,18 @@ export function App(): JSX.Element {
   const hideLeft = focus || !leftRail
   const hideRight = focus || !rightPanel
 
+  const searchSources = useMemo(
+    () => ({
+      findings: entries.map((e) => e.finding),
+      stack,
+      learnings: learnings.learnings,
+      runs: reviews,
+    }),
+    [entries, stack, learnings.learnings, reviews],
+  )
+
   const runCommand = (cmd: Command): void => {
+    if (cmd === 'search') setSearchOpen(true)
     if (cmd === 'toggleUnified') setUnified((v) => !v)
     if (cmd === 'toggleLeftRail') setLeftRail((v) => !v)
     if (cmd === 'toggleRightPanel') setRightPanel((v) => !v)
@@ -492,6 +534,19 @@ export function App(): JSX.Element {
   return (
     <div className={`app${focus ? ' focus' : ''}${unified ? '' : ' split'}`}>
       <Palette open={paletteOpen} onRun={runCommand} onClose={() => setPaletteOpen(false)} />
+      <Search
+        open={searchOpen}
+        sources={searchSources}
+        onPick={(hit) => {
+          // **찾은 것으로 실제로 데려간다.** 검색이 목록만 보여주고 끝나면
+          // 사용자가 스크롤해서 다시 찾아야 한다.
+          if (hit.source === 'findings') setRouteAndHash({ ...routeRef.current, findingId: hit.id })
+          if (hit.source === 'runs') setRouteAndHash({ reviewId: Number(hit.id) })
+          if (hit.source === 'layers' || hit.source === 'files') setShowStack(true)
+          if (hit.source === 'learnings') setShowSettings(true)
+        }}
+        onClose={() => setSearchOpen(false)}
+      />
       <Header
         repos={repos}
         repoId={repoId}
@@ -534,6 +589,8 @@ export function App(): JSX.Element {
               onRemove={(org) => void orgAction(() => client.removeOrg(org))}
             />
           )}
+
+          {showSettings && config !== undefined && <Config data={config} />}
 
           {showSettings && (
             <Learnings

@@ -1310,3 +1310,71 @@ button {
 .app.focus .kbd-hints {
   display: none;
 }
+
+.search-source {
+  font-size: var(--t-meta);
+  color: var(--fg-muted);
+  font-family: var(--font-mono);
+  padding: var(--s2) var(--s2) var(--s1);
+  border-top: 1px solid var(--border);
+  margin-top: var(--s1);
+}
+
+/* 설정 라이브 Preview (ADR-0020) */
+.config {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  padding: var(--s3);
+  margin-bottom: var(--s4);
+}
+
+.preview-rows {
+  display: flex;
+  flex-direction: column;
+  margin: var(--s2) 0;
+}
+
+.preview-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s3);
+  padding: var(--s1) 0;
+  border-top: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.preview-row.warn {
+  border-left: 2px solid var(--warn);
+  padding-left: var(--s2);
+}
+
+.preview-label {
+  font-family: var(--font-mono);
+  font-size: var(--t-meta);
+  color: var(--fg-muted);
+  min-width: 160px;
+}
+
+.preview-value {
+  font-family: var(--font-mono);
+  font-size: var(--t-meta);
+  color: var(--fg);
+  min-width: 120px;
+}
+
+.preview-effect {
+  font-size: var(--t-meta);
+  color: var(--fg-muted);
+  flex: 1;
+}
+
+.preview-row.warn .preview-effect {
+  color: var(--warn);
+}
+
+.preview-block {
+  margin-top: var(--s3);
+  padding-top: var(--s2);
+  border-top: 1px solid var(--border);
+}

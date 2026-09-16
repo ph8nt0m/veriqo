@@ -45,6 +45,13 @@ export {
   resolveInheritanceChain,
 } from './merge.js'
 export {
+  type ConfigPreview,
+  configPreview,
+  type PreviewInput,
+  type PreviewRow,
+  searchConfigKeys,
+} from './preview.js'
+export {
   type ConfigIssue,
   formatIssue,
   rawSchema,

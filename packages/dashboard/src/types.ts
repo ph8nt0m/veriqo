@@ -97,6 +97,27 @@ export type OrgsResponse = {
   running: string[]
 }
 
+/** 설정 라이브 Preview (ADR-0020) */
+export type PreviewRow = {
+  label: string
+  value: string
+  effect?: string
+  warn?: boolean
+}
+
+export type ConfigResponse = {
+  yaml: string
+  preview: {
+    rows: PreviewRow[]
+    excluded: Array<{ path: string; rule: string }>
+    instructions: Array<{ path: string; files: number }>
+    /** 계산할 수 없는 것. **모른다고 말한다** */
+    unknown: string[]
+  }
+  /** 실제로 읽힌 설정 파일. 비어 있으면 전부 기본값이다 */
+  files: string[]
+}
+
 /** Change Stack (ADR-0020). **레이어 > 파일 > range** */
 export const PRIMARY_VIEWS = ['overview', 'layer', 'blast-radius', 'architecture'] as const
 export type PrimaryView = (typeof PRIMARY_VIEWS)[number]
