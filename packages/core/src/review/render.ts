@@ -192,6 +192,21 @@ export function renderJson(result: ReviewResult): string {
       files: result.files,
       excluded: result.excluded,
       findings: sortFindings(result.findings),
+      /**
+       * 게이트가 보류한 것.
+       *
+       * **빼면 안 된다.** 게이트는 확신이 낮다는 이유로 접는 것이지 틀렸다고
+       * 판정한 것이 아니다 — 실제로 보류 2건이 전부 진짜 결함이었던 적이 있고
+       * (plan.md P11 기록), 그래서 "보류를 버리지 않는다"가 설계다. 그런데
+       * `--json` 이 이 필드를 안 실어서, 기계로 읽는 쪽에서는 **보류가
+       * 존재하지 않는 것과 구별되지 않았다.** stderr 에는 개수만 찍혔다.
+       */
+      held: sortFindings(result.held.map((h) => h.finding)).map((finding) => ({
+        finding,
+        // **왜 보류했는지 같이 낸다.** 이유 없는 보류 목록은 "왜 안 보이나"를
+        // 사용자가 추측하게 만든다.
+        reason: result.held.find((h) => h.finding.id === finding.id)?.reason ?? '',
+      })),
       rejectedCount: result.rejectedCount,
       verifyRejectedCount: result.verifyRejectedCount,
       confirmedCount: result.confirmedCount,
