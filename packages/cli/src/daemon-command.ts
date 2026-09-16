@@ -1,4 +1,6 @@
-import { baseUrl, type DaemonInfo, discoverDaemon, startDaemon } from '@veriqo/daemon'
+import { readFile, stat } from 'node:fs/promises'
+import { join } from 'node:path'
+import { baseUrl, configDir, type DaemonInfo, discoverDaemon, startDaemon } from '@veriqo/daemon'
 import { orgWatchCommand } from './org-watch-command.js'
 import type { CommandIo } from './review-command.js'
 
@@ -18,6 +20,41 @@ export type DaemonFlags = {
    * 없는 UI 와 같다.
    */
   staticDir?: string
+  /** 터널로 공개할 주소. 주면 비밀번호가 필요하다 */
+  publicUrl?: string
+  /** 비밀번호 파일 경로. 기본은 데이터 디렉터리의 `dashboard-password` */
+  passwordFile?: string
+}
+
+/** 비밀번호 파일의 기본 위치 */
+export function defaultPasswordFile(): string {
+  return join(configDir(), 'dashboard-password')
+}
+
+/**
+ * 공개 접속 비밀번호를 읽는다. 환경변수가 파일보다 세다.
+ *
+ * **남이 읽을 수 있는 파일은 거부한다** — 데몬 토큰을 0600 으로 쓰면서
+ * 비밀번호를 644 로 두면 앞문만 잠그는 꼴이다.
+ */
+export async function resolvePassword(flags: DaemonFlags): Promise<string | undefined> {
+  const env = process.env.VERIQO_DASHBOARD_PASSWORD
+  if (env !== undefined && env !== '') return env
+  const path = flags.passwordFile ?? defaultPasswordFile()
+  let st: Awaited<ReturnType<typeof stat>>
+  try {
+    st = await stat(path)
+  } catch {
+    // 파일이 없으면 없는 것이다. 공개하지 않을 때는 정상이므로 여기서 죽이지 않는다.
+    return undefined
+  }
+  if ((st.mode & 0o077) !== 0) {
+    throw new Error(`비밀번호 파일이 남에게 읽힌다: ${path}\nchmod 600 ${path} 를 걸어라.`)
+  }
+  const raw = await readFile(path, 'utf8')
+  // 끝의 줄바꿈만 뗀다. 비밀번호 안의 공백은 사용자가 고른 것이다.
+  const pw = raw.replace(/\r?\n$/, '')
+  return pw === '' ? undefined : pw
 }
 
 export async function daemonCommand(flags: DaemonFlags, io: CommandIo): Promise<number> {
@@ -27,10 +64,14 @@ export async function daemonCommand(flags: DaemonFlags, io: CommandIo): Promise<
     return 0
   }
 
+  const password = flags.publicUrl === undefined ? undefined : await resolvePassword(flags)
+
   const handle = await startDaemon({
     ...(flags.port !== undefined ? { port: flags.port } : {}),
     ...(flags.host !== undefined ? { host: flags.host } : {}),
     ...(flags.staticDir !== undefined ? { staticDir: flags.staticDir } : {}),
+    ...(flags.publicUrl !== undefined ? { publicUrl: flags.publicUrl } : {}),
+    ...(password !== undefined ? { password } : {}),
     // **데몬이 감시를 소유한다.** 별도 터미널 프로세스를 띄우지 않아도
     // 대시보드에서 켠 조직이 돌아간다 (ADR-0012).
     poll: async (org, cfg) => {
@@ -48,6 +89,9 @@ export async function daemonCommand(flags: DaemonFlags, io: CommandIo): Promise<
   })
   io.stdout(`${baseUrl(handle.info)} 에서 대기 중 — Ctrl+C 로 종료`)
   io.stdout('브라우저에서 위 주소를 열면 대시보드가 뜬다.')
+  if (flags.publicUrl !== undefined) {
+    io.stdout(`공개 주소: ${flags.publicUrl} (비밀번호를 물어본다)`)
+  }
   io.stdout('조직 감시는 대시보드에서 켠다 — 별도 프로세스를 띄우지 않아도 된다.')
 
   // 종료 신호에 기록을 지운다. 안 지우면 CLI 가 죽은 데몬에 붙으려 한다.

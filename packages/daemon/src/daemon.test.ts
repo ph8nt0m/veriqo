@@ -26,14 +26,18 @@ import {
   writeDaemonInfo,
 } from './discovery.js'
 import {
+  AuthThrottle,
   bundledDashboardDir,
+  checkBasicAuth,
   checkHost,
   checkOrigin,
   DaemonError,
   insideRepo,
+  isPublicHost,
   omitNullish,
   PURGE_CONFIRM,
   parseBlame,
+  parsePublicUrl,
   prUrlOf,
   startDaemon,
 } from './server.js'
@@ -62,11 +66,16 @@ afterEach(() => {
 const REPO = 'github.com/acme/app'
 
 /** 날 HTTP 로 상태 코드만 읽는다. `Host` 를 우리가 정해야 할 때 쓴다 */
-async function rawGet(port: number, path: string, host: string): Promise<number> {
+async function rawGet(
+  port: number,
+  path: string,
+  host: string,
+  extra: Record<string, string> = {},
+): Promise<number> {
   const { request } = await import('node:http')
   return await new Promise<number>((resolve, reject) => {
     const req = request(
-      { host: HOST, port, path, method: 'GET', headers: { Host: host } },
+      { host: HOST, port, path, method: 'GET', headers: { Host: host, ...extra } },
       (res) => {
         res.resume()
         res.on('end', () => resolve(res.statusCode ?? 0))
@@ -277,6 +286,143 @@ describe('바인딩 제한', () => {
     // v1 은 인증이 없다. 실수로 열리면 리뷰 데이터가 노출된다.
     await expect(startDaemon({ host: '0.0.0.0' })).rejects.toThrow(DaemonError)
     await expect(startDaemon({ host: '0.0.0.0' })).rejects.toThrow(/인증/)
+  })
+})
+
+describe('공개 주소 파싱', () => {
+  it('오리진과 호스트명을 쪼갠다', () => {
+    expect(parsePublicUrl('https://veriqo.example.com')).toEqual({
+      origin: 'https://veriqo.example.com',
+      hostname: 'veriqo.example.com',
+    })
+  })
+
+  it('평문 http 를 거부한다 — 비밀번호가 그대로 흐른다', () => {
+    expect(() => parsePublicUrl('http://veriqo.example.com')).toThrow(DaemonError)
+  })
+
+  it('URL 이 아니면 거부한다', () => {
+    expect(() => parsePublicUrl('veriqo.example.com')).toThrow(DaemonError)
+  })
+})
+
+describe('공개 호스트 허용', () => {
+  it('Origin 허용 목록에 공개 오리진이 들어간다', () => {
+    // cloudflared 는 Host 는 고쳐도 Origin 은 안 고친다. 받아 주지 않으면
+    // 읽기는 되고 쓰기만 전부 403 이 된다.
+    expect(checkOrigin('https://veriqo.example.com', 9920, 'https://veriqo.example.com')).toBe(true)
+    expect(checkOrigin('https://veriqo.example.com', 9920)).toBe(false)
+    expect(checkOrigin('https://evil.example', 9920, 'https://veriqo.example.com')).toBe(false)
+  })
+
+  it('공개 호스트명은 포트 검사 앞에서 통과한다', () => {
+    // 터널은 443 으로 오거나 포트를 아예 안 붙인다.
+    expect(checkHost('veriqo.example.com', 9920, 'veriqo.example.com')).toBe(true)
+    expect(checkHost('veriqo.example.com:443', 9920, 'veriqo.example.com')).toBe(true)
+    // 공개 설정이 없으면 여전히 남의 도메인이다.
+    expect(checkHost('veriqo.example.com', 9920)).toBe(false)
+  })
+
+  it('터널로 들어온 요청을 호스트명으로 가려낸다', () => {
+    expect(isPublicHost('veriqo.example.com', 'veriqo.example.com')).toBe(true)
+    expect(isPublicHost('veriqo.example.com:443', 'veriqo.example.com')).toBe(true)
+    expect(isPublicHost('localhost:9920', 'veriqo.example.com')).toBe(false)
+    expect(isPublicHost(undefined, 'veriqo.example.com')).toBe(false)
+  })
+})
+
+describe('Basic 인증', () => {
+  const header = (user: string, pw: string): string =>
+    `Basic ${Buffer.from(`${user}:${pw}`, 'utf8').toString('base64')}`
+
+  it('비밀번호가 맞으면 통과한다 — 사용자명은 보지 않는다', () => {
+    expect(checkBasicAuth(header('veriqo', 'correct horse battery'), 'correct horse battery')).toBe(
+      true,
+    )
+    expect(checkBasicAuth(header('', 'correct horse battery'), 'correct horse battery')).toBe(true)
+  })
+
+  it('비밀번호가 틀리면 막는다', () => {
+    expect(checkBasicAuth(header('veriqo', 'wrong'), 'correct horse battery')).toBe(false)
+  })
+
+  it('헤더가 없거나 깨졌으면 막는다', () => {
+    expect(checkBasicAuth(undefined, 'pw')).toBe(false)
+    expect(checkBasicAuth('Bearer abc', 'pw')).toBe(false)
+    expect(checkBasicAuth('Basic', 'pw')).toBe(false)
+    // 콜론이 없으면 Basic 형식이 아니다.
+    expect(checkBasicAuth(`Basic ${Buffer.from('nocolon').toString('base64')}`, 'pw')).toBe(false)
+  })
+
+  it('비밀번호에 콜론이 있어도 첫 콜론만 자른다', () => {
+    expect(checkBasicAuth(header('veriqo', 'a:b:c'), 'a:b:c')).toBe(true)
+  })
+})
+
+describe('무차별 대입 억제', () => {
+  it('창 안에서 max 를 넘으면 잠근다', () => {
+    const t = new AuthThrottle(3, 60_000)
+    const now = 1_000_000
+    expect(t.locked(now)).toBe(false)
+    t.fail(now)
+    t.fail(now)
+    expect(t.locked(now)).toBe(false)
+    t.fail(now)
+    expect(t.locked(now)).toBe(true)
+  })
+
+  it('창이 지나면 풀린다', () => {
+    const t = new AuthThrottle(2, 60_000)
+    const now = 1_000_000
+    t.fail(now)
+    t.fail(now)
+    expect(t.locked(now)).toBe(true)
+    expect(t.locked(now + 60_001)).toBe(false)
+  })
+})
+
+describe('공개 접속 인증', () => {
+  const PW = 'a-long-enough-password'
+
+  it('비밀번호 없이 공개하려 하면 기동을 거부한다', async () => {
+    await expect(
+      startDaemon({ publicUrl: 'https://veriqo.example.com', noStatic: true }),
+    ).rejects.toThrow(DaemonError)
+  })
+
+  it('짧은 비밀번호를 거부한다', async () => {
+    await expect(
+      startDaemon({ publicUrl: 'https://veriqo.example.com', password: 'short', noStatic: true }),
+    ).rejects.toThrow(/짧다/)
+  })
+
+  it('공개 호스트로 오면 비밀번호를 요구하고, 로컬은 그대로 통과시킨다', async () => {
+    const port = await findFreePort(DEFAULT_PORT + 1400)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({
+      port,
+      noStatic: true,
+      publicUrl: 'https://veriqo.example.com',
+      password: PW,
+    })
+    try {
+      const basic = `Basic ${Buffer.from(`veriqo:${PW}`, 'utf8').toString('base64')}`
+      const wrong = `Basic ${Buffer.from('veriqo:nope', 'utf8').toString('base64')}`
+      // **읽기에도 건다.** 리뷰 내용이 쓰기보다 덜 민감하지 않다.
+      expect(await rawGet(port, '/api/session', 'veriqo.example.com')).toBe(401)
+      expect(
+        await rawGet(port, '/api/session', 'veriqo.example.com', { Authorization: wrong }),
+      ).toBe(401)
+      expect(
+        await rawGet(port, '/api/session', 'veriqo.example.com', { Authorization: basic }),
+      ).toBe(200)
+      // 로컬 접속은 무마찰로 남는다 — ADR-0012 가 거부한 그 마찰이다.
+      expect(await rawGet(port, '/api/session', `${HOST}:${port}`)).toBe(200)
+      // 공개 설정이 있어도 남의 도메인은 여전히 Host 에서 떨어진다.
+      expect(await rawGet(port, '/api/session', 'rebind.attacker.com')).toBe(403)
+    } finally {
+      await handle.close()
+    }
   })
 })
 

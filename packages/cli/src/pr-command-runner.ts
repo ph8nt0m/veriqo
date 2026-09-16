@@ -49,6 +49,7 @@ import { ownerRepoFrom } from './post-command.js'
 import type { CommandIo } from './review-command.js'
 import { stackDiagrams } from './stack-service.js'
 import { buildTouchService } from './touch-service.js'
+import { buildProposalService, buildVocabularyService } from './vocab-service.js'
 
 /**
  * `@veriqo` 명령을 실제 서비스에 연결한다 (ADR-0016).
@@ -72,6 +73,8 @@ export type ServiceDeps = {
   importLearnings?: CommandServices['importLearnings']
   /** 계획 생성기. 주지 않으면 `buildPlanService` 로 만든다 */
   plan?: CommandServices['plan']
+  vocabulary?: CommandServices['vocabulary']
+  pathProposals?: CommandServices['pathProposals']
   /** PR 이 아직 열려 있나. 소스 PR 스코핑이 본다 */
   prOpen?: boolean
   /** 현재 스냅샷(`patchId`). 다이어그램 명령이 읽는다 */
@@ -224,6 +227,8 @@ export function buildServices(deps: ServiceDeps): CommandServices {
   // Finishing Touches 는 **쓰기 세션**이다. 관문 네 개는 `executeTouch` 안에
   // 있고, 여기서는 조립만 한다 (ADR-0018 Part 5).
   services.importLearnings = deps.importLearnings ?? buildImportService(learningDeps(deps))
+  services.vocabulary = deps.vocabulary ?? buildVocabularyService(vocabDeps(deps))
+  services.pathProposals = deps.pathProposals ?? buildProposalService(vocabDeps(deps))
   // 계획은 **읽기 전용 세션**이다 (ADR-0019). 계획을 세우려고 연 세션이
   // 코드를 고치면 안 된다.
   services.plan =
@@ -263,6 +268,17 @@ export function buildServices(deps: ServiceDeps): CommandServices {
       ...(deps.onLog !== undefined ? { onLog: deps.onLog } : {}),
     })
   return services
+}
+
+/** 용어집·제안이 같은 의존성을 쓴다 */
+function vocabDeps(deps: ServiceDeps): Parameters<typeof buildVocabularyService>[0] {
+  return {
+    repoId: deps.repoId,
+    repoRoot: deps.repoRoot,
+    db: deps.db,
+    ...(deps.model !== undefined ? { model: deps.model } : {}),
+    ...(deps.onLog !== undefined ? { onLog: deps.onLog } : {}),
+  }
 }
 
 /** 이 PR 의 마지막 성공 리뷰의 스냅샷 */

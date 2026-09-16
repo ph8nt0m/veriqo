@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -94,6 +94,16 @@ export type ServerOptions = {
   /** 번들 탐색을 끈다. 테스트에서 API 만 띄울 때 쓴다 */
   noStatic?: boolean
   /**
+   * 터널로 공개할 주소 (예: `https://veriqo.example.com`).
+   *
+   * 주면 **그 호스트로 들어온 요청에만** 비밀번호를 요구한다. 로컬 접속은
+   * 그대로 무마찰이다 — 내 머신에서 여는 대시보드에 로그인을 시키면 ADR-0012
+   * 가 거부한 그 마찰이 돌아온다.
+   */
+  publicUrl?: string
+  /** 공개 접속 비밀번호. `publicUrl` 을 주면 **필수**다 */
+  password?: string
+  /**
    * 조직 하나를 한 번 폴링한다.
    *
    * 주입받는 이유: 감시 구현은 CLI 에 있고(클론·리뷰·게시), 데몬이 그것을
@@ -123,6 +133,8 @@ export class DaemonError extends Error {}
  * 이것을 입력하게 한다.
  */
 export const PURGE_CONFIRM = 'DELETE ALL LEARNINGS'
+/** 공개 주소에 걸 비밀번호의 최소 길이 */
+export const MIN_PASSWORD_LENGTH = 12
 
 /** BM25 순위로 정렬한다. 점수가 0 인 것은 뺀다 */
 function rankByQuery<T extends { id: number; text: string; filePattern: string | null }>(
@@ -276,9 +288,22 @@ export type DaemonHandle = {
  * 브라우저는 `localhost` 로 요청을 보낼 수 있으므로, 인증이 없어도 **남의
  * 페이지가 내 데몬을 조작하는 것**은 막아야 한다.
  */
-export function checkOrigin(origin: string | undefined, port: number): boolean {
+export function checkOrigin(
+  origin: string | undefined,
+  port: number,
+  publicOrigin?: string,
+): boolean {
   if (origin === undefined || origin === '') return true // 브라우저가 아닌 클라이언트(CLI)
+  // 터널로 열린 오리진. cloudflared 는 `Host` 는 고쳐도 `Origin` 은 안 건드리므로
+  // 여기서 받아 주지 않으면 **읽기는 되고 쓰기만 전부 403** 이 된다.
+  if (publicOrigin !== undefined && origin === publicOrigin) return true
   return origin === `http://${HOST}:${port}` || origin === `http://localhost:${port}`
+}
+
+/** `Host` 헤더에서 호스트명만. 포트와 IPv6 대괄호를 뗀다 */
+export function hostNameOf(host: string): string {
+  if (host.startsWith('[')) return host.match(/^\[([^\]]+)\]/)?.[1] ?? ''
+  return host.split(':')[0] ?? ''
 }
 
 /**
@@ -294,17 +319,96 @@ export function checkOrigin(origin: string | undefined, port: number): boolean {
  * 아니면 우리를 향한 요청이 아니다. 포트가 없는 `Host` 도 받는다 — 프록시가
  * 떼는 경우가 있다.
  */
-export function checkHost(host: string | undefined, port: number): boolean {
+export function checkHost(
+  host: string | undefined,
+  port: number,
+  publicHostname?: string,
+): boolean {
   // 헤더가 없으면 HTTP/1.0 이거나 브라우저가 아니다. 로컬 바인딩을 믿는다.
   if (host === undefined || host === '') return true
-  const name = host.startsWith('[')
-    ? (host.match(/^\[([^\]]+)\]/)?.[1] ?? '')
-    : (host.split(':')[0] ?? '')
+  const name = hostNameOf(host)
+  // 공개 호스트명은 **포트 검사 앞에서** 받는다. 터널은 443 으로 오거나
+  // 포트를 아예 안 붙이므로, 포트를 먼저 보면 전부 떨어진다.
+  if (publicHostname !== undefined && name === publicHostname) return true
   const givenPort = host.startsWith('[')
     ? host.slice(host.indexOf(']') + 1).replace(/^:/, '')
     : (host.split(':')[1] ?? '')
   if (givenPort !== '' && givenPort !== String(port)) return false
   return name === HOST || name === 'localhost' || name === '::1' || name === '0:0:0:0:0:0:0:1'
+}
+
+/** 이 요청이 터널로 들어왔나 — 공개 호스트명으로 판별한다 */
+export function isPublicHost(host: string | undefined, publicHostname: string): boolean {
+  if (host === undefined || host === '') return false
+  return hostNameOf(host) === publicHostname
+}
+
+/** `publicUrl` 을 오리진 + 호스트명으로 쪼갠다 */
+export function parsePublicUrl(raw: string): { origin: string; hostname: string } {
+  let u: URL
+  try {
+    u = new URL(raw)
+  } catch {
+    throw new DaemonError(`--public-url 이 URL 이 아니다: ${raw}`)
+  }
+  // **평문 HTTP 로 공개하지 않는다.** 비밀번호가 그대로 흐른다.
+  if (u.protocol !== 'https:') {
+    throw new DaemonError(`--public-url 은 https 여야 한다: ${raw}`)
+  }
+  return { origin: u.origin, hostname: u.hostname }
+}
+
+/**
+ * Basic 인증 검사.
+ *
+ * **길이도 새지 않게** 양쪽을 SHA-256 으로 눌러 고정 길이로 비교한다.
+ * 사용자명은 보지 않는다 — 1 인용이라 비밀번호 하나면 된다.
+ */
+export function checkBasicAuth(header: string | undefined, password: string): boolean {
+  if (header === undefined) return false
+  const m = /^Basic\s+(\S+)$/i.exec(header.trim())
+  if (m?.[1] === undefined) return false
+  let decoded: string
+  try {
+    decoded = Buffer.from(m[1], 'base64').toString('utf8')
+  } catch {
+    return false
+  }
+  const idx = decoded.indexOf(':')
+  if (idx < 0) return false
+  const given = createHash('sha256')
+    .update(decoded.slice(idx + 1), 'utf8')
+    .digest()
+  const want = createHash('sha256').update(password, 'utf8').digest()
+  return timingSafeEqual(given, want)
+}
+
+/**
+ * 비밀번호 무차별 대입 억제.
+ *
+ * 공개 주소는 스캐너가 반드시 찾는다. 창 안에서 실패가 `max` 를 넘으면 창이
+ * 끝날 때까지 **맞는 비밀번호도 거부한다** — 느려지는 쪽이 뚫리는 쪽보다 낫다.
+ */
+export class AuthThrottle {
+  private hits: number[] = []
+  constructor(
+    readonly max = 10,
+    readonly windowMs = 60_000,
+  ) {}
+  private prune(now: number): void {
+    this.hits = this.hits.filter((t) => now - t < this.windowMs)
+  }
+  locked(now: number = Date.now()): boolean {
+    this.prune(now)
+    return this.hits.length >= this.max
+  }
+  fail(now: number = Date.now()): void {
+    this.prune(now)
+    this.hits.push(now)
+  }
+  reset(): void {
+    this.hits = []
+  }
 }
 
 export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandle> {
@@ -318,6 +422,33 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
     )
   }
 
+  /**
+   * 공개 설정. **비밀번호 없이 공개하는 문을 열어 두지 않는다** — `--public-url`
+   * 만 주고 비밀번호를 잊으면 인증 없는 대시보드가 인터넷에 뜬다.
+   */
+  const pub =
+    opts.publicUrl === undefined
+      ? undefined
+      : (() => {
+          const { origin, hostname } = parsePublicUrl(opts.publicUrl)
+          const password = opts.password ?? ''
+          if (password === '') {
+            throw new DaemonError(
+              [
+                '--public-url 에는 비밀번호가 필요하다.',
+                'VERIQO_DASHBOARD_PASSWORD 환경변수나 --password-file 로 준다.',
+                '인증 없이 열면 리뷰 데이터·리포 경로가 노출되고 누구나 리뷰를 돌릴 수 있다.',
+              ].join('\n'),
+            )
+          }
+          if (password.length < MIN_PASSWORD_LENGTH) {
+            throw new DaemonError(
+              `비밀번호가 ${MIN_PASSWORD_LENGTH}자보다 짧다 (${password.length}자). 공개 주소는 스캐너가 반드시 찾는다.`,
+            )
+          }
+          return { origin, hostname, password }
+        })()
+
   const port = opts.port ?? (await findFreePort(DEFAULT_PORT))
   if (port === undefined) {
     throw new DaemonError(`${DEFAULT_PORT} 부터 비어 있는 포트를 찾지 못했다`)
@@ -328,6 +459,7 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
   const staticDir = opts.noStatic === true ? undefined : (opts.staticDir ?? bundledDashboardDir())
   const db = openDb()
   const subscribers = new Set<Subscriber>()
+  const throttle = new AuthThrottle()
   const log = (l: string): void => opts.onLog?.(l)
 
   // 감시 루프. `poll` 이 없으면 띄우지 않는다 — API 는 그대로 동작하고
@@ -343,17 +475,41 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
    * 오리진이 되어 세션 토큰까지 읽는다. `Origin` 검사는 쓰기에만 걸린다.
    */
   app.use('*', async (c, next) => {
-    if (!checkHost(c.req.header('Host'), port)) {
+    if (!checkHost(c.req.header('Host'), port, pub?.hostname)) {
       return c.json({ error: 'Host 가 허용되지 않는다' }, 403)
     }
     return await next()
   })
 
+  /**
+   * 공개 주소로 들어온 요청에만 비밀번호를 요구한다.
+   *
+   * 로컬(`localhost:<port>`)은 통과시킨다 — cloudflared 가 `Host` 를 공개
+   * 호스트명으로 고정해 보내므로 터널 요청이 로컬로 위장할 수 없다.
+   * **읽기에도 건다.** 리뷰 내용과 리포 경로가 쓰기보다 덜 민감하지 않다.
+   */
+  if (pub !== undefined) {
+    app.use('*', async (c, next) => {
+      if (!isPublicHost(c.req.header('Host'), pub.hostname)) return await next()
+      if (throttle.locked()) {
+        log('공개 접속 비밀번호 실패가 몰린다 — 잠시 잠근다')
+        return c.text('시도가 너무 많다', 429, { 'Retry-After': '60' })
+      }
+      if (!checkBasicAuth(c.req.header('Authorization'), pub.password)) {
+        throttle.fail()
+        return c.text('인증이 필요하다', 401, {
+          'WWW-Authenticate': 'Basic realm="Veriqo", charset="UTF-8"',
+        })
+      }
+      return await next()
+    })
+  }
+
   // 쓰기 요청만 검사한다. 읽기는 위의 Host 검사 + localhost 바인딩으로 막는다.
   app.use('*', async (c, next) => {
     const method = c.req.method
     if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return await next()
-    if (!checkOrigin(c.req.header('Origin'), port)) {
+    if (!checkOrigin(c.req.header('Origin'), port, pub?.origin)) {
       return c.json({ error: 'Origin 이 허용되지 않는다' }, 403)
     }
     if (c.req.header('X-Veriqo-Token') !== token) {
@@ -1022,6 +1178,9 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
   log(`데몬 시작 http://${HOST}:${port} (기록: ${written})`)
   if (staticDir === undefined && opts.noStatic !== true) {
     log('대시보드가 빌드되지 않았다 — API 만 제공한다. `pnpm build:ui` 를 돌리라.')
+  }
+  if (pub !== undefined) {
+    log(`공개 주소 ${pub.origin} — 이 호스트로 오는 요청에는 비밀번호를 요구한다`)
   }
 
   const close = async (): Promise<void> => {

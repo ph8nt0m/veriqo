@@ -54,6 +54,7 @@ export {
   importPath,
   type PlanReport,
   type QuotaInfo,
+  type TextReport,
   type TouchReport,
   type TouchRequest,
   triggerSiteOf,

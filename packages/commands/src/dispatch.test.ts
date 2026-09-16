@@ -64,11 +64,11 @@ describe('디스패치', () => {
     expect(r?.reply).toContain('인자가 필요하다')
   })
 
-  it('핸들러가 없으면 언제 오는지 말한다 — 침묵하지 않는다', async () => {
+  it('핸들러가 없으면 침묵하지 않는다', async () => {
+    // `needs` 가 붙은 명령이 더는 없으므로, 주입하지 않은 경우의 안내를 본다.
     const r = await run('@veriqo generate project vocabulary')
     expect(r?.acted).toBe(false)
-    expect(r?.reply).toContain('아직 구현되지 않았다')
-    expect(r?.reply).toContain('P15')
+    expect(r?.reply).toContain('핸들러가 등록되지 않았다')
   })
 
   it('아직 계획도 없는 명령이면 그 사실을 말한다', async () => {

@@ -86,6 +86,18 @@ export type CommandServices = {
    * 아무 응답 없이 10분이 지나면 명령이 삼켜진 것으로 보인다.
    */
   plan?: (input: { prNumber: number; refine?: string; by: string }) => Promise<PlanReport>
+  /**
+   * 프로젝트 고유 용어집을 만든다 (ADR-0008).
+   *
+   * **제안이지 적용이 아니다.** 파일로 쓸지는 주입된 쪽이 정한다.
+   */
+  vocabulary?: (prNumber: number) => Promise<TextReport>
+  /**
+   * 반복된 지적에서 path instruction 을 제안한다 (ADR-0008).
+   *
+   * **설정을 자동으로 바꾸지 않는다** — PR 로 올린다.
+   */
+  pathProposals?: (input: { prNumber: number; days: number }) => Promise<TextReport>
   importLearnings?: (input: {
     prNumber: number
     /** 사용자가 적은 경로 원문 */
@@ -94,6 +106,14 @@ export type CommandServices = {
     format: 'text' | 'csv'
     by: string
   }) => Promise<ImportOutcome>
+}
+
+export type TextReport = {
+  /** 게시할 마크다운. 없으면 `reason` 이 있어야 한다 */
+  markdown?: string
+  /** 만들 것이 없었으면 왜 없는지. **조용한 빈 응답을 만들지 않는다** */
+  reason?: string
+  error?: string
 }
 
 export type PlanReport = {
@@ -407,6 +427,26 @@ export function buildHandlers(services: CommandServices): HandlerMap {
     }
   }
 
+  if (services.vocabulary !== undefined) {
+    map['generate project vocabulary'] = async (ctx) => {
+      const r = await services.vocabulary?.(ctx.prNumber)
+      return textResult(r)
+    }
+  }
+
+  if (services.pathProposals !== undefined) {
+    map['emit path instructions'] = async (ctx) => {
+      // `--days N` 을 받는다. 없으면 7일 (ADR-0008 의 기본).
+      const raw = ctx.flags.name[0]
+      const days = raw === undefined ? 7 : Number.parseInt(raw, 10)
+      const r = await services.pathProposals?.({
+        prNumber: ctx.prNumber,
+        days: Number.isInteger(days) && days > 0 ? days : 7,
+      })
+      return textResult(r)
+    }
+  }
+
   if (services.importLearnings !== undefined) {
     const doImport =
       (format: 'text' | 'csv') =>
@@ -485,6 +525,21 @@ export function buildHandlers(services: CommandServices): HandlerMap {
   }
 
   return map
+}
+
+/**
+ * 텍스트 보고를 명령 응답으로.
+ *
+ * **세 상태를 구분한다**: 실패 / 만들 것이 없었다 / 만들었다. 셋을 합치면
+ * 사용자가 명령이 먹었는지조차 알 수 없다.
+ */
+function textResult(r: TextReport | undefined): CommandResult {
+  if (r === undefined) return { acted: false }
+  if (r.error !== undefined) return { acted: false, reply: r.error }
+  if (r.markdown === undefined || r.markdown.trim() === '') {
+    return { acted: false, reply: r.reason ?? '만들 것이 없었다.' }
+  }
+  return { acted: true, reply: r.markdown }
 }
 
 /**

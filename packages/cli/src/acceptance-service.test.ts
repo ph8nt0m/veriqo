@@ -13,7 +13,7 @@ import {
   startReview,
 } from '@veriqo/store'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { recordAcceptance } from './acceptance-service.js'
+import { missedKey, NO_SELF_LOGIN, recordAcceptance, recordMissed } from './acceptance-service.js'
 
 let db: Db
 let dir: string
@@ -194,5 +194,65 @@ describe('수락 판정 기록', () => {
       reviewedFiles: ['src/a.ts'],
     })
     expect(acceptanceCounts(db, R)).toEqual({ accepted: 0, notAccepted: 0, missed: 0 })
+  })
+})
+
+describe('미탐지 기록', () => {
+  const comment = (over: Record<string, unknown> = {}) => ({
+    id: 1,
+    author: 'reviewer',
+    body: '여기 널 체크가 없다',
+    path: 'src/a.ts',
+    line: 10,
+    ...over,
+  })
+
+  const record = (over: Record<string, unknown> = {}) =>
+    recordMissed(db, {
+      repoId: R,
+      comments: [comment()],
+      findings: [],
+      selfLogin: 'veriqo-bot',
+      ...over,
+    })
+
+  it('사람이 짚었는데 우리가 못 잡으면 기록한다', () => {
+    expect(record()).toBe(1)
+    expect(acceptanceCounts(db, R).missed).toBe(1)
+  })
+
+  it('같은 코멘트를 두 번 세지 않는다 — 증분 리뷰마다 다시 보인다', () => {
+    record()
+    expect(record()).toBe(0)
+    expect(acceptanceCounts(db, R).missed).toBe(1)
+  })
+
+  it('우리도 짚었으면 기록하지 않는다', () => {
+    const n = record({
+      findings: [{ id: 'f1', file: 'src/a.ts', lineStart: 10, lineEnd: 10 }],
+    })
+    expect(n).toBe(0)
+  })
+
+  it('노트에 위치와 작성자를 남긴다 — 나중에 훑어볼 수 있어야 한다', () => {
+    record()
+    const db2 = db
+    const rows = db2.$client.prepare('SELECT note FROM feedback').all() as Array<{ note: string }>
+    expect(rows[0]?.note).toContain('src/a.ts:10')
+    expect(rows[0]?.note).toContain('@reviewer')
+  })
+
+  it('키에 접두어를 붙인다 — finding id 와 섞이면 없는 finding 을 가리킨다', () => {
+    expect(missedKey(7)).toBe('comment:7')
+  })
+
+  it('우리 로그인을 모르면 우리 코멘트를 사람 지적으로 세지 않는다', () => {
+    // `NO_SELF_LOGIN` 은 어떤 실제 로그인과도 같지 않으므로, 우리 코멘트는
+    // `authorIsBot` 으로 걸러져야 한다.
+    const n = record({
+      selfLogin: NO_SELF_LOGIN,
+      comments: [comment({ author: 'veriqo-bot', authorIsBot: true })],
+    })
+    expect(n).toBe(0)
   })
 })

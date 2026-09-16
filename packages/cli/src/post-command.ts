@@ -51,10 +51,11 @@ import {
   recordUsage,
 } from '@veriqo/store'
 import { renderTouches, simulateMerge, touchesFrom } from '@veriqo/touches'
-import { recordAcceptance } from './acceptance-service.js'
+import { NO_SELF_LOGIN, recordAcceptance, recordMissed } from './acceptance-service.js'
 import { ciFindings, mergeCiFindings } from './ci-analysis.js'
 import type { CommandIo } from './review-command.js'
 import { ensureStack } from './stack-service.js'
+import { currentLogin } from './watch-command.js'
 
 /**
  * `veriqo pr <번호|URL>` — PR 을 리뷰하고 결과를 게시한다 (ADR-0013).
@@ -220,6 +221,29 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
         prDescription: meta.body,
         ...(config.config.language !== undefined ? { language: config.config.language } : {}),
         ...(flags.model !== undefined ? { model: flags.model } : {}),
+        onLog: (l) => io.stderr(l),
+      })
+    }
+
+    // **미탐지 학습** (ADR-0008 §3). 사람이 짚었는데 우리가 못 잡은 것을
+    // 센다 — 오탐만 학습하면 정밀도가 올라가면서 탐지율이 조용히 떨어진다.
+    if (result.skipped === undefined) {
+      const existing = await gh.fetchExistingComments(pr).catch(() => [])
+      recordMissed(db, {
+        repoId,
+        comments: existing.map((c) => ({
+          id: c.id,
+          author: c.author ?? 'unknown',
+          body: c.body,
+          ...(c.path !== undefined ? { path: c.path } : {}),
+          ...(c.line !== undefined ? { line: c.line } : {}),
+          ...(c.inReplyToId !== undefined ? { inReplyToId: c.inReplyToId } : {}),
+          ...(c.authorIsBot !== undefined ? { authorIsBot: c.authorIsBot } : {}),
+        })),
+        findings: result.findings,
+        // **우리 로그인을 모르면 사람 지적으로 세지 않는다.** `''` 을 넣으면
+        // 우리 코멘트가 전부 미탐지로 기록된다.
+        selfLogin: (await currentLogin(root)) ?? NO_SELF_LOGIN,
         onLog: (l) => io.stderr(l),
       })
     }

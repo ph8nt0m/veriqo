@@ -235,14 +235,12 @@ export const COMMANDS: readonly CommandSpec[] = [
     aliases: ['emit path instructions', 'emit path-instructions'],
     sites: ALL_PR,
     summary: '최근 7일 path instruction 제안을 병합한 PR 을 연다',
-    needs: 'P15 (learnings 제안 수집)',
   },
   {
     name: 'generate project vocabulary',
     aliases: ['generate project vocabulary', 'generate vocabulary', 'generate project vocab'],
     sites: ALL_PR,
     summary: '프로젝트 고유 용어를 최대 50개 뽑는다',
-    needs: 'P15 (knowledge base)',
   },
   { name: 'help', aliases: ['help'], sites: ALL_PR, summary: '명령 레퍼런스를 보여준다' },
   {

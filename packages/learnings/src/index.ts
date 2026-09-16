@@ -14,7 +14,6 @@ export {
   NOT_ACCEPTED_RULES,
   type NotAcceptedRule,
 } from './acceptance.js'
-
 export {
   DECAY_FLOOR,
   DECAY_MIN_DISMISSALS,
@@ -57,6 +56,18 @@ export {
   renderLearnedFile,
 } from './learned-file.js'
 export {
+  DEFAULT_TOLERANCE,
+  type DetectionRate,
+  detectionRate,
+  detectMissed,
+  type HumanComment,
+  MIN_SAMPLE,
+  type MissedHit,
+  type MissedInput,
+  type MissedResult,
+  type OurFinding,
+} from './missed.js'
+export {
   type Applicability,
   type ApplicabilityInput,
   approvalDelayOf,
@@ -94,5 +105,20 @@ export {
   selectLearnings,
   toRuleEntries,
 } from './select.js'
+export {
+  buildVocabPrompt,
+  type FeedbackSample,
+  MAX_VOCABULARY,
+  MIN_REPEATS,
+  type ParsedVocab,
+  type PathProposal,
+  parseVocabulary,
+  proposePathInstructions,
+  renderProposals,
+  renderProposalYaml,
+  renderVocabulary,
+  type Term,
+  VOCAB_OUTPUT_SCHEMA,
+} from './vocabulary.js'
 
 export const PACKAGE_NAME = '@veriqo/learnings' as const

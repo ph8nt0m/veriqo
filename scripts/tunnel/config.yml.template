@@ -1,0 +1,28 @@
+# cloudflared named tunnel — Veriqo 대시보드 공개 (ADR-0002, ADR-0012)
+#
+# `scripts/tunnel/setup.sh` 가 __TUNNEL_ID__ 를 채워 ~/.cloudflared/config.yml 로 쓴다.
+# 직접 고칠 때는 ~/.cloudflared/config.yml 을 고치고 cloudflared 를 재시작한다.
+tunnel: __TUNNEL_ID__
+credentials-file: __CREDENTIALS_FILE__
+
+# 연결이 죽었을 때 조용히 사라지지 않게 한다.
+retries: 5
+loglevel: info
+
+ingress:
+  - hostname: veriqo.example.com
+    service: http://127.0.0.1:9920
+    originRequest:
+      # **Host 를 공개 호스트명으로 고정한다.**
+      #
+      # 두 가지를 동시에 한다:
+      #   1) 데몬의 checkHost 가 이 이름을 허용 목록에 갖고 있어야 통과한다
+      #      (--public-url 이 넣어 준다). 없으면 HTML 부터 403 이다.
+      #   2) 터널로 들어온 요청이 `Host: localhost:9920` 으로 위장해 비밀번호
+      #      검사를 건너뛰는 길을 막는다 — 데몬은 Host 로 로컬/공개를 가른다.
+      httpHostHeader: veriqo.example.com
+      # SSE(진행률 스트림)가 유휴로 끊기지 않게 넉넉히 잡는다.
+      connectTimeout: 30s
+      # 대시보드는 장시간 열려 있고 이벤트는 띄엄띄엄 온다.
+      noHappyEyeballs: false
+  - service: http_status:404

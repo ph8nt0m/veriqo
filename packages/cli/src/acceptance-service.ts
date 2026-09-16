@@ -1,4 +1,13 @@
-import { detectAddressed, isLearnable, judgeAcceptance, signalsFrom } from '@veriqo/learnings'
+import {
+  detectAddressed,
+  detectionRate,
+  detectMissed,
+  type HumanComment,
+  isLearnable,
+  judgeAcceptance,
+  type OurFinding,
+  signalsFrom,
+} from '@veriqo/learnings'
 import { type Db, feedbackKinds, priorFindings, recordFeedback } from '@veriqo/store'
 
 /**
@@ -25,6 +34,80 @@ export type AcceptanceSummary = {
   notAccepted: number
   pending: number
 }
+
+export type MissedRecordInput = {
+  repoId: string
+  comments: readonly HumanComment[]
+  findings: readonly OurFinding[]
+  selfLogin: string
+  prAuthor?: string
+  onLog?: (line: string) => void
+}
+
+/**
+ * 사람이 짚었는데 우리가 못 잡은 것을 기록한다 (ADR-0008 §3).
+ *
+ * **집계 신호로만 쓴다.** 매칭이 휴리스틱이라 개별 룰을 자동 생성하는 근거로는
+ * 쓰지 않는다 — 틀린 매칭 하나가 잘못된 룰을 만들면 그 룰이 다음 리뷰를 망친다.
+ *
+ * 같은 코멘트를 두 번 세지 않는다. 증분 리뷰가 돌 때마다 같은 사람 코멘트가
+ * 다시 보이므로, 코멘트 id 를 키로 써서 멱등성을 얻는다.
+ */
+export function recordMissed(db: Db, input: MissedRecordInput): number {
+  const r = detectMissed({
+    comments: input.comments,
+    findings: input.findings,
+    selfLogin: input.selfLogin,
+    ...(input.prAuthor !== undefined ? { prAuthor: input.prAuthor } : {}),
+  })
+  if (r.missed.length === 0) return 0
+
+  const known = feedbackKinds(
+    db,
+    r.missed.map((m) => missedKey(m.commentId)),
+  )
+  let recorded = 0
+  for (const m of r.missed) {
+    const key = missedKey(m.commentId)
+    if ((known.get(key) ?? []).includes('missed')) continue
+    recordFeedback(db, {
+      repoId: input.repoId,
+      kind: 'missed',
+      findingId: key,
+      note: `${m.path}:${m.line} (@${m.author}) ${m.excerpt}`,
+    })
+    recorded += 1
+  }
+
+  if (recorded > 0) {
+    const rate = detectionRate(r)
+    input.onLog?.(
+      rate.reportable
+        ? `미탐지 ${recorded}건 — 사람이 짚은 곳 중 ${rate.percent}% 를 우리도 짚었다 (${rate.note})`
+        : `미탐지 ${recorded}건 — ${rate.note}`,
+    )
+  }
+  return recorded
+}
+
+/**
+ * 미탐지 기록의 키.
+ *
+ * `feedback.findingId` 를 재사용하되 **접두어로 구분한다.** 이것은 우리
+ * finding 의 id 가 아니라 사람 코멘트의 id 라서, 섞이면 존재하지 않는
+ * finding 을 가리키는 행이 된다.
+ */
+export function missedKey(commentId: number): string {
+  return `comment:${commentId}`
+}
+
+/**
+ * 우리 로그인을 알 수 없을 때 쓰는 자리표시자.
+ *
+ * **빈 문자열을 쓰지 않는다.** 코멘트 작성자가 비어 있는 경우와 겹쳐서,
+ * 우리 코멘트가 사람 지적으로 기록될 수 있다.
+ */
+export const NO_SELF_LOGIN = '\u0000unknown-self'
 
 export function recordAcceptance(db: Db, input: AcceptanceInput): AcceptanceSummary {
   const summary: AcceptanceSummary = { accepted: 0, notAccepted: 0, pending: 0 }

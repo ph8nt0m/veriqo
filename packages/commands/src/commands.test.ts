@@ -13,6 +13,7 @@ import {
   ALIASES_LONGEST_FIRST,
   COMMANDS,
   type CommandName,
+  type CommandSpec,
   findCommand,
   notImplementedMessage,
 } from './registry.js'
@@ -359,11 +360,17 @@ describe('help', () => {
 
 describe('아직 없는 기능', () => {
   it('없는 것은 없다고 말한다 — 조용히 무시하지 않는다', () => {
-    const spec = findCommand('generate project vocabulary')
-    expect(spec?.needs).toBeDefined()
-    const msg = spec === undefined ? undefined : notImplementedMessage(spec)
+    // **지금은 `needs` 가 붙은 명령이 하나도 없다.** 그래도 이 메커니즘은
+    // 살아 있어야 한다 — 다음에 명령을 먼저 등록하고 기능을 나중에 붙일 때,
+    // 조용히 무시하는 대신 "언제 온다"를 말해야 한다.
+    const spec = { ...(findCommand('review') as CommandSpec), needs: 'P99 (가상)' }
+    const msg = notImplementedMessage(spec)
     expect(msg).toContain('아직 구현되지 않았다')
-    expect(msg).toContain('P15')
+    expect(msg).toContain('P99')
+  })
+
+  it('지금은 미구현 명령이 없다 — 전부 붙었다', () => {
+    expect(COMMANDS.filter((c) => c.needs !== undefined)).toEqual([])
   })
 
   it('이미 되는 명령에는 그 안내가 없다', () => {
@@ -394,13 +401,9 @@ describe('아직 없는 기능', () => {
     }
   })
 
-  it('help 가 미구현을 표시한다', () => {
+  it('help 가 미구현 표시를 남기지 않는다 — 전부 붙었다', () => {
     const t = helpText()
-    expect(t).toContain('아직 없다')
-    expect(t).toContain('P15 (knowledge base)')
-    // 붙은 기능을 미구현으로 표시하지 않는다.
-    expect(t).not.toContain('P14')
-    expect(t).not.toContain('P16')
+    expect(t).not.toContain('아직 없다')
   })
 
   it('파싱은 미구현 여부와 무관하다 — 위치·별칭은 지금 검사한다', () => {

@@ -75,6 +75,11 @@ veriqo daemon 전용:
   --port <n>             포트 (기본 7391, 점유 시 자동 증가)
   --static <경로>        대시보드 정적 자산 디렉터리
                          (기본: 번들된 대시보드. pnpm build:ui 로 만든다)
+  --public-url <url>     cloudflared 터널로 공개할 https 주소
+                         이 호스트로 온 요청에만 비밀번호를 요구한다 (로컬은 무마찰)
+  --password-file <경로> 공개 접속 비밀번호 파일 (0600 이어야 한다)
+                         기본: ~/.config/veriqo/dashboard-password
+                         VERIQO_DASHBOARD_PASSWORD 환경변수가 파일보다 세다
 
 veriqo watch 전용:
   --org <조직>           조직 전체의 PR 을 감시한다 (리포를 미리 클론하지 않아도 된다)
@@ -173,6 +178,8 @@ async function main(argv: string[]): Promise<number> {
         'include-bots': { type: 'boolean' },
         author: { type: 'string', multiple: true },
         port: { type: 'string' },
+        'public-url': { type: 'string' },
+        'password-file': { type: 'string' },
         static: { type: 'string' },
         host: { type: 'string' },
         concurrency: { type: 'string' },
@@ -249,6 +256,8 @@ async function main(argv: string[]): Promise<number> {
     const dFlags: DaemonFlags = {}
     if (typeof v.static === 'string') dFlags.staticDir = v.static
     if (typeof v.host === 'string') dFlags.host = v.host
+    if (typeof v['public-url'] === 'string') dFlags.publicUrl = v['public-url']
+    if (typeof v['password-file'] === 'string') dFlags.passwordFile = v['password-file']
     if (typeof v.port === 'string') {
       const n = Number.parseInt(v.port, 10)
       if (!Number.isInteger(n) || n < 1 || n > 65535) {
