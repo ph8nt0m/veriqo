@@ -325,3 +325,15 @@ export type DiffFile = {
   rich: RichKind
   hunks: Hunk[]
 }
+
+/**
+ * Code Peek 결과 (`/api/repos/:id/peek`).
+ *
+ * **`approximate` 는 늘 true 다.** `git grep` 문자열 매칭이라 같은 이름의 다른
+ * 심볼이 섞인다 — "정의로 이동"이 아니라 "이 이름이 선언된 곳 후보"다.
+ */
+export type PeekResult = {
+  hits: Array<{ path: string; line: number; text: string }>
+  approximate: boolean
+  note: string
+}

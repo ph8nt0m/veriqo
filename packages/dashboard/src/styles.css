@@ -1651,3 +1651,63 @@ button {
 .diff.expanded .diff-line {
   opacity: 0.75;
 }
+
+/* Code Peek — diff 위에 떠서 맥락을 잃지 않는다 */
+.peek {
+  position: sticky;
+  bottom: 0;
+  background: var(--card);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  padding: var(--s2) var(--s3);
+  margin-top: var(--s2);
+  z-index: 3;
+}
+
+.peek-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.peek-symbol {
+  font-weight: 600;
+}
+
+.peek-close {
+  margin-left: auto;
+  background: none;
+  border: none;
+  color: var(--fg-dim);
+  cursor: pointer;
+  font-size: var(--t-lead);
+  line-height: 1;
+}
+
+.peek-list {
+  list-style: none;
+  margin: var(--s2) 0;
+  padding: 0;
+}
+
+.peek-list > li {
+  display: flex;
+  gap: var(--s2);
+  align-items: baseline;
+  padding: var(--s1) 0;
+}
+
+.peek-where {
+  flex: 0 0 auto;
+  color: var(--fg-dim);
+  font-size: var(--t-meta);
+}
+
+.peek-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--t-meta);
+}

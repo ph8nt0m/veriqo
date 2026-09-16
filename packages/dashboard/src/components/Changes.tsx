@@ -2,6 +2,7 @@ import { expandContext, splitRows } from '@veriqo/core/diff-view'
 import { type JSX, useCallback, useEffect, useRef, useState } from 'react'
 import { shortenPath } from '../format'
 import type { DiffFile, Hunk, ReviewDiff } from '../types'
+import { symbolFromSelection } from './Peek'
 
 /**
  * 이 리뷰가 본 변경 (ADR-0020 티어 B).
@@ -21,6 +22,7 @@ export function Changes({
   selectedId,
   onSelect,
   loadFile,
+  onPeek,
 }: {
   diff?: ReviewDiff | undefined
   /** unified / split. `u` 키가 바꾼다 */
@@ -39,6 +41,14 @@ export function Changes({
    * 눌러도 아무 일 없는 버튼을 두지 않는다.
    */
   loadFile?: (path: string) => Promise<string[]>
+  /**
+   * 코드에서 단어를 더블클릭하면 부른다 (Code Peek).
+   *
+   * 식별자마다 버튼을 만들지 않는 이유: diff 한 화면에 식별자가 수백 개라
+   * DOM 이 그만큼 늘고 키보드 탐색이 망가진다. 브라우저가 이미 더블클릭에
+   * 단어 선택을 해 주므로 그것을 읽는다 — **추가 DOM 이 없다.**
+   */
+  onPeek?: (symbol: string) => void
 }): JSX.Element {
   if (diff === undefined) return <div className="more">변경을 읽는 중…</div>
   if (!diff.available) {
@@ -77,6 +87,7 @@ export function Changes({
           {...(selectedId !== undefined ? { selectedId } : {})}
           {...(onSelect !== undefined ? { onSelect } : {})}
           {...(loadFile !== undefined ? { loadFile } : {})}
+          {...(onPeek !== undefined ? { onPeek } : {})}
         />
       ))}
     </div>
@@ -96,6 +107,7 @@ export function FileBlock({
   selectedId,
   onSelect,
   loadFile,
+  onPeek,
 }: {
   file: DiffFile
   split: boolean
@@ -103,6 +115,7 @@ export function FileBlock({
   selectedId?: string | undefined
   onSelect?: (id: string) => void
   loadFile?: (path: string) => Promise<string[]>
+  onPeek?: (symbol: string) => void
 }): JSX.Element {
   const counts = countLines(file.hunks)
   const summary = (
@@ -137,6 +150,7 @@ export function FileBlock({
           {...(selectedId !== undefined ? { selectedId } : {})}
           {...(onSelect !== undefined ? { onSelect } : {})}
           {...(loadFile !== undefined ? { loadFile: () => loadFile(file.path) } : {})}
+          {...(onPeek !== undefined ? { onPeek } : {})}
         />
       ))}
     </details>
@@ -150,6 +164,7 @@ function HunkBlock({
   selectedId,
   onSelect,
   loadFile,
+  onPeek,
 }: {
   hunk: Hunk
   split: boolean
@@ -157,6 +172,7 @@ function HunkBlock({
   selectedId?: string | undefined
   onSelect?: (id: string) => void
   loadFile?: () => Promise<string[]>
+  onPeek?: (symbol: string) => void
 }): JSX.Element {
   const expand = useExpand(hunk, loadFile)
   return (
@@ -182,6 +198,7 @@ function HunkBlock({
           marks={marks}
           {...(selectedId !== undefined ? { selectedId } : {})}
           {...(onSelect !== undefined ? { onSelect } : {})}
+          {...(onPeek !== undefined ? { onPeek } : {})}
         />
       )}
       {expand.after.length > 0 && <ContextLines lines={expand.after} />}
@@ -295,11 +312,13 @@ function UnifiedHunk({
   marks = [],
   selectedId,
   onSelect,
+  onPeek,
 }: {
   hunk: Hunk
   marks?: readonly FindingMark[]
   selectedId?: string | undefined
   onSelect?: (id: string) => void
+  onPeek?: (symbol: string) => void
 }): JSX.Element {
   /**
    * 고른 지적의 줄로 스크롤한다.
@@ -348,7 +367,23 @@ function UnifiedHunk({
                 {at.length > 1 ? at.length : '●'}
               </button>
             )}
-            <span className="lt">{l.text}</span>
+            {/* 더블클릭하면 브라우저가 단어를 고른다. 그것을 심볼로 본다 */}
+            {/* biome-ignore lint/a11y/noStaticElementInteractions: 더블클릭은 보조 경로다 — 코드는 읽기 전용 텍스트이고 키보드 사용자는 선택 후 팔레트를 쓴다 */}
+            <span
+              className="lt"
+              onDoubleClick={
+                onPeek === undefined
+                  ? undefined
+                  : () => {
+                      const picked = symbolFromSelection(
+                        globalThis.getSelection?.()?.toString() ?? '',
+                      )
+                      if (picked !== undefined) onPeek(picked)
+                    }
+              }
+            >
+              {l.text}
+            </span>
           </div>
         )
       })}

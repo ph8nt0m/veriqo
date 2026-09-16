@@ -906,7 +906,15 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
           '-n',
           '--max-count=5',
           '-E',
-          `(function|class|const|let|var|type|interface|enum|def|fn|struct)[[:space:]]+${symbol}\\b`,
+          /**
+           * **`\b` 를 쓰지 않는다.** `git grep -E` 는 POSIX ERE 라 GNU 확장인
+           * `\b` 를 모르고, 그 패턴은 **아무것도 매칭하지 않는다.** 이 엔드포인트는
+           * 그래서 처음부터 늘 빈 결과를 줬다 — 부르는 UI 가 없어서 아무도 몰랐다.
+           *
+           * 대신 "식별자 문자가 아닌 것 또는 줄 끝"으로 경계를 만든다.
+           * `computeTotal` 이 `computeTotalX` 에 걸리지 않는 것을 실측했다.
+           */
+          `(function|class|const|let|var|type|interface|enum|def|fn|struct)[[:space:]]+${symbol}([^A-Za-z0-9_$]|$)`,
         ],
         { cwd: row.path },
       )

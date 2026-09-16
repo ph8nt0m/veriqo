@@ -24,6 +24,7 @@ import { optionLabel } from './Header'
 import { Held } from './Held'
 import { Learnings, metaOf } from './Learnings'
 import { Orgs, stateOf } from './Orgs'
+import { Peek, symbolFromSelection } from './Peek'
 import { Readiness } from './Readiness'
 import { Runs } from './Runs'
 import { Stack } from './Stack'
@@ -1147,5 +1148,71 @@ describe('컨텍스트 확장', () => {
     )
     expect(html).toContain('위 20줄')
     expect(html).toContain('아래 20줄')
+  })
+})
+
+describe('Code Peek', () => {
+  it('심볼이 없으면 아무것도 그리지 않는다', () => {
+    expect(renderToStaticMarkup(<Peek onClose={() => {}} />)).toBe('')
+  })
+
+  it('찾는 중임을 말한다 — 빈 결과와 구별된다', () => {
+    const html = renderToStaticMarkup(<Peek symbol="createOrder" onClose={() => {}} />)
+    expect(html).toContain('찾는 중')
+    expect(html).toContain('createOrder')
+  })
+
+  it('**"없다"가 아니라 방법의 한계를 쓴다**', () => {
+    const html = renderToStaticMarkup(
+      <Peek
+        symbol="createOrder"
+        result={{ hits: [], approximate: true, note: '정의를 찾지 못했다' }}
+        onClose={() => {}}
+      />,
+    )
+    expect(html).toContain('정의를 찾지 못했다')
+  })
+
+  it('결과와 함께 근사임을 늘 쓴다 — 정답처럼 보이면 잘못된 파일을 읽는다', () => {
+    const html = renderToStaticMarkup(
+      <Peek
+        symbol="createOrder"
+        result={{
+          hits: [{ path: 'src/order.ts', line: 12, text: 'export function createOrder() {' }],
+          approximate: true,
+          note: '문자열 매칭이다 — 같은 이름의 다른 심볼이 섞일 수 있다',
+        }}
+        onClose={() => {}}
+      />,
+    )
+    expect(html).toContain('src/order.ts')
+    expect(html).toContain('12')
+    expect(html).toContain('같은 이름의 다른 심볼')
+  })
+})
+
+describe('더블클릭으로 고른 단어', () => {
+  it('식별자를 받는다', () => {
+    expect(symbolFromSelection('createOrder')).toBe('createOrder')
+    expect(symbolFromSelection('  sumAll  ')).toBe('sumAll')
+    expect(symbolFromSelection('_private$x')).toBe('_private$x')
+  })
+
+  it('**키워드는 거른다** — `const` 를 찾으면 파일 전체가 걸린다', () => {
+    for (const k of ['const', 'function', 'class', 'return', 'import']) {
+      expect(symbolFromSelection(k), k).toBeUndefined()
+    }
+  })
+
+  it('짧은 이름은 거른다 — 후보가 너무 많아 쓸모가 없다', () => {
+    expect(symbolFromSelection('i')).toBeUndefined()
+    expect(symbolFromSelection('xs')).toBeUndefined()
+  })
+
+  it('식별자가 아니면 거른다 — 데몬이 400 을 주고 화면에는 아무 일도 없다', () => {
+    expect(symbolFromSelection('')).toBeUndefined()
+    expect(symbolFromSelection('123')).toBeUndefined()
+    expect(symbolFromSelection('a.b')).toBeUndefined()
+    expect(symbolFromSelection('two words')).toBeUndefined()
   })
 })

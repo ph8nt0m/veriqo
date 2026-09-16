@@ -1,4 +1,11 @@
-import type { ReviewDetail, ReviewDiff, ReviewListItem, Session, Severity } from './types'
+import type {
+  PeekResult,
+  ReviewDetail,
+  ReviewDiff,
+  ReviewListItem,
+  Session,
+  Severity,
+} from './types'
 
 /**
  * 데몬 API 클라이언트.
@@ -201,6 +208,17 @@ export class Client {
    * 열어 준 줄이 실제로 그 자리에 있던 줄이 아니다 — 호출자가 그 사실을
    * 화면에 써야 한다.
    */
+  /**
+   * 심볼 정의 후보 (Code Peek).
+   *
+   * **근사다.** 데몬이 `git grep` 으로 찾으므로 같은 이름의 다른 심볼이 섞인다 —
+   * 응답의 `note` 를 화면에 그대로 써야 한다.
+   */
+  async repoPeek(repoId: string, symbol: string): Promise<PeekResult> {
+    const q = new URLSearchParams({ symbol })
+    return await this.json(`/api/repos/${encodeURIComponent(repoId)}/peek?${q.toString()}`)
+  }
+
   async repoFile(repoId: string, path: string): Promise<{ path: string; lines: string[] }> {
     const q = new URLSearchParams({ path })
     return await this.json(`/api/repos/${encodeURIComponent(repoId)}/file?${q.toString()}`)

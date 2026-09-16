@@ -13,6 +13,7 @@ import { Held } from './components/Held'
 import { Learnings } from './components/Learnings'
 import { Orgs } from './components/Orgs'
 import { Palette } from './components/Palette'
+import { Peek } from './components/Peek'
 import { Readiness } from './components/Readiness'
 import { Runs } from './components/Runs'
 import { Search } from './components/Search'
@@ -26,6 +27,7 @@ import type {
   LearningFilter,
   LearningsResponse,
   OrgsResponse,
+  PeekResult,
   RepoEntry,
   ReviewDetail,
   ReviewDiff,
@@ -80,6 +82,8 @@ export function App(): JSX.Element {
    */
   const [showChanges, setShowChanges] = useState(false)
   const [diff, setDiff] = useState<ReviewDiff | undefined>(undefined)
+  /** Code Peek. 심볼만 있고 결과가 없으면 "찾는 중"이다 */
+  const [peek, setPeek] = useState<{ symbol: string; result?: PeekResult } | undefined>(undefined)
   const [snapshots, setSnapshots] = useState<SnapshotEntry[]>([])
   const [snapshotId, setSnapshotId] = useState<string | undefined>(undefined)
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -778,10 +782,32 @@ export function App(): JSX.Element {
                     ? {
                         loadFile: async (path: string) =>
                           (await client.repoFile(repoId, path)).lines,
+                        onPeek: (symbol: string) => {
+                          setPeek({ symbol })
+                          void client
+                            .repoPeek(repoId, symbol)
+                            .then((result) => setPeek({ symbol, result }))
+                            .catch(() =>
+                              // **조용히 닫지 않는다.** 실패와 "못 찾음"은 다르다.
+                              setPeek({
+                                symbol,
+                                result: {
+                                  hits: [],
+                                  approximate: true,
+                                  note: '정의를 찾는 요청이 실패했다',
+                                },
+                              }),
+                            )
+                        },
                       }
                     : {})}
                 />
               )}
+              <Peek
+                {...(peek !== undefined ? { symbol: peek.symbol } : {})}
+                {...(peek?.result !== undefined ? { result: peek.result } : {})}
+                onClose={() => setPeek(undefined)}
+              />
               <Filters
                 buckets={detail.buckets}
                 total={detail.total}
