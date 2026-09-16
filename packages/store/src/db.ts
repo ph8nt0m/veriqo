@@ -310,6 +310,25 @@ const MIGRATIONS: Migration[] = [
       'CREATE INDEX IF NOT EXISTS fired_pr ON fired_triggers (repo_id, pr_number)',
     ],
   },
+  {
+    version: 7,
+    name: 'learnings',
+    // `rule_proposals` 는 자동 채굴 제안만 담는 이름이었다. 실제로는 채팅·
+    // 파일·CSV 로 만든 learning 이 같은 테이블에 들어가므로 이름을 맞춘다
+    // (ADR-0008). 데이터는 그대로 옮겨간다.
+    up: [
+      'ALTER TABLE rule_proposals RENAME TO learnings',
+      `ALTER TABLE learnings ADD COLUMN source TEXT NOT NULL DEFAULT 'auto'`,
+      'ALTER TABLE learnings ADD COLUMN created_by TEXT',
+      'ALTER TABLE learnings ADD COLUMN file_pattern TEXT',
+      // **기본이 0 이다.** 기존 행에는 소스 PR 이 없으므로 PR 한정이 아니다.
+      'ALTER TABLE learnings ADD COLUMN pr_scoped INTEGER NOT NULL DEFAULT 0',
+      'ALTER TABLE learnings ADD COLUMN approved_at INTEGER',
+      'DROP INDEX IF EXISTS proposals_repo_status',
+      'CREATE INDEX IF NOT EXISTS learnings_repo_status ON learnings (repo_id, status)',
+      'CREATE INDEX IF NOT EXISTS learnings_last_used ON learnings (last_used_at)',
+    ],
+  },
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)?.version ?? 0

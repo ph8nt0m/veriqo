@@ -194,9 +194,14 @@ export const feedback = sqliteTable(
   (t) => [index('feedback_finding').on(t.findingId), index('feedback_kind').on(t.kind)],
 )
 
-/** 자동 학습 룰의 승인 큐 (ADR-0008). 자동 적용하지 않는다. */
-export const ruleProposals = sqliteTable(
-  'rule_proposals',
+/**
+ * learnings (ADR-0008). **자동 적용하지 않는다** — 승인 큐를 거친다.
+ *
+ * 채팅·파일 임포트·CSV·자동 채굴이 전부 여기 들어온다. `source` 가 어디서
+ * 왔는지 남기고, 대시보드 상세와 CSV 내보내기가 그것을 보여 준다.
+ */
+export const learnings = sqliteTable(
+  'learnings',
   {
     id: integer('id').primaryKey({ autoIncrement: true }),
     repoId: text('repo_id').notNull(),
@@ -207,18 +212,39 @@ export const ruleProposals = sqliteTable(
       .default('auto'),
     /** 이 제안을 뒷받침한 신호 수 */
     evidenceCount: integer('evidence_count').notNull().default(1),
+    /** 어디서 왔나 — 채팅·파일·CSV·자동 채굴 */
+    source: text('source', { enum: ['chat', 'file', 'csv', 'auto'] })
+      .notNull()
+      .default('auto'),
+    /** 누가 만들었나. 대시보드 필터와 상세가 쓴다 */
+    createdBy: text('created_by'),
+    /** 이 learning 이 걸리는 파일 패턴. 없으면 리포 전체 */
+    filePattern: text('file_pattern'),
     status: text('status', { enum: ['pending', 'approved', 'rejected'] })
       .notNull()
       .default('pending'),
-    /** 열린 PR 에서 만든 학습은 머지 전까지 그 PR 에만 적용된다 (ADR-0008) */
+    /**
+     * 어느 PR 에서 만들어졌나. **머지 후에도 남긴다** — 출처를 지우면
+     * 대시보드에서 "이게 어디서 왔지"를 답할 수 없다.
+     */
     sourcePrNumber: integer('source_pr_number'),
+    /**
+     * 아직 그 PR 에만 적용되나 (ADR-0008 소스 PR 스코핑).
+     * 어느 브랜치로든 머지되면 `false` 가 되어 리포 전역으로 승격한다.
+     */
+    prScoped: integer('pr_scoped', { mode: 'boolean' }).notNull().default(false),
+    /** 승인된 시각. `approval_delay` 자동 승인도 여기 찍는다 */
+    approvedAt: integer('approved_at'),
     /** 적용 횟수·최종 사용 시각. 대시보드 KPI 카드에 쓴다 */
     usageCount: integer('usage_count').notNull().default(0),
     lastUsedAt: integer('last_used_at'),
     createdAt: integer('created_at').notNull().$defaultFn(now),
     updatedAt: integer('updated_at').notNull().$defaultFn(now),
   },
-  (t) => [index('proposals_repo_status').on(t.repoId, t.status)],
+  (t) => [
+    index('learnings_repo_status').on(t.repoId, t.status),
+    index('learnings_last_used').on(t.lastUsedAt),
+  ],
 )
 
 /**
@@ -397,7 +423,7 @@ export const schema = {
   findings,
   rejectedCandidates,
   feedback,
-  ruleProposals,
+  learnings,
   dismissals,
   securityLearnings,
   agentTranscripts,

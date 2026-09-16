@@ -1,0 +1,23 @@
+{
+  "name": "@veriqo/learnings",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "learnings · 수락 판정 · 지식 베이스 (ADR-0008)",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@veriqo/config": "workspace:*",
+    "@veriqo/core": "workspace:*",
+    "@veriqo/store": "workspace:*"
+  }
+}

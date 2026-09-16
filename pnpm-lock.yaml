@@ -194,6 +194,18 @@ importers:
         specifier: workspace:*
         version: link:../store
 
+  packages/learnings:
+    dependencies:
+      '@veriqo/config':
+        specifier: workspace:*
+        version: link:../config
+      '@veriqo/core':
+        specifier: workspace:*
+        version: link:../core
+      '@veriqo/store':
+        specifier: workspace:*
+        version: link:../store
+
   packages/plugin: {}
 
   packages/security:
