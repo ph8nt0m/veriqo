@@ -7,6 +7,7 @@ import type { FileDiff } from '../diff/parse.js'
 import type { Finding } from '../finding.js'
 import type { PrSnapshot } from '../watch/gating.js'
 import { buildAnchorIndex, resolveAnchor } from './anchor.js'
+import { parseQueueRef, QUEUE_PREFIX, type QueuedGroup } from './merge-queue.js'
 import { buildSuggestion } from './patch.js'
 import { FINDING_MARKER, readMarker, renderInlineComment, WALKTHROUGH_MARKER } from './render.js'
 import type {
@@ -599,6 +600,61 @@ export class GithubAdapter implements ScmAdapter {
     ]
     if (check.targetUrl !== undefined) args.push('-f', `target_url=${check.targetUrl}`)
     await this.write(args, `상태 체크 ${check.state} — ${check.description}`)
+  }
+
+  /**
+   * 머지 큐에 들어간 합성 커밋들 (ADR-0013).
+   *
+   * 웹훅을 받지 않으므로 **큐 브랜치를 직접 본다.** `matching-refs` 는 읽기
+   * 전용이고 한 번의 호출로 끝난다 — 폴링에 얹어도 레이트리밋을 크게 쓰지 않는다.
+   *
+   * 못 읽거나 파싱되지 않는 ref 는 **건너뛴다.** 엉뚱한 커밋에 통과 체크를
+   * 다는 것이 큐가 막히는 것보다 나쁘다.
+   */
+  async listQueuedGroups(owner: string, repo: string): Promise<QueuedGroup[]> {
+    type Raw = { ref: string; object: { sha: string } }
+    let raw: Raw[]
+    try {
+      raw = await this.json<Raw[]>([
+        'api',
+        `repos/${owner}/${repo}/git/matching-refs/heads/${QUEUE_PREFIX}`,
+      ])
+    } catch {
+      // 큐가 없으면 404 가 아니라 빈 배열이지만, 권한·네트워크 문제일 수도 있다.
+      // 어느 쪽이든 우리가 할 수 있는 일은 같다.
+      return []
+    }
+    if (!Array.isArray(raw)) return []
+    return raw
+      .map((r) => parseQueueRef(r.ref, r.object?.sha ?? ''))
+      .filter((g): g is QueuedGroup => g !== undefined)
+  }
+
+  /**
+   * 그 커밋에 우리가 단 상태 체크.
+   *
+   * 머지 큐 처리가 쓴다: **원 PR 의 판정을 합성 커밋으로 그대로 옮긴다.**
+   * DB 를 보지 않는 이유는 실제로 게시된 값이 정답이기 때문이다 — `--fail-on`
+   * 이나 차단 체크 때문에 DB 의 finding 수로는 복원되지 않는다.
+   */
+  async fetchOurStatus(
+    owner: string,
+    repo: string,
+    sha: string,
+  ): Promise<'success' | 'failure' | 'pending' | undefined> {
+    type Raw = { statuses?: Array<{ context?: string; state?: string }> }
+    let raw: Raw
+    try {
+      raw = await this.json<Raw>(['api', `repos/${owner}/${repo}/commits/${sha}/status`])
+    } catch {
+      return undefined
+    }
+    const ours = (raw.statuses ?? []).find((x) => x.context === VERIQO_CHECK_CONTEXT)
+    if (ours?.state === undefined) return undefined
+    if (ours.state === 'success') return 'success'
+    if (ours.state === 'pending') return 'pending'
+    // `failure` 와 `error` 를 구별하지 않는다 — 둘 다 큐를 막아야 한다.
+    return 'failure'
   }
 
   /**

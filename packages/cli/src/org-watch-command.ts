@@ -10,6 +10,7 @@ import {
   type OrgPr,
   preparePr,
   shouldReview,
+  syncMergeQueue,
   validateOrg,
 } from '@veriqo/core'
 import { closeDb, dataDir, openDb } from '@veriqo/store'
@@ -150,6 +151,11 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
           await sweepAll(prs, { db, selfLogin, workspace, io, dryRun: flags.dryRun === true })
         }
 
+        // 머지 큐를 **리뷰보다 먼저** 본다 (ADR-0013). 큐에 선 합성 커밋은
+        // 우리 체크가 없으면 영원히 막힌다 — 리뷰 한 회차를 기다리게 하면
+        // 그만큼 큐가 선다. 리뷰를 다시 돌리지는 않는다.
+        await sweepMergeQueues(prs, { io, dryRun: flags.dryRun === true })
+
         // 게이팅은 **리포별 설정**으로 판단해야 하는데, 설정을 읽으려면 클론이
         // 있어야 한다. 클론 없이 판단 가능한 것(draft·봇·작성자)을 먼저 걸러
         // 불필요한 클론을 막고, 라벨·브랜치 게이팅은 클론 뒤에 다시 본다.
@@ -253,6 +259,54 @@ async function sweepAll(
       if (r.handled > 0) deps.io.stderr(`${prKey(pr)} 명령 ${r.handled}개 처리`)
     } catch (e) {
       deps.io.stderr(`${prKey(pr)} 명령 처리 실패: ${e instanceof Error ? e.message : String(e)}`)
+    }
+  }
+}
+
+/**
+ * 이 회차에 본 리포들의 머지 큐를 훑는다.
+ *
+ * 큐가 없는 리포가 대부분이므로 **리포당 호출 한 번**으로 끝난다
+ * (`matching-refs`). 큐가 있을 때만 PR 별 조회로 들어간다.
+ */
+async function sweepMergeQueues(
+  prs: readonly { owner: string; repo: string }[],
+  deps: { io: CommandIo; dryRun: boolean },
+): Promise<void> {
+  const repos = new Map(prs.map((p) => [`${p.owner}/${p.repo}`, p]))
+  for (const { owner, repo } of repos.values()) {
+    try {
+      const gh = new GithubAdapter({
+        repoRoot: process.cwd(),
+        ...(deps.dryRun ? { dryRun: true } : {}),
+      })
+      const r = await syncMergeQueue(owner, repo, {
+        listQueuedGroups: (o, rp) => gh.listQueuedGroups(o, rp),
+        prHeadSha: async (o, rp, number) => {
+          try {
+            return (await gh.fetchPrMeta({ owner: o, repo: rp, number })).headSha
+          } catch {
+            // 큐에 있는데 PR 을 못 읽는 경우가 있다 (권한·삭제). **추측하지 않는다.**
+            return undefined
+          }
+        },
+        fetchOurStatus: (o, rp, sha) => gh.fetchOurStatus(o, rp, sha),
+        setStatus: (o, rp, sha, d) =>
+          gh.setStatusCheck({ owner: o, repo: rp, number: 0 }, sha, {
+            state: d.state,
+            description: d.description,
+          }),
+        onLog: (l) => deps.io.stderr(l),
+      })
+      if (r.groups > 0) {
+        deps.io.stderr(
+          `${owner}/${repo} 머지 큐 ${r.groups}개 (게시 ${r.posted} · 유지 ${r.skipped})`,
+        )
+      }
+    } catch (e) {
+      deps.io.stderr(
+        `${owner}/${repo} 머지 큐 처리 실패: ${e instanceof Error ? e.message : String(e)}`,
+      )
     }
   }
 }

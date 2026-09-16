@@ -272,6 +272,16 @@ export {
   VERIQO_CHECK_CONTEXT,
 } from './scm/github.js'
 export {
+  decideQueueCheck,
+  type PriorReview as QueuePriorReview,
+  parseQueueRef,
+  QUEUE_PREFIX,
+  type QueueDecision,
+  type QueuedGroup,
+  type SyncResult as MergeQueueSyncResult,
+  syncMergeQueue,
+} from './scm/merge-queue.js'
+export {
   listOrgOpenPrs,
   listOrgRepos,
   OrgError,
