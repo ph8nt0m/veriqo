@@ -35,6 +35,12 @@
     },
     {
       "path": "../tools"
+    },
+    {
+      "path": "../issues"
+    },
+    {
+      "path": "../security"
     }
   ]
 }

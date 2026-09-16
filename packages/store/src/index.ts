@@ -57,6 +57,7 @@ export {
   sourcePrs,
   updateLearning,
 } from './learnings.js'
+export { latestPlan, type NewPlan, type PlanRow, planHistory, savePlan } from './plans.js'
 export { markRead, markUnread, readIds } from './read.js'
 export {
   findRepo,
@@ -102,6 +103,7 @@ export {
   findings,
   firedTriggers,
   learnings,
+  plans,
   processedComments,
   prState,
   readFindings,

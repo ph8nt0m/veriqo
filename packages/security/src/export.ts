@@ -88,7 +88,10 @@ export function toSarif(findings: readonly Finding[], opts: SarifOptions): strin
             // 알 수 있어야 한다 — message 만으로는 부족하다.
             failureScenario: f.failureScenario,
           },
-          partialFingerprints: { veriqo: f.fingerprint },
+          // **빈 지문을 내보내지 않는다.** SARIF 소비자는 이것으로 중복을
+          // 지우는데, 전부 `''` 이면 서로 다른 결과가 같은 것으로 묶인다.
+          // 마이그레이션 8 이전 데이터에는 지문이 없다.
+          ...(f.fingerprint !== '' ? { partialFingerprints: { veriqo: f.fingerprint } } : {}),
         })),
         ...(opts.repoUri !== undefined
           ? { originalUriBaseIds: { SRCROOT: { uri: opts.repoUri } } }

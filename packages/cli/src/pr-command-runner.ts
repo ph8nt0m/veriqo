@@ -44,6 +44,7 @@ import {
   setPrState,
 } from '@veriqo/store'
 import { buildChatService, buildImportService } from './learning-service.js'
+import { buildPlanService } from './plan-service.js'
 import { ownerRepoFrom } from './post-command.js'
 import type { CommandIo } from './review-command.js'
 import { stackDiagrams } from './stack-service.js'
@@ -69,6 +70,8 @@ export type ServiceDeps = {
   touch?: CommandServices['touch']
   /** learnings 임포트. 주지 않으면 `buildImportService` 로 만든다 */
   importLearnings?: CommandServices['importLearnings']
+  /** 계획 생성기. 주지 않으면 `buildPlanService` 로 만든다 */
+  plan?: CommandServices['plan']
   /** PR 이 아직 열려 있나. 소스 PR 스코핑이 본다 */
   prOpen?: boolean
   /** 현재 스냅샷(`patchId`). 다이어그램 명령이 읽는다 */
@@ -221,6 +224,19 @@ export function buildServices(deps: ServiceDeps): CommandServices {
   // Finishing Touches 는 **쓰기 세션**이다. 관문 네 개는 `executeTouch` 안에
   // 있고, 여기서는 조립만 한다 (ADR-0018 Part 5).
   services.importLearnings = deps.importLearnings ?? buildImportService(learningDeps(deps))
+  // 계획은 **읽기 전용 세션**이다 (ADR-0019). 계획을 세우려고 연 세션이
+  // 코드를 고치면 안 된다.
+  services.plan =
+    deps.plan ??
+    buildPlanService({
+      gh: deps.gh,
+      pr: deps.pr,
+      repoId: deps.repoId,
+      repoRoot: deps.repoRoot,
+      db: deps.db,
+      ...(deps.model !== undefined ? { model: deps.model } : {}),
+      ...(deps.onLog !== undefined ? { onLog: deps.onLog } : {}),
+    })
   // 다이어그램은 **이미 만든 레이어에서 읽는다.** 명령마다 다시 생성하면
   // 같은 스냅샷에 다른 그림이 나와 사용자가 무엇을 믿을지 알 수 없다.
   services.diagrams = async () => {

@@ -1,4 +1,12 @@
-import { index, integer, primaryKey, sqliteTable, text, unique } from 'drizzle-orm/sqlite-core'
+import {
+  index,
+  integer,
+  primaryKey,
+  sqliteTable,
+  text,
+  unique,
+  uniqueIndex,
+} from 'drizzle-orm/sqlite-core'
 
 /**
  * SQLite 스키마 (ADR-0011).
@@ -372,6 +380,32 @@ export const prState = sqliteTable(
 )
 
 /**
+ * 구현 계획 (ADR-0019 Part 2).
+ *
+ * **버전을 덮지 않고 쌓는다.** 리파인할 때마다 새 행이 생긴다 — 무엇을·언제·
+ * 왜 결정했는지가 감사 추적이고, 덮어쓰면 "예전엔 왜 저렇게 했지"에 답할 수
+ * 없다.
+ */
+export const plans = sqliteTable(
+  'plans',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    repoId: text('repo_id').notNull(),
+    issueNumber: integer('issue_number').notNull(),
+    /** 1부터. 같은 이슈 안에서 유일하다 */
+    version: integer('version').notNull(),
+    markdown: text('markdown').notNull(),
+    /** 구조화 원본. 렌더만 바뀌어도 다시 만들지 않으려고 둔다 */
+    planJson: text('plan_json', { mode: 'json' }).notNull().$type<unknown>(),
+    createdBy: text('created_by'),
+    /** 이 버전을 만든 리파인 요청. 1버전이면 없다 */
+    refineRequest: text('refine_request'),
+    createdAt: integer('created_at').notNull().$defaultFn(now),
+  },
+  (t) => [uniqueIndex('plans_version').on(t.repoId, t.issueNumber, t.version)],
+)
+
+/**
  * 읽은 finding (ADR-0020 티어 C).
  *
  * **무시(dismiss)와 다르다.** 무시는 "이건 문제가 아니다"이고 읽음은 "이건
@@ -471,6 +505,7 @@ export const schema = {
   findings,
   changeStacks,
   firedTriggers,
+  plans,
   readFindings,
   rejectedCandidates,
   feedback,

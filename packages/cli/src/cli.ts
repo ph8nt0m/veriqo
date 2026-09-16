@@ -7,6 +7,7 @@ import { type OrgWatchFlags, orgWatchCommand } from './org-watch-command.js'
 import { type PostFlags, postCommand } from './post-command.js'
 import { runPrCommand } from './pr-command-runner.js'
 import { formatError, type ReviewFlags, reviewCommand } from './review-command.js'
+import { type SecurityFlags, securityCommand } from './security-command.js'
 import { type WatchFlags, watchCommand } from './watch-command.js'
 
 /**
@@ -28,6 +29,7 @@ const USAGE = `veriqo — 로컬 코드 리뷰
   veriqo watch --org <조직>     조직 전체의 PR 을 감시한다
   veriqo daemon [옵션]          데몬 + 대시보드를 띄운다 (127.0.0.1 전용)
   veriqo learnings [옵션]       learnings 를 보고 승인하고 파일로 내보낸다
+  veriqo security --format <형식>  결과를 SARIF·CSV·JSON·agents 로 내보낸다
 
 스코프 (ADR-0003):
   --base <브랜치>        이 브랜치와의 merge-base 부터 비교 (기본: 기본 브랜치 자동 감지)
@@ -57,6 +59,11 @@ const USAGE = `veriqo — 로컬 코드 리뷰
   --no-skip-rules        문서·락파일만 바뀐 변경도 리뷰한다
   --concurrency <n>      동시에 띄우는 claude 프로세스 수 (기본 4)
   --cwd <경로>           이 디렉터리의 리포를 리뷰한다 (기본: 현재 디렉터리)
+
+veriqo security 전용:
+  --format <형식>        sarif · csv · json · agents (기본 sarif)
+  --out <경로>           파일로 쓴다 (기본: 표준 출력)
+  --security-only        보안 카테고리만 내보낸다
 
 veriqo learnings 전용:
   --export               .veriqo/learned.md 에 승인된 규약을 쓴다 (사람이 읽는 사본)
@@ -103,7 +110,16 @@ async function main(argv: string[]): Promise<number> {
     process.stdout.write(USAGE)
     return command === undefined ? 1 : 0
   }
-  const KNOWN = ['review', 'pr', 'install-hook', 'trust', 'watch', 'daemon', 'learnings']
+  const KNOWN = [
+    'review',
+    'pr',
+    'install-hook',
+    'trust',
+    'watch',
+    'daemon',
+    'learnings',
+    'security',
+  ]
   if (!KNOWN.includes(command)) {
     process.stderr.write(`알 수 없는 커맨드: ${command}\n\n${USAGE}`)
     return 1
@@ -160,7 +176,13 @@ async function main(argv: string[]): Promise<number> {
         static: { type: 'string' },
         host: { type: 'string' },
         concurrency: { type: 'string' },
+        // `learnings --export` 는 값이 없고 `security --format sarif` 는 값이 있다.
+        // **한 이름으로 겸하지 않는다** — parseArgs 는 문자열 옵션에 값이 없으면
+        // `Option '--export <value>' argument missing` 으로 죽는다 (실측).
         export: { type: 'boolean' },
+        format: { type: 'string' },
+        out: { type: 'string' },
+        'security-only': { type: 'boolean' },
         approve: { type: 'string' },
         reject: { type: 'string' },
       },
@@ -324,6 +346,15 @@ async function main(argv: string[]): Promise<number> {
       hookFlags.failOn = failOn as 'critical' | 'major' | 'minor'
     }
     return await hookCommand(hookFlags, io)
+  }
+
+  if (command === 'security') {
+    const sf: SecurityFlags = {}
+    if (flags.cwd !== undefined) sf.cwd = flags.cwd
+    if (typeof v.format === 'string') sf.format = v.format
+    if (typeof v.out === 'string') sf.out = v.out
+    if (v['security-only'] === true) sf.securityOnly = true
+    return await securityCommand(sf, io)
   }
 
   if (command === 'learnings') {

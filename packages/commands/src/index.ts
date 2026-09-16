@@ -52,6 +52,7 @@ export {
   formatQuota,
   type ImportOutcome,
   importPath,
+  type PlanReport,
   type QuotaInfo,
   type TouchReport,
   type TouchRequest,

@@ -43,6 +43,7 @@ export type CommandName =
   | 'fix-ci commit'
   | 'simplify'
   | 'resolve merge conflict'
+  | 'plan'
   | 'generate sequence diagram'
   | 'approve'
   | 'resolve'
@@ -169,6 +170,14 @@ export const COMMANDS: readonly CommandSpec[] = [
     aliases: ['fix-ci', 'fix ci', 'fixci'],
     sites: ALL_PR,
     summary: 'CI 실패를 고친다 (commit 없으면 스택 PR)',
+  },
+  {
+    name: 'plan',
+    aliases: ['plan'],
+    // 이슈에서도 PR 에서도 쓴다. **자리 제약이 의미를 바꾸지 않는다** —
+    // 어디서 부르든 "이걸 어떻게 만들까"를 묻는 것이다 (ADR-0019).
+    sites: ALL_PR,
+    summary: '구현 계획을 만든다 — Summary·Research·Design Choices·Phases·Tasks·Agent Prompt',
   },
   {
     name: 'simplify',

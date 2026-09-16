@@ -68,9 +68,15 @@ importers:
       '@veriqo/daemon':
         specifier: workspace:*
         version: link:../daemon
+      '@veriqo/issues':
+        specifier: workspace:*
+        version: link:../issues
       '@veriqo/learnings':
         specifier: workspace:*
         version: link:../learnings
+      '@veriqo/security':
+        specifier: workspace:*
+        version: link:../security
       '@veriqo/stack':
         specifier: workspace:*
         version: link:../stack

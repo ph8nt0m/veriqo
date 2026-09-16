@@ -79,6 +79,13 @@ export type CommandServices = {
    * sequence 를 그리면 의미 없는 화살표가 나온다.
    */
   diagrams?: (prNumber: number) => Promise<DiagramReport>
+  /**
+   * 구현 계획을 만든다 (ADR-0019).
+   *
+   * **5~10분 걸린다.** 호출자가 그 사실을 사용자에게 먼저 알려야 한다 —
+   * 아무 응답 없이 10분이 지나면 명령이 삼켜진 것으로 보인다.
+   */
+  plan?: (input: { prNumber: number; refine?: string; by: string }) => Promise<PlanReport>
   importLearnings?: (input: {
     prNumber: number
     /** 사용자가 적은 경로 원문 */
@@ -87,6 +94,15 @@ export type CommandServices = {
     format: 'text' | 'csv'
     by: string
   }) => Promise<ImportOutcome>
+}
+
+export type PlanReport = {
+  /** 게시할 마크다운 */
+  markdown?: string
+  /** 몇 번째 버전인가. **모든 버전을 보존한다** (ADR-0019) */
+  version?: number
+  /** 실패했으면 이유 */
+  error?: string
 }
 
 export type DiagramReport = {
@@ -363,6 +379,30 @@ export function buildHandlers(services: CommandServices): HandlerMap {
           '',
           ...blocks,
         ].join('\n'),
+      }
+    }
+  }
+
+  if (services.plan !== undefined) {
+    map.plan = async (ctx) => {
+      const refine = ctx.args.trim()
+      const r = await services.plan?.({
+        prNumber: ctx.prNumber,
+        ...(refine !== '' ? { refine } : {}),
+        by: ctx.author,
+      })
+      if (r === undefined) return { acted: false }
+      if (r.error !== undefined) return { acted: false, reply: r.error }
+      if (r.markdown === undefined || r.markdown.trim() === '') {
+        // **조용한 성공을 만들지 않는다.**
+        return { acted: false, reply: '계획을 만들지 못했다 — 출력이 비어 있다.' }
+      }
+      return {
+        acted: true,
+        reply:
+          r.version === undefined || r.version <= 1
+            ? r.markdown
+            : `${r.markdown}\n\n_버전 ${r.version}. 이전 버전은 위 코멘트에 남아 있다._`,
       }
     }
   }

@@ -374,6 +374,26 @@ const MIGRATIONS: Migration[] = [
       'CREATE INDEX IF NOT EXISTS read_repo ON read_findings (repo_id)',
     ],
   },
+  {
+    version: 11,
+    name: 'plans',
+    // **모든 버전을 보존한다** (ADR-0019). 무엇을·언제·왜 결정했는지가 감사
+    // 추적이고, 덮어쓰면 "예전엔 왜 저렇게 했지"에 답할 수 없다.
+    up: [
+      `CREATE TABLE IF NOT EXISTS plans (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        repo_id TEXT NOT NULL,
+        issue_number INTEGER NOT NULL,
+        version INTEGER NOT NULL,
+        markdown TEXT NOT NULL,
+        plan_json TEXT NOT NULL,
+        created_by TEXT,
+        refine_request TEXT,
+        created_at INTEGER NOT NULL
+      )`,
+      'CREATE UNIQUE INDEX IF NOT EXISTS plans_version ON plans (repo_id, issue_number, version)',
+    ],
+  },
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)?.version ?? 0

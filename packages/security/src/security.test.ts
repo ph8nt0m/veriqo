@@ -429,3 +429,15 @@ describe('JSON', () => {
     expect(JSON.parse(toJson([finding()])).findings).toHaveLength(1)
   })
 })
+
+describe('SARIF 지문', () => {
+  it('빈 지문을 내보내지 않는다 — 전부 같은 것으로 묶인다', () => {
+    const d = JSON.parse(toSarif([finding({ fingerprint: '' })], { version: '0' }))
+    expect(d.runs[0].results[0]).not.toHaveProperty('partialFingerprints')
+  })
+
+  it('지문이 있으면 넣는다', () => {
+    const d = JSON.parse(toSarif([finding({ fingerprint: 'abc' })], { version: '0' }))
+    expect(d.runs[0].results[0].partialFingerprints.veriqo).toBe('abc')
+  })
+})
