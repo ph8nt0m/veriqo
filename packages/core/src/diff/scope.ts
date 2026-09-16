@@ -164,6 +164,27 @@ async function gitAllowFail(cwd: string, args: readonly string[]): Promise<strin
 
 /** 스코프에 해당하는 diff 를 모아 파싱한다. */
 export async function collectDiff(cwd: string, flags: ScopeFlags = {}): Promise<FileDiff[]> {
+  return (await collectDiffWithScope(cwd, flags)).files
+}
+
+export type CollectedDiff = {
+  files: FileDiff[]
+  /**
+   * 실제로 쓴 스코프.
+   *
+   * **리뷰가 무엇과 비교했는지 기록해야 나중에 그 diff 를 다시 뜰 수 있다.**
+   * 예전에는 `collectDiff` 가 파일만 돌려줘서 `reviews.base_sha` 가 늘 NULL
+   * 이었고, 그래서 "이 리뷰가 본 코드를 보여 달라"에 답할 수 없었다 —
+   * 대시보드가 diff 를 못 그린 근본 원인이다.
+   */
+  scope: ResolvedScope
+}
+
+/** `collectDiff` 와 같되 **무엇과 비교했는지**도 돌려준다 */
+export async function collectDiffWithScope(
+  cwd: string,
+  flags: ScopeFlags = {},
+): Promise<CollectedDiff> {
   const scope = await resolveScope(cwd, flags)
   const chunks: string[] = []
 
@@ -199,5 +220,15 @@ export async function collectDiff(cwd: string, flags: ScopeFlags = {}): Promise<
     if (files.length > 0) chunks.push(await untrackedDiff(cwd, files))
   }
 
-  return parseUnifiedDiff(chunks.join(''))
+  return { files: parseUnifiedDiff(chunks.join('')), scope }
+}
+
+/**
+ * 스코프의 base 리비전. 워킹 트리 비교(`uncommitted`)면 `HEAD` 다.
+ *
+ * `range` 는 `abc...def` 이거나 단일 리비전이다. 앞쪽이 base 다.
+ */
+export function baseOf(scope: ResolvedScope): string {
+  if (scope.range === undefined) return 'HEAD'
+  return scope.range.includes('...') ? (scope.range.split('...')[0] ?? 'HEAD') : scope.range
 }

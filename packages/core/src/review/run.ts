@@ -14,7 +14,7 @@ import {
 } from '@veriqo/store'
 import { patchId, reviewKey, stableHash } from '../diff/normalize.js'
 import type { FileDiff } from '../diff/parse.js'
-import { collectDiff, type ScopeFlags } from '../diff/scope.js'
+import { baseOf, collectDiffWithScope, type ScopeFlags } from '../diff/scope.js'
 import type {
   Category,
   Exploitability,
@@ -23,7 +23,7 @@ import type {
   Reachability,
   Severity,
 } from '../finding.js'
-import { headSha } from '../git/run.js'
+import { git, headSha } from '../git/run.js'
 import {
   type AssembledPrompt,
   assemblePrompt,
@@ -319,7 +319,8 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
   }
   // 기본은 6차원 전부다. effort 로 차원을 끄지 않는다 (ADR-0004 · 0014).
   const dimensions = req.dimensions ?? DIMENSIONS
-  const all = await collectDiff(req.cwd, req.scope ?? {})
+  const collected = await collectDiffWithScope(req.cwd, req.scope ?? {})
+  const all = collected.files
   if (all.length === 0) throw new ReviewError('변경된 파일이 없다')
 
   // 경로 필터를 patchId 계산 **전에** 적용한다. 걸러낸 파일이 patchId 에 들어가면
@@ -506,6 +507,14 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
   }
 
   const sha = await headSha(req.cwd).catch(() => undefined)
+  /**
+   * base 를 **커밋 SHA 로 굳혀 둔다.**
+   *
+   * `HEAD`·`main` 같은 이름을 저장하면 나중에 그 이름이 다른 커밋을 가리켜
+   * 엉뚱한 diff 를 보여 준다. 못 풀면 저장하지 않는다 — 틀린 base 보다
+   * 없는 base 가 낫다.
+   */
+  const baseRev = await resolveRev(req.cwd, baseOf(collected.scope))
   const { review } = startReview(db, {
     reviewKey: key,
     repoId: req.repoId,
@@ -513,6 +522,9 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     trigger: 'cli',
     provider: 'local-claude-code',
     ...(sha !== undefined ? { headSha: sha } : {}),
+    // **무엇과 비교했는지 기록한다.** 이것이 없으면 나중에 "이 리뷰가 본
+    // 코드를 보여 달라"에 답할 수 없다 — 대시보드가 diff 를 못 그린 이유다.
+    ...(baseRev !== undefined ? { baseSha: baseRev } : {}),
   })
 
   const started = Date.now()
@@ -977,4 +989,15 @@ async function collectLinkedContext(
     req.onProgress?.({ kind: 'masked', line: `링크 리포: ${line}` })
   }
   return texts[0]
+}
+
+/** 리비전 이름을 커밋 SHA 로 푼다. 못 풀면 `undefined` */
+async function resolveRev(cwd: string, rev: string): Promise<string | undefined> {
+  try {
+    const out = await git(['rev-parse', '--verify', `${rev}^{commit}`], { cwd })
+    const sha = out.trim()
+    return /^[0-9a-f]{40}$/.test(sha) ? sha : undefined
+  } catch {
+    return undefined
+  }
 }

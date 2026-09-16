@@ -23,7 +23,10 @@ export {
   parseUnifiedDiff,
 } from './diff/parse.js'
 export {
+  baseOf,
+  type CollectedDiff,
   collectDiff,
+  collectDiffWithScope,
   type ResolvedScope,
   resolveScope,
   ScopeError,

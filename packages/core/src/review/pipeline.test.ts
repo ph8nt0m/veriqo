@@ -680,3 +680,70 @@ describe('링크된 리포', () => {
     expect(r.prompts?.[0]?.full).not.toContain('링크된 리포에서의 사용처 후보')
   })
 })
+
+describe('리뷰가 무엇과 비교했는지 기록한다', () => {
+  /**
+   * `base_sha` 가 없으면 "이 리뷰가 본 코드를 보여 달라"에 답할 수 없다.
+   * 실제 DB 의 리뷰 6건이 전부 `base_sha = NULL` 이었고, 그래서 대시보드가
+   * diff 를 그리지 못했다 — 화면 문제로 보였지만 원인은 기록에 있었다.
+   */
+  let scoped: Db
+  beforeEach(() => {
+    scoped = openDb({ path: ':memory:' })
+  })
+  afterEach(() => {
+    scoped.$client.close()
+  })
+
+  const shas = (reviewId: number) =>
+    scoped.$client.prepare('SELECT base_sha, head_sha FROM reviews WHERE id = ?').get(reviewId) as {
+      base_sha: string | null
+      head_sha: string | null
+    }
+
+  const review = async (cwd: string, exe: string, scope: Record<string, unknown>) =>
+    await runReview(scoped, {
+      cwd,
+      repoId: 'test/repo',
+      scope,
+      config: {},
+      dimensions: ['correctness'],
+      executable: exe,
+    })
+
+  it('base 를 **커밋 SHA 로** 남긴다', async () => {
+    const [exe, cwd] = await Promise.all([fakeClaude([]), repoWithChange()])
+    const r = await review(cwd, exe, { uncommitted: true })
+    // 이름(`HEAD`·`main`)을 저장하면 나중에 다른 커밋을 가리켜 엉뚱한 diff 가 나온다.
+    expect(shas(r.reviewId).base_sha).toMatch(/^[0-9a-f]{40}$/)
+    expect(shas(r.reviewId).head_sha).toMatch(/^[0-9a-f]{40}$/)
+  })
+
+  it('uncommitted 는 base 와 head 가 같다 — HEAD 와 워킹 트리를 비교한다', async () => {
+    const [exe, cwd] = await Promise.all([fakeClaude([]), repoWithChange()])
+    const r = await review(cwd, exe, { uncommitted: true })
+    const row = shas(r.reviewId)
+    expect(row.base_sha).toBe(row.head_sha)
+  })
+
+  it('base 를 지정하면 그 커밋이 기록된다 — PR 리뷰의 실제 경우다', async () => {
+    const exe = await fakeClaude([])
+    const cwd = await repoWithChange()
+    const first = (await git(['rev-parse', 'HEAD'], { cwd })).trim()
+    await git(['add', '-A'], { cwd })
+    await git(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'second'], { cwd })
+    const r = await review(cwd, exe, { committed: true, baseCommit: first })
+    const row = shas(r.reviewId)
+    expect(row.base_sha).toBe(first)
+    expect(row.base_sha).not.toBe(row.head_sha)
+  })
+
+  it('base 를 안 주면 기본 브랜치와의 merge-base 다 — 단일 브랜치면 HEAD 가 된다', async () => {
+    // 이것을 "버그"로 읽지 않도록 적어 둔다. 원격도 다른 브랜치도 없는 리포에서
+    // 비교 대상은 자기 자신뿐이고, 그때 base == head 는 사실이다.
+    const [exe, cwd] = await Promise.all([fakeClaude([]), repoWithChange()])
+    const r = await review(cwd, exe, { uncommitted: true })
+    const row = shas(r.reviewId)
+    expect(row.base_sha).toBe(row.head_sha)
+  })
+})
