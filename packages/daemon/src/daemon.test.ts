@@ -30,8 +30,10 @@ import {
   checkHost,
   checkOrigin,
   DaemonError,
+  insideRepo,
   omitNullish,
   PURGE_CONFIRM,
+  prUrlOf,
   startDaemon,
 } from './server.js'
 
@@ -1065,5 +1067,50 @@ describe('learnings API', () => {
       expect(res.status).toBe(403)
     })
     expect(rows()).toHaveLength(1)
+  })
+})
+
+describe('경로 가두기', () => {
+  it('리포 안의 상대 경로를 받는다', () => {
+    expect(insideRepo('/repo', 'src/a.ts')).toBe('/repo/src/a.ts')
+  })
+
+  it('`./` 를 받는다', () => {
+    expect(insideRepo('/repo', './src/a.ts')).toBe('/repo/src/a.ts')
+  })
+
+  it('절대 경로를 거부한다 — 브라우저가 보낸 경로는 신뢰할 수 없다', () => {
+    expect(insideRepo('/repo', '/etc/passwd')).toBeUndefined()
+  })
+
+  it('상위 탈출을 거부한다', () => {
+    expect(insideRepo('/repo', '../../.ssh/id_rsa')).toBeUndefined()
+    expect(insideRepo('/repo', 'src/../../out.txt')).toBeUndefined()
+  })
+
+  it('홈을 거부한다', () => {
+    expect(insideRepo('/repo', '~/.ssh/id_rsa')).toBeUndefined()
+  })
+
+  it('리포 루트 자체를 거부한다 — 디렉터리는 읽을 것이 아니다', () => {
+    expect(insideRepo('/repo', '.')).toBeUndefined()
+  })
+})
+
+describe('PR URL', () => {
+  it('github 리포 + PR 번호면 만든다', () => {
+    expect(prUrlOf('github.com/acme/app', 7)).toBe('https://github.com/acme/app/pull/7')
+  })
+
+  it('PR 번호가 없으면 만들지 않는다 — 로컬 리뷰에는 PR 이 없다', () => {
+    expect(prUrlOf('github.com/acme/app', null)).toBeUndefined()
+  })
+
+  it('로컬 경로를 리포 id 로 쓰면 만들지 않는다 — 404 로 가는 링크가 생긴다', () => {
+    expect(prUrlOf('/Users/me/veriqo', 7)).toBeUndefined()
+  })
+
+  it('github 가 아니면 만들지 않는다', () => {
+    expect(prUrlOf('gitlab.com/acme/app', 7)).toBeUndefined()
   })
 })

@@ -92,7 +92,12 @@ export function keyAction(e: KeyInput): KeyAction | undefined {
   }
 }
 
-/** 단축키 안내. 화면 아래에 그대로 렌더한다 */
+/**
+ * 단축키 안내. 화면 아래에 그대로 렌더한다.
+ *
+ * **전수를 여기 두지 않는다** — 커맨드 팔레트(`⌘K`)가 레퍼런스를 겸하므로
+ * 여기는 가장 자주 쓰는 것만 둔다 (`keys.ts` 의 `COMMANDS` 가 정본).
+ */
 export const KEY_HINTS: ReadonlyArray<{ keys: string; label: string }> = [
   { keys: 'j / k', label: '이동' },
   { keys: '⏎', label: '상세' },

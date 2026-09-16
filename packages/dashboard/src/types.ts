@@ -212,6 +212,8 @@ export type LearningFilter = {
 
 export type ReviewDetail = {
   id: number
+  /** GitHub PR 링크. **만들 수 있을 때만 온다** — 로컬 리뷰에는 없다 */
+  prUrl?: string
   status: ViewStatus
   reviewKey: string
   patchId: string

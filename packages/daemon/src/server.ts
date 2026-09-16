@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { serve } from '@hono/node-server'
 import { loadConfig } from '@veriqo/config'
 import {
@@ -116,6 +117,40 @@ export class DaemonError extends Error {}
  * 이것을 입력하게 한다.
  */
 export const PURGE_CONFIRM = 'DELETE ALL LEARNINGS'
+
+/** 컨텍스트 확장용 파일 읽기 상한 */
+const MAX_FILE_BYTES = 4 * 1024 * 1024
+
+/**
+ * 리포 안의 경로인지 확인하고 절대 경로를 돌려준다.
+ *
+ * **브라우저가 보낸 경로는 신뢰할 수 없다.** 대시보드는 로컬이지만 남의
+ * 페이지도 `127.0.0.1` 로 GET 을 보낼 수 있고, 읽기에는 CSRF 토큰이 없다.
+ */
+export function insideRepo(repoRoot: string, rel: string): string | undefined {
+  const cleaned = rel
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\.\/+/, '')
+  if (cleaned === '' || isAbsolute(cleaned) || cleaned.startsWith('~')) return undefined
+  const abs = resolve(repoRoot, cleaned)
+  const back = relative(repoRoot, abs)
+  if (back === '' || back.startsWith('..') || isAbsolute(back)) return undefined
+  return abs
+}
+
+/**
+ * `github.com/owner/repo` + PR 번호 → PR URL.
+ *
+ * **모르면 만들지 않는다.** 로컬 경로(`/Users/...`)를 리포 id 로 쓰는 경우가
+ * 있고, 그때 URL 을 지어내면 404 로 가는 링크가 생긴다.
+ */
+export function prUrlOf(repoId: string, prNumber: number | null): string | undefined {
+  if (prNumber === null || !Number.isInteger(prNumber)) return undefined
+  const m = /^github\.com\/([^/]+)\/([^/]+)$/.exec(repoId)
+  if (m === null) return undefined
+  return `https://github.com/${m[1]}/${m[2]}/pull/${prNumber}`
+}
 
 export function omitNullish<T extends Record<string, unknown>>(obj: T): Partial<T> {
   const out: Record<string, unknown> = {}
@@ -469,6 +504,38 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
     })
   })
 
+  /**
+   * 파일 내용 — 컨텍스트 확장이 쓴다 (ADR-0020 티어 B).
+   *
+   * **리포 안으로 가둔다.** 경로는 브라우저가 보내므로 신뢰할 수 없다.
+   * 절대 경로·상위 탈출은 거부한다.
+   */
+  app.get('/api/repos/:repoId{.+}/file', async (c) => {
+    const repoId = decodeURIComponent(c.req.param('repoId'))
+    const rel = c.req.query('path')
+    if (rel === undefined || rel === '') return c.json({ error: 'path 가 필요하다' }, 400)
+
+    const row = findRepo(db, repoId)
+    if (row?.path === undefined || row.path === null) {
+      return c.json({ error: '이 리포의 로컬 경로를 모른다' }, 404)
+    }
+    const at = insideRepo(row.path, rel)
+    if (at === undefined) return c.json({ error: `리포 밖을 읽지 않는다: ${rel}` }, 403)
+
+    try {
+      const buf = await readFile(at)
+      // **큰 파일을 통째로 보내지 않는다.** 컨텍스트 확장은 20줄을 원할 뿐이다.
+      if (buf.byteLength > MAX_FILE_BYTES) {
+        return c.json({ error: '파일이 너무 커서 컨텍스트를 확장할 수 없다' }, 413)
+      }
+      return c.json({ path: rel, lines: buf.toString('utf8').split('\n') })
+    } catch {
+      // 삭제된 파일이거나 아직 커밋 안 된 상태다. **조용히 빈 배열을 주지
+      // 않는다** — 빈 파일과 없는 파일은 다르다.
+      return c.json({ error: `\`${rel}\` 를 읽지 못했다 — 삭제됐거나 브랜치가 다르다` }, 404)
+    }
+  })
+
   /** 이 리포의 최근 스냅샷. 셀렉터가 쓴다 (최대 25개) */
   app.get('/api/repos/:repoId{.+}/stacks', (c) => {
     const repoId = decodeURIComponent(c.req.param('repoId'))
@@ -575,6 +642,9 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
       repoId: review.repoId,
       trigger: review.trigger,
       startedAt: review.startedAt,
+      // **만들 수 있을 때만 만든다.** 로컬 리뷰에는 PR 이 없고, 추측한 URL 로
+      // 새 탭을 여는 것은 아무 데도 안 여는 것보다 나쁘다.
+      ...omitNullish({ prUrl: prUrlOf(review.repoId, review.prNumber) }),
       costUsd: (review.costUsd ?? 0) / 1_000_000,
       // 없는 값은 키를 만들지 않는다. `null` 을 실어 보내면 클라이언트가
       // "값이 있다"로 읽고 빈 상자를 그린다.

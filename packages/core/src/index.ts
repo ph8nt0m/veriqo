@@ -22,7 +22,6 @@ export {
   type HunkLine,
   parseUnifiedDiff,
 } from './diff/parse.js'
-
 export {
   collectDiff,
   type ResolvedScope,
@@ -31,6 +30,23 @@ export {
   type ScopeFlags,
   validateScope,
 } from './diff/scope.js'
+export {
+  CONTEXT_EXPAND_LINES,
+  type ExpandedLine,
+  type ExpandRequest,
+  expandContext,
+  type FileView,
+  fileIsWhitespaceOnly,
+  fileView,
+  isWhitespaceOnly,
+  lastNewLine,
+  RICH_KINDS,
+  type RichKind,
+  richKind,
+  type SplitRow,
+  sameIgnoringWhitespace,
+  splitRows,
+} from './diff/view.js'
 export {
   adjustSeverity,
   CATEGORIES,

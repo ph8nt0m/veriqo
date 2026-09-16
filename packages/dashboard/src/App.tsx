@@ -9,12 +9,14 @@ import { Footer } from './components/Footer'
 import { Header } from './components/Header'
 import { Learnings } from './components/Learnings'
 import { Orgs } from './components/Orgs'
+import { Palette } from './components/Palette'
 import { Readiness } from './components/Readiness'
 import { Runs } from './components/Runs'
 import { Stack } from './components/Stack'
 import { Triage } from './components/Triage'
+import { type Command, resolveKey } from './keys'
 import { parseHash, type Route, sameRoute, toHash } from './route'
-import { flatten, keyAction, move } from './select'
+import { flatten, move } from './select'
 import type {
   LearningFilter,
   LearningsResponse,
@@ -60,6 +62,11 @@ export function App(): JSX.Element {
   const [learningFilter, setLearningFilter] = useState<LearningFilter>({})
   const [stack, setStack] = useState<StackResponse | undefined>(undefined)
   const [showStack, setShowStack] = useState(false)
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [unified, setUnified] = useState(true)
+  const [leftRail, setLeftRail] = useState(true)
+  const [rightPanel, setRightPanel] = useState(true)
+  const [focus, setFocus] = useState(false)
   const [orgBusy, setOrgBusy] = useState(false)
   const [busy, setBusy] = useState(false)
   const [dismissing, setDismissing] = useState(false)
@@ -237,26 +244,70 @@ export function App(): JSX.Element {
   // 키보드. 선택 이동은 j/k, 상세는 ⏎, 닫기는 esc.
   const routeRef = useRef(route)
   routeRef.current = route
+  // 키 핸들러가 최신 값을 봐야 한다. 의존성에 넣으면 리스너가 매번 다시 붙는다.
+  const detailRef = useRef(detail)
+  detailRef.current = detail
+  const paletteRef = useRef(paletteOpen)
+  paletteRef.current = paletteOpen
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       const target = e.target as HTMLElement | null
       const inEditable =
         target !== null &&
         (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
-      const action = keyAction({
+      const cmd = resolveKey({
         key: e.key,
         inEditable,
         metaKey: e.metaKey,
         ctrlKey: e.ctrlKey,
         altKey: e.altKey,
+        shiftKey: e.shiftKey,
       })
-      if (action === undefined) return
+      if (cmd === undefined) return
       e.preventDefault()
       const cur = routeRef.current
-      switch (action.kind) {
+      switch (cmd) {
+        case 'palette':
+          setPaletteOpen((v) => !v)
+          break
+        case 'toggleUnified':
+          setUnified((v) => !v)
+          break
+        case 'toggleLeftRail':
+          setLeftRail((v) => !v)
+          break
+        case 'toggleRightPanel':
+          setRightPanel((v) => !v)
+          break
+        case 'focusMode':
+          // **양 레일과 컨텍스트를 한 번에 숨긴다.** 개별 토글의 합이 아니라
+          // 별도 상태다 — 포커스를 풀면 원래 배치로 돌아와야 한다.
+          setFocus((v) => !v)
+          break
+        case 'openProvider': {
+          const url = detailRef.current?.prUrl
+          // **없으면 아무 데도 열지 않는다.** 로컬 리뷰에는 PR 이 없다.
+          if (url !== undefined) window.open(url, '_blank', 'noopener')
+          break
+        }
+        case 'search':
+          setPaletteOpen(true)
+          break
+        case 'nextLayer':
+        case 'prevLayer':
+        case 'nextFile':
+        case 'prevFile':
+        case 'nextContext':
+        case 'prevContext':
+        case 'comment':
+        case 'filesTab':
+        case 'diagramsTab':
+          // Change Stack 안에서만 뜻이 있다. 스택이 없으면 조용히 넘긴다 —
+          // 아무 일도 안 일어나는 것이 엉뚱한 화면으로 뛰는 것보다 낫다.
+          break
         case 'next':
         case 'prev': {
-          const id = move(ids, cur.findingId, action.kind === 'next' ? 1 : -1)
+          const id = move(ids, cur.findingId, cmd === 'next' ? 1 : -1)
           setRouteAndHash(id === undefined ? cur : { ...cur, findingId: id })
           break
         }
@@ -266,6 +317,11 @@ export function App(): JSX.Element {
           break
         }
         case 'close': {
+          // 팔레트가 열려 있으면 그것부터 닫는다 — 가장 위에 있는 것이 먼저다.
+          if (paletteRef.current) {
+            setPaletteOpen(false)
+            break
+          }
           const { findingId: _drop, ...rest } = cur
           setRouteAndHash(rest)
           break
@@ -413,8 +469,29 @@ export function App(): JSX.Element {
   const filtered =
     route.severity !== undefined || route.hideResolved === true || route.hideOutdated === true
 
+  // 포커스 모드는 **레일 토글의 합이 아니라 별도 상태다.** 포커스를 풀면
+  // 사용자가 직접 접어 둔 배치로 돌아와야 한다.
+  const hideLeft = focus || !leftRail
+  const hideRight = focus || !rightPanel
+
+  const runCommand = (cmd: Command): void => {
+    if (cmd === 'toggleUnified') setUnified((v) => !v)
+    if (cmd === 'toggleLeftRail') setLeftRail((v) => !v)
+    if (cmd === 'toggleRightPanel') setRightPanel((v) => !v)
+    if (cmd === 'focusMode') setFocus((v) => !v)
+    if (cmd === 'refresh' && repoId !== undefined) void loadReviews(repoId)
+    if (cmd === 'clearFilter') {
+      const { severity: _s, hideResolved: _r, hideOutdated: _o, ...rest } = routeRef.current
+      setRouteAndHash(rest)
+    }
+    if (cmd === 'openProvider' && detail?.prUrl !== undefined) {
+      window.open(detail.prUrl, '_blank', 'noopener')
+    }
+  }
+
   return (
-    <div className="app">
+    <div className={`app${focus ? ' focus' : ''}${unified ? '' : ' split'}`}>
+      <Palette open={paletteOpen} onRun={runCommand} onClose={() => setPaletteOpen(false)} />
       <Header
         repos={repos}
         repoId={repoId}
@@ -430,13 +507,15 @@ export function App(): JSX.Element {
         onSettings={() => setShowSettings((v) => !v)}
       />
 
-      <Runs
-        reviews={reviews}
-        selectedId={route.reviewId}
-        onSelect={(id) => setRouteAndHash({ reviewId: id })}
-      />
+      {!hideLeft && (
+        <Runs
+          reviews={reviews}
+          selectedId={route.reviewId}
+          onSelect={(id) => setRouteAndHash({ reviewId: id })}
+        />
+      )}
 
-      <main className={selected === undefined ? 'main' : 'main with-detail'}>
+      <main className={selected === undefined || hideRight ? 'main' : 'main with-detail'}>
         <div className="center">
           {error !== undefined && (
             <div className="error" role="alert">
@@ -548,7 +627,7 @@ export function App(): JSX.Element {
           )}
         </div>
 
-        {selected !== undefined && (
+        {selected !== undefined && !hideRight && (
           <Detail
             finding={selected}
             dismissing={dismissing}
