@@ -17,6 +17,15 @@ export type ScopeFlags = {
   base?: string
   /** 현재 브랜치의 비교 base 커밋 */
   baseCommit?: string
+  /**
+   * 비교 head 커밋. **`baseCommit` 과 짝으로만 쓴다.**
+   *
+   * 지정하지 않으면 base 와 **워킹 트리**를 비교한다. 리뷰할 때는 그게 맞다 —
+   * 그 순간의 체크아웃이 곧 PR head 다. 하지만 **나중에 그 리뷰의 변경을 다시
+   * 뜰 때는 틀린다**: 관리 클론 하나를 여러 PR 이 나눠 쓰므로, 그 사이 다른
+   * PR 로 체크아웃되면 옛 리뷰가 엉뚱한 PR 의 diff 를 보여 준다.
+   */
+  headCommit?: string
   /** 이 하위 경로의 변경만 */
   dir?: string
 }
@@ -46,6 +55,14 @@ export function validateScope(flags: ScopeFlags): void {
   }
   if (flags.uncommitted === true && (flags.base !== undefined || flags.baseCommit !== undefined)) {
     throw new ScopeError('--uncommitted 는 base 지정과 함께 쓸 수 없다 (워킹 트리만 비교한다)')
+  }
+  if (flags.headCommit !== undefined && flags.baseCommit === undefined) {
+    // head 만 주면 base 를 자동 감지하게 되는데, 그러면 "두 커밋 사이"가 아니라
+    // "감지된 base 부터 head 까지"가 된다 — 조용히 다른 범위를 보게 된다.
+    throw new ScopeError('head 커밋은 base 커밋과 함께 지정해야 한다')
+  }
+  if (flags.headCommit !== undefined && flags.uncommitted === true) {
+    throw new ScopeError('--uncommitted 는 head 커밋 지정과 함께 쓸 수 없다')
   }
 }
 
@@ -80,7 +97,10 @@ export async function resolveScope(cwd: string, flags: ScopeFlags): Promise<Reso
   //                     다르면 --base 로 지정하라고 안내한다.
   let range: string | undefined
   if (flags.baseCommit !== undefined) {
-    range = flags.baseCommit
+    // 두 점(`A..B`)은 `git diff A B` 와 같다. 세 점을 쓰면 merge-base 부터가
+    // 되는데, `baseCommit` 은 리뷰 시점에 이미 merge-base 로 풀린 값이다.
+    range =
+      flags.headCommit === undefined ? flags.baseCommit : `${flags.baseCommit}..${flags.headCommit}`
   } else {
     const branch = flags.base ?? (await defaultBranch(cwd))
     if (branch !== undefined) {

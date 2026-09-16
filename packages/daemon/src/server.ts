@@ -1151,6 +1151,26 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
     }
 
     try {
+      /**
+       * **커밋이 아직 클론에 있는지 먼저 본다.**
+       *
+       * PR 이 머지·삭제되면 그 head 는 다음 fetch 에서 사라질 수 있다. 그때
+       * `git diff` 는 "bad object" 라고만 하는데, 그건 사용자가 무엇을 해야
+       * 하는지 알려 주지 않는다.
+       */
+      for (const [label, sha] of [
+        ['base', review.baseSha],
+        ['head', review.headSha],
+      ] as const) {
+        if (sha === null) continue
+        const has = await hasCommit(row.path, sha)
+        if (!has) {
+          return c.json({
+            available: false,
+            reason: `${label} 커밋 ${sha.slice(0, 8)} 이 로컬 클론에 없다 — PR 이 지워졌거나 fetch 가 걷어 갔다`,
+          })
+        }
+      }
       const derived = await reviewDiff(row.path, review.baseSha, review.headSha)
       const config = await loadConfig({ repoRoot: row.path })
       // 리뷰가 쓴 것과 같은 경로 필터를 적용해야 `patchId` 가 맞는다.
@@ -1439,17 +1459,38 @@ function buildIsNewerThanProcess(): boolean {
 /**
  * 리뷰가 본 변경을 git 에서 다시 뜬다.
  *
+ * **두 커밋 사이로 고정한다.** 예전에는 `headSha` 를 받아만 놓고 `baseCommit`
+ * 만 넘겼는데, 그러면 `git diff <base>` 가 되어 base 와 **지금 워킹 트리**를
+ * 비교한다. 관리 클론 하나를 그 리포의 모든 PR 이 나눠 쓰므로, 리뷰한 뒤
+ * 다른 PR 이 한 번이라도 체크아웃되면 옛 리뷰가 **남의 PR 변경을 자기 것인
+ * 양** 보여 줬다. `patchId` 대조가 "다르다"고 붙여 주긴 했지만, 경고를 달고
+ * 틀린 것을 보여 주는 것보다 맞는 것을 보여 주는 편이 낫다.
+ *
  * `base === head` 면 워킹 트리 리뷰였다는 뜻이다 (uncommitted 스코프). 그때는
  * **그 시점의 워킹 트리를 복원할 수 없다** — 지금 트리와 비교해 주고,
  * 달라졌으면 `patchId` 대조가 잡는다.
  */
+/** 이 커밋 객체가 클론에 있나. **없는 것과 git 이 고장난 것을 구별하지 않는다** — 둘 다 못 뜬다 */
+async function hasCommit(repoRoot: string, sha: string): Promise<boolean> {
+  try {
+    await git(['cat-file', '-e', `${sha}^{commit}`], { cwd: repoRoot })
+    return true
+  } catch {
+    return false
+  }
+}
+
 async function reviewDiff(
   repoRoot: string,
   baseSha: string,
   headSha: string | null,
 ): Promise<FileDiff[]> {
   if (headSha !== null && headSha !== baseSha) {
-    return await collectDiff(repoRoot, { committed: true, baseCommit: baseSha })
+    return await collectDiff(repoRoot, {
+      committed: true,
+      baseCommit: baseSha,
+      headCommit: headSha,
+    })
   }
   return await collectDiff(repoRoot, { baseCommit: baseSha })
 }
