@@ -1,4 +1,5 @@
 import { maskSecrets } from '@veriqo/core'
+import type { LearningRow } from '@veriqo/store'
 
 /**
  * learning 레코드와 적용 규칙 (ADR-0008).
@@ -178,6 +179,34 @@ export function matchesFilePattern(pattern: string, filePath: string): boolean {
   if (!p.includes('/') && f.endsWith(`/${p}`)) return true
 
   return false
+}
+
+/**
+ * DB 행을 `Learning` 으로.
+ *
+ * SQLite 는 없는 값을 `null` 로 주고 우리 타입은 `undefined` 를 쓴다.
+ * **둘을 섞으면 `exactOptionalPropertyTypes` 아래서 조용히 어긋난다** —
+ * `filePattern: null` 은 "패턴 없음"이 아니라 "패턴이 null 이라는 값"이 된다.
+ */
+export function rowToLearning(r: LearningRow): Learning {
+  return {
+    id: r.id,
+    repoId: r.repoId,
+    text: r.text,
+    scope: r.scope,
+    status: r.status,
+    source: r.source,
+    prScoped: r.prScoped,
+    evidenceCount: r.evidenceCount,
+    usageCount: r.usageCount,
+    createdAt: r.createdAt,
+    updatedAt: r.updatedAt,
+    ...(r.createdBy !== null ? { createdBy: r.createdBy } : {}),
+    ...(r.filePattern !== null ? { filePattern: r.filePattern } : {}),
+    ...(r.sourcePrNumber !== null ? { sourcePrNumber: r.sourcePrNumber } : {}),
+    ...(r.lastUsedAt !== null ? { lastUsedAt: r.lastUsedAt } : {}),
+    ...(r.approvedAt !== null ? { approvedAt: r.approvedAt } : {}),
+  }
 }
 
 /** 설정에서 learnings 관련 값을 읽는다 (ADR-0006 · ADR-0008) */

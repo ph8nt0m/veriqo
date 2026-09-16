@@ -53,6 +53,7 @@ export {
   normalizeFilePattern,
   type ResolvedScope,
   resolveLearningScope,
+  rowToLearning,
   sanitizeLearningText,
 } from './record.js'
 export {
@@ -62,5 +63,12 @@ export {
   renderLearningsAdded,
   renderLearningsBlock,
 } from './render.js'
+export {
+  MAX_PROMPT_LEARNINGS,
+  type SelectInput,
+  type Selection,
+  selectLearnings,
+  toRuleEntries,
+} from './select.js'
 
 export const PACKAGE_NAME = '@veriqo/learnings' as const

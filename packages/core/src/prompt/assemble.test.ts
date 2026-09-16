@@ -306,3 +306,47 @@ describe('프롬프트 내용', () => {
     expect(a.suffix).toContain('PR 컨텍스트가 없으면')
   })
 })
+
+describe('룰 우선순위', () => {
+  const build = (rules: Array<{ source: string; text: string; priority?: number }>) =>
+    assemblePrompt({
+      systemPrompt: SYS,
+      pack: {
+        files: [],
+        rules,
+        referenceDocs: [],
+        linterDiagnostics: [],
+      },
+      dimension: 'project-rules',
+    }).prefix
+
+  it('낮은 priority 가 먼저다 — 알파벳이 우선순위를 정하면 안 된다', () => {
+    const p = build([
+      { source: 'learning:1', text: 'L', priority: 1 },
+      { source: 'path_instructions:**/*.ts', text: 'P', priority: 0 },
+    ])
+    expect(p.indexOf('path_instructions')).toBeLessThan(p.indexOf('learning:1'))
+  })
+
+  it('우선순위가 섞이면 그 사실을 적는다', () => {
+    const p = build([
+      { source: 'learning:1', text: 'L', priority: 1 },
+      { source: 'path_instructions:x', text: 'P', priority: 0 },
+    ])
+    expect(p).toContain('위에 있는 것을 따른다')
+  })
+
+  it('한 종류뿐이면 쓸모없는 문장을 붙이지 않는다', () => {
+    expect(build([{ source: 'path_instructions:x', text: 'P' }])).not.toContain(
+      '위에 있는 것을 따른다',
+    )
+  })
+
+  it('같은 priority 안에서는 source 로 정렬한다 — 결정론이 필요하다', () => {
+    const p = build([
+      { source: 'b', text: 'B' },
+      { source: 'a', text: 'A' },
+    ])
+    expect(p.indexOf('### a')).toBeLessThan(p.indexOf('### b'))
+  })
+})

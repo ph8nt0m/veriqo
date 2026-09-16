@@ -126,6 +126,17 @@ export type ReviewRequest = {
   gate?: GateConfig
   /** 문서·락파일만 바뀐 변경도 리뷰한다 */
   noSkipRules?: boolean
+  /**
+   * learnings 에서 온 규약 (ADR-0008).
+   *
+   * **path instructions 뒤에 붙는다.** 둘이 충돌하면 path instructions 가
+   * 이기는데, 프롬프트에서 먼저 나온 것이 이기도록 순서로 표현한다 — 학습이
+   * 무시되는 것처럼 보이는 흔한 원인이고 설정으로 바꿀 것이 아니다.
+   *
+   * 캐시 키의 `rulesHash` 에 들어간다. 규약이 바뀌면 같은 diff 라도 다시
+   * 리뷰해야 한다.
+   */
+  extraRules?: readonly RuleEntry[]
 }
 
 export type ProgressEvent =
@@ -310,10 +321,13 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
   }
 
   const pid = patchId(files)
-  const rules = rulesFromConfig(
-    req.config,
-    files.map((f) => f.path),
-  )
+  const rules = [
+    ...rulesFromConfig(
+      req.config,
+      files.map((f) => f.path),
+    ),
+    ...(req.extraRules ?? []),
+  ]
   const key = reviewKey({
     repoId: req.repoId,
     patchId: pid,

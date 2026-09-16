@@ -22,6 +22,14 @@ export type RuleEntry = {
   text: string
   /** 이 룰이 적용되는 글로브. 없으면 전역 */
   scope?: string
+  /**
+   * 낮을수록 먼저다. 기본 0.
+   *
+   * **path instructions 가 learnings 보다 우선한다** (ADR-0008). `source` 로만
+   * 정렬하면 `learning:…` 이 `path_instructions:…` 보다 앞에 와서 순서가
+   * 뒤집힌다 — 알파벳이 우선순위를 정하게 두면 안 된다.
+   */
+  priority?: number
 }
 
 export type ReferenceDoc = { path: string; text: string }
@@ -82,21 +90,31 @@ type Section = { key: string; origin: SectionOrigin; text: string }
 function stableSections(pack: ContextPack): Section[] {
   const out: Section[] = []
 
-  // ① 룰 — source 로 정렬해 파일 시스템 순회 순서에 의존하지 않게 한다
+  // ① 룰 — (우선순위, source) 로 정렬한다. source 만 쓰면 파일 시스템 순회
+  //    순서에는 안 기대지만 **알파벳이 우선순위를 정하게 된다**.
   if (pack.rules.length > 0) {
-    const sorted = [...pack.rules].sort((a, b) =>
-      a.source < b.source ? -1 : a.source > b.source ? 1 : 0,
-    )
+    const sorted = [...pack.rules].sort((a, b) => {
+      const pa = a.priority ?? 0
+      const pb = b.priority ?? 0
+      if (pa !== pb) return pa - pb
+      return a.source < b.source ? -1 : a.source > b.source ? 1 : 0
+    })
     const body = sorted
       .map((r) => {
         const head = r.scope !== undefined ? `${r.source} (범위: ${r.scope})` : r.source
         return `### ${head}\n${r.text.trimEnd()}`
       })
       .join('\n\n')
+    // 우선순위가 섞여 있을 때만 그 사실을 적는다. 항상 적으면 규약이 한
+    // 종류뿐인 리포의 프리픽스에 쓸모없는 문장이 붙는다.
+    const mixed = new Set(sorted.map((r) => r.priority ?? 0)).size > 1
+    const preamble = mixed
+      ? '이 리포의 규약이다. 위반을 지적하라.\n**충돌하면 위에 있는 것을 따른다.**'
+      : '이 리포의 규약이다. 위반을 지적하라.'
     out.push({
       key: 'rules',
       origin: 'verbatim',
-      text: `## 프로젝트 규약\n\n이 리포의 규약이다. 위반을 지적하라.\n\n${body}`,
+      text: `## 프로젝트 규약\n\n${preamble}\n\n${body}`,
     })
   }
 

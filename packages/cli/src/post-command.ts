@@ -32,7 +32,8 @@ import {
   shouldWriteSummary,
   shouldWriteTitle,
 } from '@veriqo/core'
-import { closeDb, isTrusted, openDb } from '@veriqo/store'
+import { approvalDelayOf, rowToLearning, selectLearnings, toRuleEntries } from '@veriqo/learnings'
+import { candidateLearnings, closeDb, isTrusted, openDb, recordUsage } from '@veriqo/store'
 import { renderTouches, simulateMerge, touchesFrom } from '@veriqo/touches'
 import type { CommandIo } from './review-command.js'
 
@@ -105,6 +106,26 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
 
   const db = openDb()
   try {
+    // learnings 를 리뷰 프롬프트에 넣는다 (ADR-0008). **파일 목록이 먼저
+    // 필요하다** — 파일 한정 learning 을 관계없는 변경에 적용하지 않기 위해서다.
+    const diffForChecks = await collectDiff(root, {
+      base: flags.baseOverride ?? meta.baseRef,
+    })
+    const picked = selectLearnings({
+      learnings: candidateLearnings(db, repoId).map(rowToLearning),
+      prNumber: meta.number,
+      files: diffForChecks.map((f) => f.path),
+      now: Math.floor(Date.now() / 1000),
+      approvalDelayDays: approvalDelayOf(config.config),
+    })
+    if (picked.selected.length > 0) {
+      io.stderr(`learnings ${picked.selected.length}개 적용`)
+    }
+    for (const e of picked.excluded.slice(0, 5)) {
+      // **왜 빠졌는지 말한다.** "내 learning 이 안 먹는다"가 흔한 질문이다.
+      io.stderr(`learning #${e.id} 제외 — ${e.reason}`)
+    }
+
     const result = await runReview(db, {
       cwd: root,
       repoId,
@@ -119,6 +140,7 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
       ...(flags.effort !== undefined ? { effort: flags.effort as never } : {}),
       // 게시하려면 워크스루 내용이 필요하다. 차원들과 프리픽스를 공유한다.
       walkthrough: true,
+      ...(picked.selected.length > 0 ? { extraRules: toRuleEntries(picked.selected) } : {}),
       onProgress: (e: ProgressEvent) => {
         if (e.kind === 'dimension_done') {
           io.stderr(`${e.dimension} 완료 — finding ${e.findings}개`)
@@ -139,11 +161,18 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
       },
     })
 
-    // diff 를 한 번만 모은다. 체크의 docstring 커버리지와 인라인 앵커 검증이
-    // 둘 다 hunk 를 쓴다.
-    const diffForChecks = await collectDiff(root, {
-      base: flags.baseOverride ?? meta.baseRef,
-    })
+    // **리뷰가 실제로 돈 뒤에 센다.** `result.skipped` 면 프롬프트가 만들어지지
+    // 않았으므로 learning 은 쓰이지 않았다 — 그때 세면 "Never Used" KPI 가
+    // 영영 0 이 되어 쓸모없는 learning 을 찾을 수 없다.
+    //
+    // 이 셈이 뜻하는 것은 **리뷰 프롬프트에 들어갔다**는 것이지 모델이 그것을
+    // 따랐다는 것이 아니다. 후자는 측정할 방법이 없다.
+    if (result.skipped === undefined && picked.selected.length > 0) {
+      recordUsage(
+        db,
+        picked.selected.map((l) => l.id),
+      )
+    }
 
     // pre-merge 체크 (ADR-0017). **리뷰 뒤에 돌린다** — 리뷰가 실패하면 체크에
     // 돈을 쓸 이유가 없고, 체크 결과는 워크스루에 함께 실린다.
