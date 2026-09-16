@@ -1,6 +1,6 @@
 import type { CodeRabbitConfig, PathInstruction } from '@veriqo/config'
 import { filterPaths, instructionsFor } from '@veriqo/config'
-import type { Db, NewFinding } from '@veriqo/store'
+import type { Db, NewFinding, TriggerKind } from '@veriqo/store'
 import {
   activeFindings,
   cancelStaleRunning,
@@ -169,6 +169,16 @@ export type ReviewRequest = {
    * 기본은 리포 루트의 형제 한 겹이다. 다른 곳에 두었으면 여기에 적는다.
    */
   linkedSearchDirs?: readonly string[]
+  /**
+   * 이 리뷰가 어떤 PR 의 것인가.
+   *
+   * **기록하지 않으면 대시보드가 PR 로 돌아갈 수 없다.** `prUrlOf` 가 이미
+   * 있는데 `pr_number` 가 늘 NULL 이라 한 번도 쓰이지 못했다 — 조직 감시로
+   * 들어온 리뷰조차 `trigger: 'cli'` 에 PR 번호 없음으로 남았다.
+   */
+  prNumber?: number
+  /** 무엇이 이 리뷰를 시작했나. 기본은 `cli` */
+  trigger?: TriggerKind
 }
 
 export type LinkLookups = {
@@ -519,12 +529,13 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     reviewKey: key,
     repoId: req.repoId,
     patchId: pid,
-    trigger: 'cli',
+    trigger: req.trigger ?? 'cli',
     provider: 'local-claude-code',
     ...(sha !== undefined ? { headSha: sha } : {}),
     // **무엇과 비교했는지 기록한다.** 이것이 없으면 나중에 "이 리뷰가 본
     // 코드를 보여 달라"에 답할 수 없다 — 대시보드가 diff 를 못 그린 이유다.
     ...(baseRev !== undefined ? { baseSha: baseRev } : {}),
+    ...(req.prNumber !== undefined ? { prNumber: req.prNumber } : {}),
   })
 
   const started = Date.now()

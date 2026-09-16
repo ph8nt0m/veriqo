@@ -6,6 +6,7 @@ import { Changes } from './components/Changes'
 import { Config } from './components/Config'
 import { Detail } from './components/Detail'
 import { Empty } from './components/Empty'
+import { Files } from './components/Files'
 import { Filters } from './components/Filters'
 import { Footer } from './components/Footer'
 import { Header } from './components/Header'
@@ -15,7 +16,6 @@ import { Orgs } from './components/Orgs'
 import { Palette } from './components/Palette'
 import { Peek } from './components/Peek'
 import { Readiness } from './components/Readiness'
-import { Runs } from './components/Runs'
 import { Search } from './components/Search'
 import { Stack } from './components/Stack'
 import { Triage } from './components/Triage'
@@ -80,8 +80,16 @@ export function App(): JSX.Element {
    * **기본은 꺼져 있다.** 지적 목록이 먼저 보여야 한다 — diff 는 그 지적을
    * 판단할 때 여는 것이고, 열어 두면 화면이 코드로 가득 차서 지적이 밀린다.
    */
-  const [showChanges, setShowChanges] = useState(false)
+  /**
+   * 변경은 **중앙에 늘 있다.**
+   *
+   * 예전에는 칩 뒤에 숨어 있었다. 지적이 `a.yml:9-10` 이라고 말하는데 그 코드를
+   * 보려면 칩을 한 번 눌러야 했고, 그 사이 화면 절반이 판정·필터·빈 섹션이었다.
+   * 리뷰 화면의 중앙은 코드여야 한다 (ADR-0020 티어 B).
+   */
   const [diff, setDiff] = useState<ReviewDiff | undefined>(undefined)
+  /** 좌측 레일에서 고른 파일. 없으면 전부 보여 준다 */
+  const [activeFile, setActiveFile] = useState<string | undefined>(undefined)
   /** Code Peek. 심볼만 있고 결과가 없으면 "찾는 중"이다 */
   const [peek, setPeek] = useState<{ symbol: string; result?: PeekResult } | undefined>(undefined)
   const [snapshots, setSnapshots] = useState<SnapshotEntry[]>([])
@@ -522,7 +530,7 @@ export function App(): JSX.Element {
    * 모든 리뷰 열람이 그만큼 느려진다.
    */
   useEffect(() => {
-    if (!showChanges || detail === undefined) return
+    if (detail === undefined) return
     let live = true
     setDiff(undefined)
     void client
@@ -541,7 +549,7 @@ export function App(): JSX.Element {
     return () => {
       live = false
     }
-  }, [showChanges, detail])
+  }, [detail])
 
   const patchId = snapshotId ?? detail?.patchId
   // 이펙트 본문이 `detail?.id` 를 읽지 않으니 biome 은 불필요한 의존성이라고
@@ -672,19 +680,27 @@ export function App(): JSX.Element {
           setRouteAndHash({})
         }}
         onRun={() => void runReview()}
+        reviews={reviews}
+        {...(route.reviewId !== undefined ? { reviewId: route.reviewId } : {})}
+        onReview={(id) => setRouteAndHash({ reviewId: id })}
         settingsOpen={showSettings}
         onSettings={() => setShowSettings((v) => !v)}
       />
 
       {!hideLeft && (
-        <Runs
-          reviews={reviews}
-          selectedId={route.reviewId}
-          onSelect={(id) => setRouteAndHash({ reviewId: id })}
+        <Files
+          diff={diff}
+          findings={entries.map((e) => e.finding)}
+          {...(activeFile !== undefined ? { selected: activeFile } : {})}
+          onSelect={setActiveFile}
         />
       )}
 
-      <main className={selected === undefined || hideRight ? 'main' : 'main with-detail'}>
+      <main
+        className={
+          detail !== undefined && !showSettings && !hideRight ? 'main with-detail' : 'main'
+        }
+      >
         <div className="center">
           {/* 빌드 불일치는 **리뷰 상태보다 먼저** 알려야 한다. 아래 내용이
               전부 옛 코드의 결과일 수 있기 때문이다.
@@ -761,48 +777,36 @@ export function App(): JSX.Element {
                   )}
                 </>
               )}
-              <div className="stack-toggle">
-                <button
-                  type="button"
-                  className="chip"
-                  aria-pressed={showChanges}
-                  onClick={() => setShowChanges((v) => !v)}
-                >
-                  변경 보기
-                </button>
-              </div>
-              {showChanges && (
-                <Changes
-                  diff={diff}
-                  {...(unified ? {} : { split: true })}
-                  findings={entries.map((e) => e.finding)}
-                  {...(route.findingId !== undefined ? { selectedId: route.findingId } : {})}
-                  onSelect={(id) => setRouteAndHash({ ...route, findingId: id })}
-                  {...(repoId !== undefined
-                    ? {
-                        loadFile: async (path: string) =>
-                          (await client.repoFile(repoId, path)).lines,
-                        onPeek: (symbol: string) => {
-                          setPeek({ symbol })
-                          void client
-                            .repoPeek(repoId, symbol)
-                            .then((result) => setPeek({ symbol, result }))
-                            .catch(() =>
-                              // **조용히 닫지 않는다.** 실패와 "못 찾음"은 다르다.
-                              setPeek({
-                                symbol,
-                                result: {
-                                  hits: [],
-                                  approximate: true,
-                                  note: '정의를 찾는 요청이 실패했다',
-                                },
-                              }),
-                            )
-                        },
-                      }
-                    : {})}
-                />
-              )}
+              <Changes
+                diff={diff}
+                {...(unified ? {} : { split: true })}
+                findings={entries.map((e) => e.finding)}
+                {...(route.findingId !== undefined ? { selectedId: route.findingId } : {})}
+                onSelect={(id) => setRouteAndHash({ ...route, findingId: id })}
+                {...(repoId !== undefined
+                  ? {
+                      loadFile: async (path: string) => (await client.repoFile(repoId, path)).lines,
+                      onPeek: (symbol: string) => {
+                        setPeek({ symbol })
+                        void client
+                          .repoPeek(repoId, symbol)
+                          .then((result) => setPeek({ symbol, result }))
+                          .catch(() =>
+                            // **조용히 닫지 않는다.** 실패와 "못 찾음"은 다르다.
+                            setPeek({
+                              symbol,
+                              result: {
+                                hits: [],
+                                approximate: true,
+                                note: '정의를 찾는 요청이 실패했다',
+                              },
+                            }),
+                          )
+                      },
+                    }
+                  : {})}
+                {...(activeFile !== undefined ? { onlyPath: activeFile } : {})}
+              />
               <Peek
                 {...(peek !== undefined ? { symbol: peek.symbol } : {})}
                 {...(peek?.result !== undefined ? { result: peek.result } : {})}
@@ -830,36 +834,46 @@ export function App(): JSX.Element {
                   setRouteAndHash(v ? { ...rest, hideOutdated: true } : rest)
                 }}
               />
-
-              {entries.length === 0 ? (
-                <Empty
-                  status={detail.status}
-                  total={detail.total}
-                  filtered={filtered}
-                  onClearFilter={() => {
-                    const { severity: _s, hideResolved: _r, hideOutdated: _o, ...rest } = route
-                    setRouteAndHash(rest)
-                  }}
-                />
-              ) : (
-                <>
-                  <Triage
-                    triaged={detail.triage}
-                    selectedId={route.findingId}
-                    onSelect={(id) => setRouteAndHash({ ...route, findingId: id })}
-                  />
-                  {/* 보류는 triage 아래에 접어 둔다. 게시된 지적과 같은 무게로
-                      읽히면 게이트를 둔 뜻이 없어진다. */}
-                  <Held
-                    held={detail.held ?? []}
-                    selectedId={route.findingId}
-                    onSelect={(id) => setRouteAndHash({ ...route, findingId: id })}
-                  />
-                </>
-              )}
             </>
           )}
         </div>
+
+        {detail !== undefined && !showSettings && !hideRight && selected === undefined && (
+          /**
+           * 우측 패널 = **리뷰 컨텍스트** (CodeRabbit 의 Summaries/Comments 자리).
+           *
+           * 지적 목록을 코드 옆에 둔다. 예전에는 중앙에 코드 아래로 쌓여 있어서,
+           * `a.yml:9` 지적을 읽고 그 코드를 보려면 위로 스크롤해야 했다.
+           */
+          <aside className="context" aria-label="리뷰 컨텍스트">
+            {entries.length === 0 ? (
+              <Empty
+                status={detail.status}
+                total={detail.total}
+                filtered={filtered}
+                onClearFilter={() => {
+                  const { severity: _s, hideResolved: _r, hideOutdated: _o, ...rest } = route
+                  setRouteAndHash(rest)
+                }}
+              />
+            ) : (
+              <>
+                <Triage
+                  triaged={detail.triage}
+                  selectedId={route.findingId}
+                  onSelect={(id) => setRouteAndHash({ ...route, findingId: id })}
+                />
+                {/* 보류는 목록 아래에 접어 둔다. 게시된 지적과 같은 무게로
+                    읽히면 게이트를 둔 뜻이 없어진다. */}
+                <Held
+                  held={detail.held ?? []}
+                  selectedId={route.findingId}
+                  onSelect={(id) => setRouteAndHash({ ...route, findingId: id })}
+                />
+              </>
+            )}
+          </aside>
+        )}
 
         {selected !== undefined && !hideRight && (
           <Detail

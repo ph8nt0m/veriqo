@@ -212,6 +212,9 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
                 cwd: dir,
                 // 관리 클론의 로컬 브랜치는 낡는다. 원격 추적 ref 를 쓴다.
                 baseOverride: baseRefFor(pr.baseRef),
+                // 폴링이 시작한 리뷰다. 사람이 친 `veriqo pr` 과 구별해야
+                // 나중에 "자동 리뷰가 얼마나 돌았나"를 물을 수 있다.
+                trigger: 'watch',
                 ...(flags.dryRun === true ? { dryRun: true } : {}),
                 ...(flags.failOn !== undefined ? { failOn: flags.failOn } : {}),
               },

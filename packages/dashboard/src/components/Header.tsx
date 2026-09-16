@@ -1,5 +1,6 @@
 import type { JSX } from 'react'
-import type { RepoEntry } from '../types'
+import { formatRelative } from '../format'
+import type { RepoEntry, ReviewListItem } from '../types'
 import { producedFindings, RUN_STATUS_LABEL } from '../vocab'
 
 /**
@@ -37,12 +38,25 @@ export function Header({
   liveLine,
   busy,
   settingsOpen,
+  reviews = [],
+  reviewId,
+  onReview,
   onRepo,
   onRun,
   onSettings,
 }: {
   repos: RepoEntry[]
   repoId?: string | undefined
+  /**
+   * 이 리포의 런.
+   *
+   * **좌측 레일이 아니라 헤더에 둔다.** 레일 264px 는 변경 안을 탐색하는
+   * 데 쓴다(CodeRabbit 의 Layers/Files 자리) — 런 한 줄에 그 폭을 쓰면
+   * 정작 읽어야 할 파일 목록이 갈 곳이 없다.
+   */
+  reviews?: readonly ReviewListItem[]
+  reviewId?: number | undefined
+  onReview?: ((id: number) => void) | undefined
   connected: boolean
   liveLine?: string | undefined
   busy: boolean
@@ -53,6 +67,7 @@ export function Header({
   onSettings?: (() => void) | undefined
 }): JSX.Element {
   const repo = repos.find((r) => r.repoId === repoId)
+  const current = reviews.find((r) => r.id === reviewId) ?? reviews[0]
   // 경로를 모르면 리뷰를 실행할 수 없다. 버튼을 눌러 400 을 받게 두지 않는다.
   // **경로가 사라졌으면 못 돌린다.** 눌러도 데몬에서 실패하는 버튼을
   // 활성화해 두면 "실패할 버튼만 남는" 상태가 된다.
@@ -73,6 +88,21 @@ export function Header({
           </option>
         ))}
       </select>
+      {/* 런 셀렉터 — CodeRabbit 의 스냅샷 셀렉터 자리다 */}
+      {reviews.length > 0 && onReview !== undefined && (
+        <select
+          className="run-select"
+          aria-label="런 선택"
+          value={current?.id ?? ''}
+          onChange={(e) => onReview(Number(e.currentTarget.value))}
+        >
+          {reviews.map((r) => (
+            <option key={r.id} value={r.id}>
+              {runLabel(r)}
+            </option>
+          ))}
+        </select>
+      )}
       <span className="spacer" />
       {liveLine !== undefined && (
         <span className="live" aria-live="polite">
@@ -111,4 +141,16 @@ export function Header({
       </button>
     </header>
   )
+}
+
+/**
+ * 런 한 줄.
+ *
+ * **결과가 `success` 가 아니면 그 사실을 앞세운다.** 개수만 보이면 아무것도
+ * 말해주지 않은 런이 정상 런과 구별되지 않는다 (ADR-0020).
+ */
+export function runLabel(r: ReviewListItem): string {
+  const when = formatRelative(r.startedAt)
+  if (!producedFindings(r.status)) return `${when} · ${RUN_STATUS_LABEL[r.status]}`
+  return `${when} · finding ${r.findings}개`
 }

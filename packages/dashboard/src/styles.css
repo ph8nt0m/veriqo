@@ -113,7 +113,7 @@ button {
   grid-template-rows: 48px minmax(0, 1fr) 30px;
   grid-template-areas:
     'header header'
-    'runs main'
+    'files main'
     'foot foot';
   height: 100dvh;
 }
@@ -130,7 +130,7 @@ button {
 }
 
 .runs {
-  grid-area: runs;
+  grid-area: files;
   border-right: 1px solid var(--border);
   overflow-y: auto;
   background: color-mix(in srgb, var(--card) 55%, var(--bg));
@@ -1710,4 +1710,149 @@ button {
   white-space: nowrap;
   font-family: var(--font-mono);
   font-size: var(--t-meta);
+}
+
+/* 좌측 레일 — 변경 안을 탐색한다 (런 셀렉터는 헤더로 갔다) */
+.files-rail {
+  grid-area: files;
+  border-right: 1px solid var(--border);
+  overflow-y: auto;
+  background: color-mix(in srgb, var(--card) 55%, var(--bg));
+  padding-bottom: var(--s3);
+}
+
+.rail-title {
+  font-size: var(--t-meta);
+  letter-spacing: 0.1em;
+  color: var(--fg-dim);
+  padding: var(--s3) var(--s3) var(--s2);
+}
+
+.rail-note {
+  padding: 0 var(--s3);
+}
+
+.file-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.file-item {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  width: 100%;
+  background: none;
+  border: none;
+  border-left: 2px solid transparent;
+  padding: var(--s1) var(--s3);
+  color: var(--fg-muted);
+  text-align: left;
+  cursor: pointer;
+  font-size: var(--t-meta);
+}
+
+.file-item:hover {
+  background: var(--card-hi);
+  color: var(--fg);
+}
+
+.file-item[aria-current='true'] {
+  border-left-color: var(--accent);
+  background: var(--card-hi);
+  color: var(--fg);
+}
+
+.file-item-path {
+  font-family: var(--font-mono);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-item-meta {
+  margin-left: auto;
+  display: flex;
+  gap: var(--s1);
+  align-items: baseline;
+}
+
+/* 지적 수가 읽는 순서를 정한다 */
+.file-item-count {
+  color: var(--warn);
+  font-variant-numeric: tabular-nums;
+}
+
+.file-item-note {
+  color: var(--fg-dim);
+  font-size: 0.9em;
+}
+
+/* 헤더의 런 셀렉터 */
+.run-select {
+  background: var(--bg);
+  color: var(--fg-muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 2px var(--s2);
+  font-size: var(--t-meta);
+  max-width: 220px;
+}
+
+/* 우측 패널 = 리뷰 컨텍스트. 상세(`.detail`)와 같은 자리를 쓴다 */
+.context {
+  border-left: 1px solid var(--border);
+  background: var(--card);
+  overflow-y: auto;
+  padding: var(--s3);
+  min-width: 0;
+}
+
+/* 좁은 패널이라 섹션 제목을 줄인다 */
+.context .section-title {
+  margin-top: 0;
+}
+
+.context .finding {
+  padding: var(--s2) 0;
+}
+
+/**
+ * 좁은 컨텍스트 패널에서의 지적 행.
+ *
+ * `.finding` 은 3열 그리드(severity · 요약 · 태그)라 넓은 중앙에서는 맞지만,
+ * 440px 패널에서는 태그 열이 요약 위에 겹쳐 그려진다 — 실물 화면에서 봤다.
+ * 여기서는 2열로 접고 태그를 아래 줄로 내린다.
+ */
+.context .finding {
+  grid-template-columns: 62px minmax(0, 1fr);
+  gap: var(--s2);
+}
+
+.context .finding > :nth-child(3) {
+  grid-column: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1);
+  margin-top: var(--s1);
+}
+
+/**
+ * 좁은 패널에서는 요약을 **줄바꿈한다.**
+ *
+ * `.finding-sum` 은 넓은 중앙을 전제로 한 줄 + 말줄임이다. 440px 패널에서는
+ * 제목 대부분이 잘려서 어떤 지적인지 알 수 없다 — 실물에서 "…removed inline"
+ * 까지만 보였다. 좁을 때는 두 줄을 쓰는 편이 낫다.
+ */
+.context .finding-sum {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+}
+
+.context .finding-meta {
+  overflow-wrap: anywhere;
 }

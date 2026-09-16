@@ -23,6 +23,7 @@ export function Changes({
   onSelect,
   loadFile,
   onPeek,
+  onlyPath,
 }: {
   diff?: ReviewDiff | undefined
   /** unified / split. `u` 키가 바꾼다 */
@@ -49,6 +50,13 @@ export function Changes({
    * 단어 선택을 해 주므로 그것을 읽는다 — **추가 DOM 이 없다.**
    */
   onPeek?: (symbol: string) => void
+  /**
+   * 이 파일만 보여 준다. 좌측 레일에서 고른 것이다.
+   *
+   * **없으면 전부 보여 준다.** 파일을 안 고른 상태를 "아무것도 안 보임"으로
+   * 만들면 처음 연 사용자가 빈 화면을 본다.
+   */
+  onlyPath?: string
 }): JSX.Element {
   if (diff === undefined) return <div className="more">변경을 읽는 중…</div>
   if (!diff.available) {
@@ -64,6 +72,10 @@ export function Changes({
     return <div className="more">경로 필터를 지나고 남은 변경이 없다.</div>
   }
 
+  const norm = (p: string) => p.replace(/^\.\/+/, '')
+  const shown =
+    onlyPath === undefined ? diff.files : diff.files.filter((f) => norm(f.path) === norm(onlyPath))
+
   return (
     <div className="changes">
       {!diff.verified && (
@@ -78,7 +90,7 @@ export function Changes({
           </div>
         </div>
       )}
-      {diff.files.map((f) => (
+      {shown.map((f) => (
         <FileBlock
           key={f.path}
           file={f}

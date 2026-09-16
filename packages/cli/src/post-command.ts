@@ -52,6 +52,7 @@ import {
   selectLearnings,
   toRuleEntries,
 } from '@veriqo/learnings'
+import type { TriggerKind } from '@veriqo/store'
 import {
   candidateLearnings,
   closeDb,
@@ -59,6 +60,7 @@ import {
   isTrusted,
   openDb,
   recordUsage,
+  upsertRepo,
 } from '@veriqo/store'
 import { renderTouches, simulateMerge, touchesFrom } from '@veriqo/touches'
 import { NO_SELF_LOGIN, recordAcceptance, recordMissed } from './acceptance-service.js'
@@ -99,6 +101,8 @@ export type PostFlags = {
    * 뒤로 가고, 그러면 diff 에 남의 커밋이 섞인다 — `origin/main` 을 넘긴다.
    */
   baseOverride?: string
+  /** 무엇이 이 리뷰를 시작했나. 기본은 `cli` */
+  trigger?: TriggerKind
 }
 
 /** `owner/repo` 를 리포 식별자에서 뽑는다. `github.com/owner/repo` 형태다 */
@@ -137,6 +141,17 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
 
   const db = openDb()
   try {
+    /**
+     * **이 리포를 어디서 봤는지 기록한다.**
+     *
+     * 로컬 `veriqo review` 는 하는데 PR 경로는 안 했다. 그래서 조직 감시가
+     * 리뷰한 리포는 `repos` 행이 아예 없었고, 대시보드가 "이 리포의 로컬
+     * 경로를 모른다"며 diff 를 못 그렸다 — 자동 리뷰 전부가 그랬다.
+     *
+     * 관리 클론 경로를 적는다. 사용자의 작업 클론이 따로 있으면 그쪽이
+     * 나중에 덮어쓴다 (`upsertRepo` 는 경로 변경을 허용한다).
+     */
+    upsertRepo(db, { repoId, path: root })
     // learnings 를 리뷰 프롬프트에 넣는다 (ADR-0008). **파일 목록이 먼저
     // 필요하다** — 파일 한정 learning 을 관계없는 변경에 적용하지 않기 위해서다.
     const diffForChecks = await collectDiff(root, {
@@ -186,6 +201,13 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
       walkthrough: true,
       // 사용자가 `veriqo tools --install --yes` 로 받아 둔 것이 있으면 쓴다.
       toolsCacheDir: toolsCacheDir(),
+      // **이 리뷰가 어떤 PR 의 것인지 기록한다.** 없으면 대시보드가 PR 로
+      // 돌아갈 수 없다 — `prUrlOf` 가 있는데 한 번도 쓰이지 못했다.
+      prNumber: pr.number,
+      // **호출자가 정한다.** `veriqo pr` 은 사람이 친 것이고 조직 감시는
+      // 폴링이다. 둘을 같은 값으로 적으면 나중에 "자동 리뷰가 얼마나 돌았나"를
+      // 물을 수 없다.
+      trigger: flags.trigger ?? 'cli',
       // 링크된 리포 (research/04 §multi-repo). 설정이 비어 있으면
       // `runReview` 가 이 블록을 통째로 건너뛴다.
       ...(meta.headRef !== undefined ? { headBranch: meta.headRef } : {}),
