@@ -65,6 +65,13 @@ export async function daemonCommand(flags: DaemonFlags, io: CommandIo): Promise<
   }
 
   const password = flags.publicUrl === undefined ? undefined : await resolvePassword(flags)
+  /**
+   * 웹훅 시크릿.
+   *
+   * **없으면 웹훅 경로가 전부 거절한다.** 폴링은 계속 돌므로 기능이 죽지는
+   * 않는다 — 반응이 느려질 뿐이다 (ADR-0002 의 캐치업 루프).
+   */
+  const webhookSecret = process.env.VERIQO_WEBHOOK_SECRET?.trim() || undefined
 
   const handle = await startDaemon({
     ...(flags.port !== undefined ? { port: flags.port } : {}),
@@ -85,9 +92,45 @@ export async function daemonCommand(flags: DaemonFlags, io: CommandIo): Promise<
         io,
       )
     },
+    ...(webhookSecret !== undefined ? { webhookSecret } : {}),
+    /**
+     * 웹훅이 만든 할 일을 실행한다 (ADR-0002).
+     *
+     * **폴링과 같은 코드를 부른다.** 웹훅 전용 경로를 따로 만들면 두 경로가
+     * 갈라지고, 갈라진 쪽은 덜 쓰이므로 덜 고쳐진다.
+     */
+    onWebhook: async (action) => {
+      if (action.kind === 'ignore') return
+      /**
+       * **웹훅은 그 리포의 폴링을 즉시 한 번 돌린다.**
+       *
+       * 웹훅 전용 리뷰 경로를 따로 만들지 않는다. 클론 준비·게이팅·이미
+       * 리뷰한 head 건너뛰기·명령 처리·머지 큐가 전부 이 함수에 있고, 경로를
+       * 둘로 나누면 덜 쓰이는 쪽이 덜 고쳐진다.
+       *
+       * 그래서 웹훅이 바꾸는 것은 **언제 도느냐**뿐이다 — 120초를 기다리지
+       * 않고 지금 돈다.
+       */
+      await orgWatchCommand(
+        {
+          org: action.owner,
+          once: true,
+          onlyRepos: [action.repo],
+          // 웹훅은 PR 하나를 가리킨다. 같은 리포의 다른 PR 까지 한꺼번에
+          // 돌리면 한 번의 푸시가 여러 리뷰를 유발한다.
+          maxPerCycle: 1,
+        },
+        io,
+      )
+    },
     onLog: (l) => io.stderr(l),
   })
   io.stdout(`${baseUrl(handle.info)} 에서 대기 중 — Ctrl+C 로 종료`)
+  io.stdout(
+    webhookSecret === undefined
+      ? '웹훅: 꺼짐 — `VERIQO_WEBHOOK_SECRET` 이 없다 (폴링만 돈다)'
+      : `웹훅: ${flags.publicUrl ?? baseUrl(handle.info)}/api/webhook/github`,
+  )
   io.stdout('브라우저에서 위 주소를 열면 대시보드가 뜬다.')
   if (flags.publicUrl !== undefined) {
     io.stdout(`공개 주소: ${flags.publicUrl} (비밀번호를 물어본다)`)

@@ -77,6 +77,15 @@ import {
 } from './discovery.js'
 import { rowToFindingView } from './views.js'
 import { startWatcher } from './watcher.js'
+import {
+  DELIVERY_HEADER,
+  DeliveryLog,
+  EVENT_HEADER,
+  planWebhook,
+  SIGNATURE_HEADER,
+  verifySignature,
+  type WebhookAction,
+} from './webhook.js'
 
 /**
  * 데몬 (ADR-0012).
@@ -110,6 +119,16 @@ export type ServerOptions = {
   publicUrl?: string
   /** 공개 접속 비밀번호. `publicUrl` 을 주면 **필수**다 */
   password?: string
+  /**
+   * GitHub 웹훅 시크릿.
+   *
+   * **없으면 웹훅 경로가 전부 거절한다.** 설정을 깜빡한 것이 곧 구멍이 되면
+   * 안 된다 — 서명 없는 요청을 받아 주면 공개 인터넷에서 리뷰를 실행시키는
+   * 버튼이 된다.
+   */
+  webhookSecret?: string
+  /** 웹훅이 만든 할 일을 실행한다. 주지 않으면 받기만 하고 아무것도 안 한다 */
+  onWebhook?: (action: WebhookAction) => Promise<void>
   /**
    * 조직 하나를 한 번 폴링한다.
    *
@@ -371,6 +390,9 @@ export function parsePublicUrl(raw: string): { origin: string; hostname: string 
  * **길이도 새지 않게** 양쪽을 SHA-256 으로 눌러 고정 길이로 비교한다.
  * 사용자명은 보지 않는다 — 1 인용이라 비밀번호 하나면 된다.
  */
+/** 웹훅 경로. **접두사가 아니라 정확히 이 문자열과 비교한다** */
+export const WEBHOOK_PATH = '/api/webhook/github'
+
 export function checkBasicAuth(header: string | undefined, password: string): boolean {
   if (header === undefined) return false
   const m = /^Basic\s+(\S+)$/i.exec(header.trim())
@@ -467,6 +489,8 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
   const db = openDb()
   const subscribers = new Set<Subscriber>()
   const throttle = new AuthThrottle()
+  // GitHub 이 같은 배달을 다시 보낼 때 두 번 처리하지 않는다.
+  const deliveries = new DeliveryLog()
   const log = (l: string): void => opts.onLog?.(l)
 
   // 감시 루프. `poll` 이 없으면 띄우지 않는다 — API 는 그대로 동작하고
@@ -498,6 +522,17 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
   if (pub !== undefined) {
     app.use('*', async (c, next) => {
       if (!isPublicHost(c.req.header('Host'), pub.hostname)) return await next()
+      /**
+       * **웹훅만 Basic 인증에서 뺀다.**
+       *
+       * GitHub 의 웹훅 POST 는 Basic 인증을 하지 못한다 (ADR-0002). 대신 그
+       * 핸들러가 HMAC 서명을 요구하고, 시크릿이 없으면 전부 거절한다 —
+       * 인증이 사라지는 것이 아니라 **다른 인증으로 바뀌는** 것이다.
+       *
+       * 경로를 정확히 비교한다. 접두사로 비교하면 `/api/webhook/github/../..`
+       * 같은 것이 같이 열린다.
+       */
+      if (c.req.path === WEBHOOK_PATH) return await next()
       if (throttle.locked()) {
         log('공개 접속 비밀번호 실패가 몰린다 — 잠시 잠근다')
         return c.text('시도가 너무 많다', 429, { 'Retry-After': '60' })
@@ -516,6 +551,9 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
   app.use('*', async (c, next) => {
     const method = c.req.method
     if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return await next()
+    // 웹훅은 브라우저가 아니라 GitHub 이 보낸다 — Origin 도 CSRF 토큰도 없다.
+    // 이 경로의 인증은 HMAC 서명이다.
+    if (c.req.path === WEBHOOK_PATH) return await next()
     if (!checkOrigin(c.req.header('Origin'), port, pub?.origin)) {
       return c.json({ error: 'Origin 이 허용되지 않는다' }, 403)
     }
@@ -530,6 +568,60 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
   app.use('/api/*', async (c, next) => {
     await next()
     c.header('Cache-Control', 'no-store')
+  })
+
+  /**
+   * GitHub 웹훅 (ADR-0002).
+   *
+   * **인증은 HMAC 서명이다.** 공개 주소의 Basic 인증에서 이 경로만 빠지는
+   * 대신, 시크릿이 없거나 서명이 안 맞으면 **아무것도 하지 않는다.**
+   *
+   * 처리는 비동기로 던지고 **즉시 202 를 답한다.** GitHub 은 10초 안에
+   * 응답을 요구하는데 리뷰는 10분이 걸린다 — 기다리게 하면 배달이 실패로
+   * 기록되고 GitHub 이 같은 것을 다시 보낸다.
+   */
+  app.post(WEBHOOK_PATH, async (c) => {
+    // **원문 그대로** 서명해야 한다. 파싱한 뒤 다시 직렬화하면 바이트가 달라진다.
+    const raw = await c.req.text()
+    const secret = opts.webhookSecret ?? ''
+    if (!verifySignature(raw, c.req.header(SIGNATURE_HEADER), secret)) {
+      // **왜 틀렸는지 말하지 않는다.** 시크릿 유무를 응답으로 구별할 수 있으면
+      // 그것 자체가 정보다.
+      if (secret === '') log('웹훅이 왔지만 VERIQO_WEBHOOK_SECRET 이 없어 거절했다')
+      return c.json({ error: '서명이 올바르지 않다' }, 401)
+    }
+
+    const delivery = c.req.header(DELIVERY_HEADER)
+    if (!deliveries.accept(delivery)) {
+      // GitHub 이 같은 배달을 다시 보낸 것이다. 리뷰를 두 번 돌면 돈이 두 배다.
+      return c.json({ ok: true, deduped: true })
+    }
+
+    let payload: unknown
+    try {
+      payload = JSON.parse(raw)
+    } catch {
+      return c.json({ error: '본문이 JSON 이 아니다' }, 400)
+    }
+
+    const plan = planWebhook(c.req.header(EVENT_HEADER), payload)
+    if (plan.kind === 'ignore') {
+      // 조용히 버리지 않는다 — "웹훅이 오는데 아무 일도 안 일어난다"를
+      // 디버깅할 수 있어야 한다.
+      log(`웹훅 무시: ${plan.why}`)
+      return c.json({ ok: true, ignored: plan.why })
+    }
+
+    log(
+      plan.kind === 'merge-queue'
+        ? `웹훅: ${plan.owner}/${plan.repo} 머지 큐`
+        : `웹훅: ${plan.owner}/${plan.repo}#${plan.number} — ${plan.kind === 'review' ? plan.why : '명령'}`,
+    )
+    // **기다리지 않는다.** 리뷰는 분 단위이고 GitHub 은 10초를 준다.
+    void opts.onWebhook?.(plan).catch((e: unknown) => {
+      log(`웹훅 처리 실패: ${e instanceof Error ? e.message : String(e)}`)
+    })
+    return c.json({ ok: true, accepted: plan.kind }, 202)
   })
 
   app.get('/api/health', (c) =>

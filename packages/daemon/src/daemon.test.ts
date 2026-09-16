@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto'
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -1400,6 +1401,129 @@ describe('리뷰 diff', () => {
     try {
       const res = await fetch(`http://${HOST}:${port}/api/reviews/abc/diff`)
       expect(res.status).toBe(400)
+    } finally {
+      await handle.close()
+    }
+  })
+})
+
+describe('웹훅 경로', () => {
+  /**
+   * 공개 주소는 Basic 인증이 걸려 있는데 GitHub 의 웹훅 POST 는 그것을 하지
+   * 못한다 (ADR-0002). 그래서 이 경로만 예외이고 **대신 HMAC 서명을 요구한다** —
+   * 인증이 사라지는 것이 아니라 다른 인증으로 바뀌는 것이다.
+   */
+  it('시크릿이 없으면 서명이 맞아도 거절한다', async () => {
+    const port = await findFreePort(DEFAULT_PORT + 800)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port })
+    try {
+      const body = JSON.stringify({ action: 'opened' })
+      const res = await fetch(`http://${HOST}:${port}/api/webhook/github`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-GitHub-Event': 'pull_request',
+          'X-Hub-Signature-256': `sha256=${createHmac('sha256', 'any').update(body).digest('hex')}`,
+        },
+        body,
+      })
+      expect(res.status).toBe(401)
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('서명이 맞으면 받는다 — CSRF 토큰 없이도', async () => {
+    const port = await findFreePort(DEFAULT_PORT + 802)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const secret = 'test-secret-value'
+    const seen: string[] = []
+    const handle = await startDaemon({
+      port,
+      webhookSecret: secret,
+      onWebhook: async (a) => {
+        seen.push(a.kind)
+      },
+    })
+    try {
+      const body = JSON.stringify({
+        action: 'opened',
+        repository: { name: 'web', owner: { login: 'acme' } },
+        pull_request: { number: 7 },
+      })
+      const res = await fetch(`http://${HOST}:${port}/api/webhook/github`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-GitHub-Event': 'pull_request',
+          'X-GitHub-Delivery': 'd-1',
+          'X-Hub-Signature-256': `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`,
+        },
+        body,
+      })
+      expect(res.status).toBe(202)
+      // **즉시 답한다.** GitHub 은 10초를 주는데 리뷰는 분 단위다.
+      expect((await res.json()) as { accepted?: string }).toMatchObject({ accepted: 'review' })
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('서명이 틀리면 거절한다', async () => {
+    const port = await findFreePort(DEFAULT_PORT + 804)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, webhookSecret: 'right' })
+    try {
+      const body = '{}'
+      const res = await fetch(`http://${HOST}:${port}/api/webhook/github`, {
+        method: 'POST',
+        headers: {
+          'X-GitHub-Event': 'ping',
+          'X-Hub-Signature-256': `sha256=${createHmac('sha256', 'wrong').update(body).digest('hex')}`,
+        },
+        body,
+      })
+      expect(res.status).toBe(401)
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('같은 배달을 두 번 처리하지 않는다', async () => {
+    const port = await findFreePort(DEFAULT_PORT + 806)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const secret = 'test-secret-value'
+    let calls = 0
+    const handle = await startDaemon({
+      port,
+      webhookSecret: secret,
+      onWebhook: async () => {
+        calls += 1
+      },
+    })
+    try {
+      const body = JSON.stringify({
+        action: 'opened',
+        repository: { name: 'web', owner: { login: 'acme' } },
+        pull_request: { number: 7 },
+      })
+      const send = () =>
+        fetch(`http://${HOST}:${port}/api/webhook/github`, {
+          method: 'POST',
+          headers: {
+            'X-GitHub-Event': 'pull_request',
+            'X-GitHub-Delivery': 'same-id',
+            'X-Hub-Signature-256': `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`,
+          },
+          body,
+        })
+      await send()
+      const second = await send()
+      expect((await second.json()) as { deduped?: boolean }).toMatchObject({ deduped: true })
+      // 잠깐 기다려도 두 번째는 실행되지 않는다.
+      await new Promise((r) => setTimeout(r, 50))
+      expect(calls).toBe(1)
     } finally {
       await handle.close()
     }
