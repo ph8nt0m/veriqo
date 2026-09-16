@@ -689,13 +689,12 @@ export class GithubAdapter implements ScmAdapter {
       /**
        * **조용히 빈 배열을 주지 않는다.**
        *
-       * 이 엔드포인트는 `Contents: read` 를 요구한다. GitHub App 명의로 돌면서
-       * 그 권한을 안 준 경우(ADR-0013 개정의 기본 권장)가 정상적으로 있는데,
-       * 그때 빈 배열을 조용히 돌려주면 "최근 기여자가 없다"로 읽힌다 —
-       * 사실은 "물어볼 권한이 없다"다.
+       * 빈 배열은 "최근 기여자가 없다"로 읽힌다. 실패는 그 뜻이 아니다 —
+       * 이 엔드포인트는 `Contents: read` 를 요구하므로 권한이 빠졌거나,
+       * 리포가 비었거나, 레이트리밋일 수 있다.
        */
       this.opts.onLog?.(
-        `${path} 의 기여자를 읽지 못했다 (Contents 권한이 없을 수 있다): ${
+        `${path} 의 기여자를 읽지 못했다: ${
           maskCredentials(e instanceof Error ? e.message : String(e)).split('\n')[0] ?? ''
         }`,
       )
@@ -753,9 +752,20 @@ export class GithubAdapter implements ScmAdapter {
         'api',
         `repos/${owner}/${repo}/git/matching-refs/heads/${QUEUE_PREFIX}`,
       ])
-    } catch {
-      // 큐가 없으면 404 가 아니라 빈 배열이지만, 권한·네트워크 문제일 수도 있다.
-      // 어느 쪽이든 우리가 할 수 있는 일은 같다.
+    } catch (e) {
+      /**
+       * **조용히 넘기지 않는다.**
+       *
+       * 빈 배열은 "큐에 아무것도 없다"로 읽힌다. 실패는 그 뜻이 아니다 —
+       * 이 엔드포인트는 `Contents: read` 를 요구하고, 권한이 빠지면 머지 큐
+       * 처리가 통째로 무력해진다. required check 을 쓰는데 합성 커밋에 체크를
+       * 못 달면 **큐가 영원히 선다.** 그것이 조용히 일어나면 안 된다.
+       */
+      this.opts.onLog?.(
+        `${owner}/${repo} 머지 큐를 읽지 못했다: ${
+          maskCredentials(e instanceof Error ? e.message : String(e)).split('\n')[0] ?? ''
+        }`,
+      )
       return []
     }
     if (!Array.isArray(raw)) return []
