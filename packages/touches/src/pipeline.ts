@@ -109,7 +109,21 @@ export function noopReport(
   return `수정하지 않았다 — 유효한 지시문이 없다 (${skipped.length}개 건너뜀).`
 }
 
-export type BuildResult = { ok: boolean; command?: string; output?: string }
+export type BuildResult = {
+  ok: boolean
+  command?: string
+  output?: string
+  /**
+   * 검증이 **실제로 돌았나.**
+   *
+   * `ok: false` 하나로는 "빌드가 깨졌다"와 "검증할 명령을 못 찾았다"가
+   * 구분되지 않는다. 둘 다 통과가 아니지만 사용자가 할 일이 다르다 —
+   * 전자는 코드를 고쳐야 하고, 후자는 아무것도 확인되지 않은 것이다.
+   *
+   * 우리 자신의 도구가 이 구분을 놓친 것을 채팅 리뷰에서 지적받았다.
+   */
+  ran: boolean
+}
 
 /**
  * 5단계 — 빌드 검증.
@@ -121,6 +135,18 @@ export type BuildResult = { ok: boolean; command?: string; output?: string }
 export function buildNote(result: BuildResult | undefined): string | undefined {
   if (result === undefined) return '빌드 검증을 돌리지 않았다 — 변경을 직접 확인하라.'
   if (result.ok) return undefined
+
+  // **안 돈 것과 실패한 것을 다르게 말한다.** "실패했다"고 하면 사용자는 우리
+  // 수정이 코드를 깨뜨린 줄 알고 되돌리려 한다. 실제로는 확인이 안 됐을 뿐이다.
+  if (!result.ran) {
+    return [
+      'ℹ️ 빌드 검증을 돌리지 못했다 — **깨졌다는 뜻이 아니라 확인되지 않았다는 뜻이다.**',
+      ...(result.output === undefined ? [] : ['', result.output]),
+      '',
+      '변경은 그대로 전달했다. 직접 확인하라.',
+    ].join('\n')
+  }
+
   const head =
     result.command === undefined ? '빌드 검증이 실패했다' : `\`${result.command}\` 가 실패했다`
   return [

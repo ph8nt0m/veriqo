@@ -180,12 +180,12 @@ describe('3단계 — 지시문', () => {
 
 describe('5단계 — 빌드 검증', () => {
   it('성공이면 덧붙이지 않는다', () => {
-    expect(buildNote({ ok: true })).toBeUndefined()
+    expect(buildNote({ ok: true, ran: true })).toBeUndefined()
   })
 
   it('실패해도 변경을 전달하되 그 사실을 쓴다', () => {
     // 버리면 이어서 고칠 수 없고, 숨기면 초록으로 착각한다.
-    const n = buildNote({ ok: false, command: 'pnpm build', output: 'TS2304' })
+    const n = buildNote({ ok: false, ran: true, command: 'pnpm build', output: 'TS2304' })
     expect(n).toContain('pnpm build')
     expect(n).toContain('변경은 그대로 전달했다')
     expect(n).toContain('TS2304')
@@ -195,8 +195,16 @@ describe('5단계 — 빌드 검증', () => {
     expect(buildNote(undefined)).toContain('돌리지 않았다')
   })
 
+  it('명령을 못 찾은 것을 실패로 말하지 않는다 — 되돌리려 들게 만든다', () => {
+    // 우리 도구가 우리 코드에서 잡아낸 것이다. `ok: false` 하나로는
+    // "빌드가 깨졌다"와 "확인하지 못했다"가 구분되지 않았다.
+    const n = buildNote({ ok: false, ran: false, output: '검증 명령을 찾지 못했다' })
+    expect(n).toContain('확인되지 않았다는 뜻')
+    expect(n).not.toContain('실패했다')
+  })
+
   it('긴 출력을 자른다', () => {
-    const n = buildNote({ ok: false, output: 'x'.repeat(5000) })
+    const n = buildNote({ ok: false, ran: true, output: 'x'.repeat(5000) })
     expect(n?.length).toBeLessThan(2500)
   })
 })

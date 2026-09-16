@@ -102,6 +102,9 @@ export async function verifyBuild(
     // 찾지 못했다. **성공으로 두지 않는다** — 통과로 읽히면 안 된다.
     return {
       ok: false,
+      // **안 돈 것이다.** `ok: false` 만으로는 "빌드가 깨졌다"와 구분되지 않고,
+      // 그러면 사용자가 우리 수정을 되돌리려 한다.
+      ran: false,
       output: '검증 명령을 찾지 못했다 (package.json 스크립트·Cargo·go.mod 없음)',
     }
   }
@@ -114,12 +117,13 @@ export async function verifyBuild(
       maxBuffer: 16 * 1024 * 1024,
       // 검증은 우리 환경 변수를 그대로 쓴다. 샌드박스 근사가 아니다.
     })
-    return { ok: true, command: cmd.label, output: tail(`${stdout}${stderr}`) }
+    return { ok: true, ran: true, command: cmd.label, output: tail(`${stdout}${stderr}`) }
   } catch (e) {
     const err = e as { stdout?: string; stderr?: string; killed?: boolean; message?: string }
     const timedOut = err.killed === true
     return {
       ok: false,
+      ran: true,
       command: cmd.label,
       output: timedOut
         ? `시간 초과 (${(opts.timeoutMs ?? DEFAULT_VERIFY_TIMEOUT_MS) / 1000}초)`
