@@ -1154,3 +1154,77 @@ describe('blame 파싱', () => {
     expect(parseBlame('a'.repeat(40) + ' 1 1 1\nauthor X')).toEqual([])
   })
 })
+
+describe('learnings 유사도 검색', () => {
+  const seed = (text: string) => {
+    const db = openDb()
+    try {
+      return addLearning(db, { repoId: REPO, text })
+    } finally {
+      closeDb(db)
+    }
+  }
+
+  const withDaemon = async (offset: number, fn: (port: number) => Promise<void>) => {
+    const port = await findFreePort(DEFAULT_PORT + offset)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, noStatic: true })
+    try {
+      await fn(port)
+    } finally {
+      await handle.close()
+    }
+  }
+
+  it('어휘가 겹치는 것을 위로 올린다', async () => {
+    seed('세션 토큰을 상수 시간으로 비교한다')
+    seed('데이터베이스 마이그레이션 순서')
+    await withDaemon(1600, async (port) => {
+      const r = await fetch(
+        `http://${HOST}:${port}/api/learnings?q=${encodeURIComponent('토큰 비교')}`,
+      )
+      const body = (await r.json()) as { learnings: Array<{ text: string }>; searchNote?: string }
+      expect(body.learnings[0]?.text).toContain('토큰')
+    })
+  })
+
+  it('안 겹치면 결과에서 뺀다', async () => {
+    seed('세션 토큰을 상수 시간으로 비교한다')
+    await withDaemon(1620, async (port) => {
+      const r = await fetch(`http://${HOST}:${port}/api/learnings?q=kubernetes`)
+      const body = (await r.json()) as { learnings: unknown[] }
+      expect(body.learnings).toHaveLength(0)
+    })
+  })
+
+  it('어휘 유사도임을 응답에 적는다 — 의미 검색으로 읽으면 우리 버그로 오해한다', async () => {
+    seed('세션 토큰')
+    await withDaemon(1640, async (port) => {
+      const r = await fetch(`http://${HOST}:${port}/api/learnings?q=${encodeURIComponent('토큰')}`)
+      const body = (await r.json()) as { searchNote?: string }
+      expect(body.searchNote).toContain('어휘 유사도')
+    })
+  })
+
+  it('질의가 없으면 전부 주고 안내도 없다', async () => {
+    seed('세션 토큰')
+    seed('다른 규약')
+    await withDaemon(1660, async (port) => {
+      const r = await fetch(`http://${HOST}:${port}/api/learnings`)
+      const body = (await r.json()) as { learnings: unknown[]; searchNote?: string }
+      expect(body.learnings).toHaveLength(2)
+      expect(body.searchNote).toBeUndefined()
+    })
+  })
+
+  it('KPI 는 검색과 무관하게 전체를 센다', async () => {
+    seed('세션 토큰')
+    seed('다른 규약')
+    await withDaemon(1680, async (port) => {
+      const r = await fetch(`http://${HOST}:${port}/api/learnings?q=${encodeURIComponent('토큰')}`)
+      const body = (await r.json()) as { learnings: unknown[]; stats: { total: number } }
+      expect(body.learnings.length).toBeLessThan(2)
+      expect(body.stats.total).toBe(2)
+    })
+  })
+})

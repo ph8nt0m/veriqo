@@ -5,6 +5,8 @@
 > **개정 (전수 정독) — 정확한 출력 포맷과 Plan 구조**
 > - **enrichment 출력 마크다운**(포맷 자체는 커스터마이즈 불가):
 >   `## 🔗 Similar Issues` + `**Possible Duplicates**` / `**Related Issues**` · `## 🔗 Related PRs` (`#123 - 제목 [merged|open|closed]`) · `## 👤 Suggested Assignees` (`- [@user](url)`)
+>
+> **⚠️ 구현 차이 (2026-09-16)**: 유사 이슈·PR 탐색은 **BM25 어휘 유사도**다 (ADR-0008의 같은 제약). 중복 후보 판정은 **절대 임계가 아니라 1등 대비 비율**(0.75)을 쓴다 — 코퍼스마다 점수 범위가 달라 고정값은 어떤 리포에서는 전부 중복, 다른 리포에서는 전부 무관이 된다.
 > - **GitHub만.** 공개·비공개 리포 모두 동작. **이슈를 편집하면 재분석 → 코멘트 갱신 → 라벨이 바뀌면 auto-planning 트리거**
 > - 관련 이슈·PR 탐색은 **지식베이스의 의미 유사도 검색** — 이슈·PR을 **벡터화 표현으로 인덱싱**("원본으로 역변환 불가"). **ADR-0008의 learnings 벡터 스토어와 공유**
 > - **⭐ Plan 구조 6섹션**: `Summary`(2~3문장) / `Research`(관련 파일·패턴·의존성·아키텍처 결정) / `Design Choices`(**결정 + 각각의 근거**) / `Phases` / `Tasks` / **`Agent Prompt`(phase별 + 통합, 기계 판독)**

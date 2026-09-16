@@ -115,6 +115,16 @@ export {
   watchedOrgs,
 } from './schema.js'
 export {
+  buildIndex,
+  type Doc,
+  DUPLICATE_RATIO,
+  type Hit,
+  type Index,
+  partitionHits,
+  search as similaritySearch,
+  tokenize,
+} from './similarity.js'
+export {
   deleteStack,
   findStack,
   MAX_SNAPSHOTS,

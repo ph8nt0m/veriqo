@@ -33,6 +33,7 @@ import {
 } from '@veriqo/stack'
 import {
   activeFindings,
+  buildIndex,
   closeDb,
   deleteLearning,
   dismissFinding,
@@ -53,6 +54,7 @@ import {
   recentStacks,
   removeWatchedOrg,
   repoSummaries,
+  similaritySearch,
   sourcePrs,
   updateLearning,
   upsertWatchedOrg,
@@ -121,6 +123,20 @@ export class DaemonError extends Error {}
  * 이것을 입력하게 한다.
  */
 export const PURGE_CONFIRM = 'DELETE ALL LEARNINGS'
+
+/** BM25 순위로 정렬한다. 점수가 0 인 것은 뺀다 */
+function rankByQuery<T extends { id: number; text: string; filePattern: string | null }>(
+  rows: readonly T[],
+  query: string,
+): T[] {
+  const index = buildIndex(
+    rows.map((r) => ({ id: String(r.id), text: `${r.text} ${r.filePattern ?? ''}` })),
+  )
+  const order = new Map(similaritySearch(index, query, rows.length).map((h, i) => [h.id, i]))
+  return rows
+    .filter((r) => order.has(String(r.id)))
+    .sort((a, b) => (order.get(String(a.id)) ?? 0) - (order.get(String(b.id)) ?? 0))
+}
 
 export type BlameLine = {
   line: number
@@ -458,11 +474,21 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
         ? { filePattern: q.filePattern }
         : {}),
     })
+    // 유사도 검색 (ADR-0008). **어휘 유사도다** — `q` 가 있으면 BM25 순위로
+    // 거른다. 의미 유사도가 아니므로 어휘가 안 겹치면 못 찾는다.
+    const term = q.q
+    const ranked = term === undefined || term.trim() === '' ? rows : rankByQuery(rows, term)
+
     return c.json({
-      learnings: rows.map(omitNullish),
+      learnings: ranked.map(omitNullish),
       // KPI 는 **필터와 무관하게** 리포 전체를 센다.
       stats: learningStats(db, repoId),
       sourcePrs: repoId === undefined ? [] : sourcePrs(db, repoId),
+      // **어휘 유사도임을 응답에 적는다.** 사용자가 의미 검색으로 읽으면
+      // "왜 이걸 못 찾지"를 우리 버그로 오해한다.
+      ...(term !== undefined && term.trim() !== ''
+        ? { searchNote: '어휘 유사도다 — 단어가 겹치지 않으면 찾지 못한다' }
+        : {}),
     })
   })
 
