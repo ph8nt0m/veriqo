@@ -35,6 +35,7 @@ import {
 import { approvalDelayOf, rowToLearning, selectLearnings, toRuleEntries } from '@veriqo/learnings'
 import { candidateLearnings, closeDb, isTrusted, openDb, recordUsage } from '@veriqo/store'
 import { renderTouches, simulateMerge, touchesFrom } from '@veriqo/touches'
+import { recordAcceptance } from './acceptance-service.js'
 import type { CommandIo } from './review-command.js'
 
 /**
@@ -173,6 +174,18 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
         picked.selected.map((l) => l.id),
       )
     }
+
+    // **수락 판정** (ADR-0008). 직전 리뷰의 지적이 이번 변경에서 어떻게
+    // 됐는지 본다. 판정하지 못한 것은 기록하지 않는다 — `pending` 을 남기면
+    // 나중에 판정될 때 두 번 세게 된다.
+    recordAcceptance(db, {
+      repoId,
+      prNumber: meta.number,
+      reviewId: result.reviewId,
+      current: result.findings.map((f) => f.fingerprint),
+      reviewedFiles: result.files,
+      onLog: (l) => io.stderr(l),
+    })
 
     // pre-merge 체크 (ADR-0017). **리뷰 뒤에 돌린다** — 리뷰가 실패하면 체크에
     // 돈을 쓸 이유가 없고, 체크 결과는 워크스루에 함께 실린다.

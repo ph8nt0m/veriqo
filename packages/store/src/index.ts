@@ -5,6 +5,15 @@
  */
 
 export {
+  type AcceptanceCounts,
+  acceptanceCounts,
+  type FeedbackKind,
+  feedbackKinds,
+  type PriorFindingRow,
+  priorFindings,
+  recordFeedback,
+} from './acceptance.js'
+export {
   type CommentKind,
   forgetPrs,
   getPrState,

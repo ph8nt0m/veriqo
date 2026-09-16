@@ -39,6 +39,7 @@ import {
   markProcessed,
   openDb,
   processedIds,
+  recordFeedback,
   setPrState,
 } from '@veriqo/store'
 import { buildChatService, buildImportService } from './learning-service.js'
@@ -89,7 +90,20 @@ export function buildServices(deps: ServiceDeps): CommandServices {
         ignoreHeadSha: meta.headSha,
       })
     },
-    resolveAll: async () => await (deps.gh.resolveAllThreads?.(deps.pr) ?? Promise.resolve(0)),
+    resolveAll: async () => {
+      const n = await (deps.gh.resolveAllThreads?.(deps.pr) ?? Promise.resolve(0))
+      // **`resolve` 는 수락이 아니다** (ADR-0008). 그 사실을 기록해 두어야
+      // 다음 리뷰에서 코드가 안 바뀐 것을 보고 "무시"로 세지 않고 "resolve
+      // 명령으로 닫혔다"고 정확히 말할 수 있다.
+      if (n > 0) {
+        recordFeedback(deps.db, {
+          repoId: deps.repoId,
+          kind: 'resolved_command',
+          note: `PR #${deps.pr.number} 에서 스레드 ${n}개를 resolve 했다`,
+        })
+      }
+      return n
+    },
     approve: async () => {
       await deps.gh.approvePr?.(deps.pr)
     },

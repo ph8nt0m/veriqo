@@ -44,6 +44,7 @@ export {
   FINDING_TYPES,
   type Finding,
   type FindingType,
+  findingFingerprint,
   findingId,
   type Provenance as FindingProvenance,
   REACHABILITY,

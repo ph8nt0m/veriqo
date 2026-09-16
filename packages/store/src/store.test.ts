@@ -47,6 +47,7 @@ const review = (over: Partial<Parameters<typeof startReview>[1]> = {}) => ({
 
 const finding = (over: Partial<NewFinding> = {}): NewFinding => ({
   id: 'f1',
+  fingerprint: 'fp1',
   reviewId: 1,
   file: 'src/a.ts',
   lineStart: 10,

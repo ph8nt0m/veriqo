@@ -779,6 +779,7 @@ export function findingToRow(f: Finding, reviewId: number): NewFinding {
   return {
     id: f.id,
     reviewId,
+    fingerprint: f.fingerprint,
     file: f.file,
     lineStart: f.lineStart,
     lineEnd: f.lineEnd,
@@ -819,6 +820,8 @@ export type FindingRowLike = {
   summary: string
   failureScenario: string
   agentPrompt: string
+  /** 마이그레이션 8 이전 행에는 없다 */
+  fingerprint?: string | null
   provenance: unknown
   suggestedPatch: string | null
   comment: string | null
@@ -831,6 +834,9 @@ export type FindingRowLike = {
 export function rowToFinding(r: FindingRowLike): Finding {
   const out: Finding = {
     id: r.id,
+    // 마이그레이션 8 이전 행은 빈 문자열이다. **지어내지 않는다** — 스니펫을
+    // 저장하지 않으므로 역산할 수 없고, 가짜 지문은 잘못된 수락 판정을 만든다.
+    fingerprint: r.fingerprint ?? '',
     file: r.file,
     lineStart: r.lineStart,
     lineEnd: r.lineEnd,

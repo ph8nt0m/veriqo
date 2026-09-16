@@ -89,6 +89,11 @@ export const findings = sqliteTable(
   {
     /** 안정적 해시. 라인 번호를 넣지 않으므로 주변 편집에 흔들리지 않는다 */
     id: text('id').primaryKey(),
+    /**
+     * 패치를 가로지르는 신원 (ADR-0008 수락 판정).
+     * `id` 와 달리 `patchId` 를 포함하지 않아 커밋이 쌓여도 같다.
+     */
+    fingerprint: text('fingerprint').notNull().default(''),
     reviewId: integer('review_id')
       .notNull()
       .references(() => reviews.id, { onDelete: 'cascade' }),
@@ -138,6 +143,7 @@ export const findings = sqliteTable(
   },
   (t) => [
     index('findings_review').on(t.reviewId),
+    index('findings_fingerprint').on(t.fingerprint),
     index('findings_file').on(t.file),
     index('findings_severity').on(t.severity),
   ],

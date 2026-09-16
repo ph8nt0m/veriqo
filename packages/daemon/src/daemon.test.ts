@@ -76,6 +76,7 @@ async function rawGet(port: number, path: string, host: string): Promise<number>
 
 const findingRow = (over: Partial<NewFinding> = {}): NewFinding => ({
   id: 'f1',
+  fingerprint: 'fp1',
   reviewId: 1,
   file: 'src/a.ts',
   lineStart: 10,

@@ -8,6 +8,7 @@ import { buildSuggestion, patchApplies, patchToSuggestion } from './patch.js'
 
 const finding = (over: Partial<Finding> = {}): Finding => ({
   id: 'f1',
+  fingerprint: 'fp1',
   file: 'src/a.ts',
   lineStart: 2,
   lineEnd: 2,

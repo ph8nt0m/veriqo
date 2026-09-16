@@ -16,6 +16,13 @@ export {
 } from './acceptance.js'
 
 export {
+  type AddressedVerdict,
+  type DetectInput,
+  detectAddressed,
+  type PriorFinding,
+  signalsFrom,
+} from './detect.js'
+export {
   buildChatPrompt,
   CHAT_OUTPUT_SCHEMA,
   type ChatAnswer,

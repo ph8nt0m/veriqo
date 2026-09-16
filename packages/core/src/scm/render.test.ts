@@ -14,6 +14,7 @@ import {
 
 const finding = (over: Partial<Finding> = {}): Finding => ({
   id: 'abc123def456',
+  fingerprint: 'fp1',
   file: 'src/a.ts',
   lineStart: 10,
   lineEnd: 12,

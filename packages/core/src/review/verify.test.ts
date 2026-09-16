@@ -36,6 +36,7 @@ const pack: ContextPack = {
 
 const finding = (over: Partial<Finding> = {}): Finding => ({
   id: 'f1',
+  fingerprint: 'fp1',
   file: 'src/a.ts',
   lineStart: 10,
   lineEnd: 12,

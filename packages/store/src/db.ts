@@ -329,6 +329,19 @@ const MIGRATIONS: Migration[] = [
       'CREATE INDEX IF NOT EXISTS learnings_last_used ON learnings (last_used_at)',
     ],
   },
+  {
+    version: 8,
+    name: 'finding_fingerprint',
+    // 수락 판정은 "다음 증분 리뷰에서 이 지적이 사라졌나"를 묻는다. `id` 는
+    // `patchId` 를 포함해 커밋마다 바뀌므로 그 질문에 답할 수 없다 (ADR-0008).
+    //
+    // 기존 행은 빈 문자열로 남는다. **역산할 수 없다** — 지문의 입력인 스니펫을
+    // 저장하지 않기 때문이다. 빈 값은 판정에서 제외한다.
+    up: [
+      `ALTER TABLE findings ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''`,
+      'CREATE INDEX IF NOT EXISTS findings_fingerprint ON findings (fingerprint)',
+    ],
+  },
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)?.version ?? 0

@@ -9,6 +9,7 @@ import {
   FINDING_TYPES,
   type Finding,
   type FindingType,
+  findingFingerprint,
   findingId,
   REACHABILITY,
   type Reachability,
@@ -210,6 +211,11 @@ export function toFinding(c: CandidateFinding, ctx: FindingContext): Finding {
   const out: Finding = {
     id: findingId({
       patchId: ctx.patchId,
+      file: c.file,
+      snippet: c.snippet,
+      category: c.category,
+    }),
+    fingerprint: findingFingerprint({
       file: c.file,
       snippet: c.snippet,
       category: c.category,
