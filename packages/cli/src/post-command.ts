@@ -21,6 +21,7 @@ import {
   type Finding,
   GithubAdapter,
   ghLinkLookups,
+  headSha,
   type ProgressEvent,
   type PrRef,
   parsePrUrl,
@@ -403,12 +404,22 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
         : decideCheck(result.findings, {
             ...(flags.failOn !== undefined ? { failOnSeverity: flags.failOn } : {}),
           })
-    await gh.setStatusCheck(pr, meta.headSha, check)
+    // 붙인 뒤 현재 head 를 다시 본다 — 그 사이 푸시가 들어왔을 수 있다.
+    const target = statusTarget({
+      reviewed: await headSha(root),
+      metaHead: meta.headSha,
+      currentHead: (await gh.fetchPrMeta(pr)).headSha,
+    })
+    await gh.setStatusCheck(pr, target.sha, check)
+    if (target.warning !== undefined) io.stderr(target.warning)
+    const reviewedSha = target.sha
 
     // Request Changes Workflow (ADR-0017 Part 2). **기본은 꺼져 있다** —
     // 승인·변경요청을 자동 제출하는 것은 켜 놓고 잊으면 위험하다.
     if (requestChangesEnabled(config.config)) {
-      await runApprovalWorkflow({ gh, pr, meta, result, checks, io })
+      // 승인 판정도 **우리가 리뷰한 SHA** 기준이다. `meta.headSha` 가 낡았으면
+      // "이 head 를 리뷰했다"는 전제가 거짓이 된다.
+      await runApprovalWorkflow({ gh, pr, meta: { headSha: reviewedSha }, result, checks, io })
     }
 
     // 결함이 0개일 때 **그 0 이 무엇인지** 말한다. 후보가 없었던 것과
@@ -508,4 +519,42 @@ async function resolvePr(target: string, repoId: string): Promise<PrRef> {
     )
   }
   return { ...or, number: num }
+}
+
+export type StatusTarget = { sha: string; warning?: string }
+
+/**
+ * 상태 체크를 **어느 커밋에 붙일지** 정한다.
+ *
+ * `meta.headSha` 를 그대로 쓰면 안 된다. 푸시 직후에 돌리면 GitHub 이 아직
+ * 이전 SHA 를 돌려주는 일이 있고, 그러면 **새 코드를 리뷰하고 옛 커밋에
+ * 라벨을 붙이게 된다.**
+ *
+ * 실물 검증(acme/veriqo-gate-check#1)에서 정확히 이것이 났다: 고친
+ * 코드를 리뷰해 `success` 를 냈는데 그 성공이 **옛 SHA 의 `failure` 를
+ * 덮었고**, PR 의 현재 head 에는 체크가 없어 계속 차단됐다. 화면에는 초록이
+ * 하나도 없고 머지는 막혀 있는데 CLI 는 "success 게시"라고 말했다.
+ *
+ * 우리가 본 것은 **로컬 워킹 트리**다. 그러니 로컬 HEAD 가 정답이다.
+ * 그것이 PR 의 현재 head 가 아니면 체크는 게이팅하지 못하므로 그렇다고 말한다 —
+ * 조용히 두면 사용자는 초록을 보고 머지된다고 믿는다.
+ */
+export function statusTarget(input: {
+  /** 우리가 diff 를 뜬 로컬 HEAD */
+  reviewed: string | undefined
+  /** 리뷰 시작 시점에 읽은 PR head */
+  metaHead: string
+  /** 게시 직전에 다시 읽은 PR head */
+  currentHead: string
+}): StatusTarget {
+  // git 을 못 읽으면 추측하지 않는다 — 시작 시점 값이 그나마 근거가 있다.
+  const sha = input.reviewed ?? input.metaHead
+  if (sha === input.currentHead) return { sha }
+  return {
+    sha,
+    warning:
+      `⚠️ 상태 체크는 ${sha.slice(0, 8)} 에 붙었는데 PR 의 현재 head 는 ` +
+      `${input.currentHead.slice(0, 8)} 다 — 이 체크는 현재 커밋을 게이팅하지 않는다. ` +
+      '새 커밋을 다시 리뷰하라.',
+  }
 }

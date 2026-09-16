@@ -1070,9 +1070,34 @@ pre-merge check`·`ignore pre-merge checks`·`skip post-merge actions`)를
 테스트 이름은 관례상 자기 설명적이라 노이즈 소지가 있지만, CodeRabbit 스펙에
 면제가 없으므로 **증거 없이 바꾸지 않는다.** 도그푸딩에서 거슬리면 그때 고친다.
 
-**남은 것**: 커스텀 체크의 ast-grep·ripgrep·샌드박스 셸 프로비저닝(린터
-프로비저닝 결정과 묶여 있다), Request Changes Workflow 의 실제 승인 제출 경로.
-완료 판정은 브랜치 보호 설정이 필요해 실물 PR 에서만 확인된다.
+**남은 것 (2026-09-16 갱신)**:
+
+- ~~커스텀 체크의 ast-grep·ripgrep·샌드박스 셸 프로비저닝~~ — 해소됐다.
+  ast-grep 은 프로비저닝 매니페스트에 있고 레지스트리가 돌린다. **ripgrep 은
+  넣지 않았다**: 커스텀 체크는 에이전트 판정이고 검색은 리뷰 세션의 `Grep`
+  도구가 준다. 아무도 부르지 않는 매니페스트 항목은 장식이다.
+- ~~Request Changes Workflow 의 실제 승인 제출 경로~~ — 구현돼 있다
+  (`GithubAdapter.requestChanges`·`approvePr`, `post-command.ts`).
+- ✅ **완료 판정 (2026-09-16)**: 실물에서 차단·언블록·머지까지 확인했다.
+
+  `acme/veriqo-gate-check` 를 임시로 만들어 `main` 에 브랜치 보호를
+  걸고(`veriqo/review` required, `enforce_admins`) 일부러 off-by-one 이 든 PR 을
+  올렸다. 기존 리포는 건드리지 않았다 — 전부 활발히 푸시되는 곳이다.
+
+  | 단계 | 상태 체크 | `mergeStateStatus` | 머지 |
+  |---|---|---|---|
+  | 체크 전 | 없음 | `BLOCKED` | — |
+  | 결함 있음 + `--fail-on minor` | `FAILURE` | `BLOCKED` | **`--admin` 으로도 거부** |
+  | 결함 수정 | `SUCCESS` | `CLEAN` | 머지됨 |
+
+  **검증이 진짜 버그를 잡았다.** 푸시 직후에 돌리면 GitHub 이 아직 이전 SHA 를
+  돌려줘서, 새 코드를 리뷰하고 **옛 커밋에 라벨을 붙였다.** 그 `success` 가 옛
+  SHA 의 `failure` 를 덮었고 현재 head 에는 체크가 없어 계속 차단됐다 — CLI 는
+  "success 게시"라고 말하는데 화면은 막혀 있는 상태다. 이제 **우리가 diff 를 뜬
+  로컬 HEAD** 에 붙이고, 그것이 PR 의 현재 head 가 아니면 "이 체크는 현재
+  커밋을 게이팅하지 않는다"고 말한다 (`statusTarget`).
+
+  단위 테스트로는 나올 수 없는 종류였다. 완료 판정을 실물로 잡아 둔 이유다.
 
 ---
 
