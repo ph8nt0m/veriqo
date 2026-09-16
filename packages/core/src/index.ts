@@ -269,7 +269,12 @@ export {
   summaryPlaceholder,
   titlePlaceholder,
 } from './scm/description.js'
-export { type GatherDeps, gatherSuggestions, type Suggestions } from './scm/gather.js'
+export {
+  configuredReviewersFrom,
+  type GatherDeps,
+  gatherSuggestions,
+  type Suggestions,
+} from './scm/gather.js'
 export {
   decideCheck,
   GithubAdapter,
@@ -315,6 +320,7 @@ export {
   renderRateLimitComment,
   renderWalkthrough,
   sortForDisplay,
+  stripHtmlComments,
   WALKTHROUGH_MARKER,
   type WalkthroughInput,
   walkthroughMarker,

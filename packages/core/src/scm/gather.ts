@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { CodeRabbitConfig } from '@veriqo/config'
 import { git } from '../git/run.js'
 import { CODEOWNERS_PATHS, ownersFor, parseCodeowners } from './codeowners.js'
 import {
@@ -46,8 +47,15 @@ export type GatherDeps = {
   /** 이미 링크된 이슈 참조 (`#12`) */
   linkedIssues?: readonly string[]
   selfLogin?: string
-  /** 설정에 적힌 리뷰어 (근거 6단계) */
+  /** 설정에 적힌 리뷰어 (근거 6단계). `configuredReviewersFrom` 이 만든다 */
   configuredReviewers?: readonly string[]
+  /**
+   * 어떤 섹션을 만들 것인가.
+   *
+   * **꺼진 섹션은 모으지도 않는다.** 렌더러가 버릴 것을 위해 GitHub 을
+   * 조회하면 레이트리밋과 시간을 그냥 쓴다. 주지 않으면 전부 만든다.
+   */
+  want?: { relatedIssues?: boolean; relatedPrs?: boolean; suggestedReviewers?: boolean }
   /** 열린 이슈 목록. 주지 않으면 관련 이슈를 내지 않는다 */
   listIssues?: (owner: string, repo: string, limit?: number) => Promise<IssueCandidate[]>
   /** 이 경로를 바꾼 커밋의 **GitHub 로그인**. git author 이름은 로그인이 아니다 */
@@ -81,6 +89,7 @@ export async function gatherSuggestions(deps: GatherDeps): Promise<Suggestions> 
 }
 
 async function gatherIssues(deps: GatherDeps): Promise<RelatedItem[]> {
+  if (deps.want?.relatedIssues === false) return []
   if (deps.listIssues === undefined) return []
   try {
     const issues = await deps.listIssues(deps.owner, deps.repo, 100)
@@ -99,6 +108,7 @@ async function gatherIssues(deps: GatherDeps): Promise<RelatedItem[]> {
 }
 
 async function gatherPrs(deps: GatherDeps): Promise<RelatedItem[]> {
+  if (deps.want?.relatedPrs === false) return []
   const files = [...deps.files].slice(0, MAX_FILES_FOR_HISTORY)
   if (files.length === 0) return []
   try {
@@ -118,6 +128,7 @@ async function gatherPrs(deps: GatherDeps): Promise<RelatedItem[]> {
 }
 
 async function gatherReviewers(deps: GatherDeps): Promise<SuggestedReviewer[]> {
+  if (deps.want?.suggestedReviewers === false) return []
   const evidence: ReviewerEvidence[] = []
 
   // ① CODEOWNERS
@@ -126,10 +137,17 @@ async function gatherReviewers(deps: GatherDeps): Promise<SuggestedReviewer[]> {
     const owners = new Map<string, Set<string>>()
     for (const f of deps.files) {
       for (const o of ownersFor(f, rules)) {
-        // **팀은 제안하지 않는다.** `@org/team` 을 리뷰어로 넘기면 개인 요청과
-        // 경로가 다르고, 여기서 하는 일은 "누구에게 물어볼까"를 말하는 것이다.
-        if (o.includes('/')) continue
-        const login = o.replace(/^@/, '')
+        // **`@login` 형태만 쓴다.**
+        //
+        // 팀(`@org/team`)은 제안하지 않는다 — 개인 요청과 경로가 다르고,
+        // 여기서 하는 일은 "누구에게 물어볼까"를 말하는 것이다.
+        //
+        // 이메일(`dev@example.com`)은 **로그인이 아니다.** 예전에는 `/` 만
+        // 걸러서 이메일이 그대로 통과했고, 워크스루에 `@dev@example.com` 같은
+        // 없는 핸들이 찍혔다. CODEOWNERS 는 이메일을 허용하지만 GitHub 이
+        // 그것을 계정에 매핑해 주지 않으므로 우리는 추측하지 않는다.
+        if (!o.startsWith('@') || o.includes('/')) continue
+        const login = o.slice(1)
         const set = owners.get(login) ?? new Set()
         set.add(f)
         owners.set(login, set)
@@ -214,4 +232,27 @@ async function readCodeowners(repoRoot: string) {
 
 function msg(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
+}
+
+/**
+ * 설정에 적힌 리뷰어 (`reviews.suggested_reviewers_instructions`).
+ *
+ * **조건이 붙은 항목은 쓰지 않는다.** `instructions` 는 "어떤 PR 일 때
+ * 배정하나"인데(예: "Windows 레지스트리 변경이 있을 때") 우리는 그 조건을
+ * 판정하지 않는다. 조건을 무시하고 제안하면 그 사람이 모든 PR 에 붙는다 —
+ * 조용히 틀리는 쪽보다 조용히 빠지는 쪽이 낫다.
+ *
+ * 팀(`type: 'group'`)도 제외한다. CODEOWNERS 팀을 빼는 것과 같은 이유다.
+ */
+export function configuredReviewersFrom(config: CodeRabbitConfig): string[] {
+  const out: string[] = []
+  for (const entry of config.reviews?.suggested_reviewers_instructions ?? []) {
+    if ((entry.instructions ?? '').trim() !== '') continue
+    for (const r of entry.reviewers ?? []) {
+      if (r.type === 'group') continue
+      const handle = (r.handle ?? '').replace(/^@/, '').trim()
+      if (handle !== '') out.push(handle)
+    }
+  }
+  return [...new Set(out)]
 }

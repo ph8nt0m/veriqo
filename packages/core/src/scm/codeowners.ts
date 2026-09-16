@@ -50,18 +50,29 @@ export function ownersFor(path: string, rules: readonly OwnerRule[]): string[] {
  */
 export function matchesPattern(path: string, pattern: string): boolean {
   const p = path.replace(/^\/+/, '')
-  let pat = pattern.trim()
-  if (pat === '') return false
+  const raw = pattern.trim()
+  if (raw === '') return false
 
   // 뒤에 `/` 면 그 디렉터리 이하 전부.
-  const dirOnly = pat.endsWith('/')
-  if (dirOnly) pat = `${pat}**`
+  const dirOnly = raw.endsWith('/')
+  const core = dirOnly ? raw.slice(0, -1) : raw
 
-  // 앞에 `/` 가 없고 슬래시도 없으면 **어느 깊이에서든** 일치한다
-  // (`*.ts` 가 `src/a.ts` 에 걸려야 한다).
-  const anchored = pat.startsWith('/')
-  if (anchored) pat = pat.slice(1)
-  else if (!pat.includes('/')) pat = `**/${pat}`
+  /**
+   * **앵커 판정은 뒤의 `/` 를 뗀 뒤에 한다.**
+   *
+   * gitignore 규칙: 슬래시가 **앞이나 중간에** 있어야 루트에 고정된다. 맨
+   * 뒤의 슬래시는 "디렉터리"라는 뜻이지 고정이 아니다. GitHub CODEOWNERS
+   * 문서가 `apps/ @octocat` 을 "리포 **어디든** apps 디렉터리"라고 정의하는
+   * 근거다.
+   *
+   * 처음엔 `**` 를 먼저 붙이고 나서 슬래시 유무를 봤는데, 그러면 `apps/` 가
+   * `apps/**` 가 되어 "슬래시가 있다"로 판정돼 루트에 고정됐다. 실측에서
+   * `packages/apps/web/index.ts` 가 `apps/` 에 안 걸렸다.
+   */
+  const anchored = core.startsWith('/') || core.slice(0, -1).includes('/')
+  let pat = core.startsWith('/') ? core.slice(1) : core
+  if (!anchored) pat = `**/${pat}`
+  if (dirOnly) pat = `${pat}/**`
 
   return new RegExp(`^${globToRegex(pat)}$`).test(p)
 }

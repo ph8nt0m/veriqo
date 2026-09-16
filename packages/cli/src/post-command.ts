@@ -17,6 +17,7 @@ import {
   baseRefFor,
   type Category,
   collectDiff,
+  configuredReviewersFrom,
   decideCheck,
   type Finding,
   GithubAdapter,
@@ -35,6 +36,7 @@ import {
   runReview,
   shouldWriteSummary,
   shouldWriteTitle,
+  togglesFrom,
 } from '@veriqo/core'
 import {
   approvalDelayOf,
@@ -339,6 +341,7 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
     // 관련 이슈·관련 PR·제안 리뷰어는 **모델에게 묻지 않는다.** git 히스토리·
     // 이슈 목록·CODEOWNERS 는 사실이고, 사실을 물으면 그럴듯한 거짓이 온다.
     // 리뷰어 이름을 지어내면 없는 동료에게 리뷰를 요청하게 된다.
+    const selfLoginForSuggest = await currentLogin(root)
     const suggestions = await gatherSuggestions({
       repoRoot: root,
       owner: pr.owner,
@@ -349,6 +352,14 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
       prBody: meta.body,
       files: result.files,
       linkedIssues: meta.linkedIssues.map((i) => i.ref),
+      // **나 자신을 리뷰어로 제안하지 않는다.** `veriqo pr` 은 사용자 계정으로
+      // 돌기 때문에, 이것을 안 넘기면 CODEOWNER 인 사용자가 남의 PR 에서
+      // 자기 자신을 제안받는다.
+      ...(selfLoginForSuggest !== undefined ? { selfLogin: selfLoginForSuggest } : {}),
+      // 설정에 적힌 리뷰어 (근거 6단계 ⑥).
+      configuredReviewers: configuredReviewersFrom(config.config),
+      // 꺼진 섹션은 모으지 않는다 — 렌더러가 버릴 것을 위해 GitHub 을 조회하지 않는다.
+      want: togglesFrom(config.config),
       listIssues: (o, r, limit) => gh.listIssues(o, r, limit),
       commitAuthors: (o, r, path) => gh.commitAuthors(o, r, path),
       currentReviewers: (o, r, n) => gh.currentReviewers(o, r, n),

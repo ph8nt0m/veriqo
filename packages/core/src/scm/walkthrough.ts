@@ -1,6 +1,6 @@
 import type { CodeRabbitConfig } from '@veriqo/config'
 import { type Finding, SEVERITY_BADGE, type Severity, severityRank } from '../finding.js'
-import { sortForDisplay, walkthroughMarker } from './render.js'
+import { sortForDisplay, stripHtmlComments, walkthroughMarker } from './render.js'
 
 /**
  * Walkthrough 11 섹션 (ADR-0007 · research/02 §1-2).
@@ -176,8 +176,7 @@ export function renderFullWalkthrough(opts: RenderWalkthroughOptions): string {
   if (opts.inProgress === true) {
     out.push('_리뷰가 진행 중이다._')
     if (t.fortune && d.fortune !== undefined) out.push('', `> ${d.fortune}`)
-    out.push('', walkthroughMarker(opts.reviewKey))
-    return out.join('\n')
+    return sealed(out, opts.reviewKey)
   }
 
   if (overFileLimit(opts.files.length)) {
@@ -311,8 +310,26 @@ export function renderFullWalkthrough(opts: RenderWalkthroughOptions): string {
     out.push(...details('🐰 시', d.poem, false), '')
   }
 
-  out.push(walkthroughMarker(opts.reviewKey))
-  return out.join('\n')
+  return sealed(out, opts.reviewKey)
+}
+
+/**
+ * 본문을 닫는다 — **HTML 주석은 우리 마커 하나만 남는다.**
+ *
+ * 워크스루에는 리포가 통제하는 문자열이 여럿 들어온다: 커밋 제목(관련 PR),
+ * 이슈 제목(관련 이슈), 모델이 리포 내용을 읽고 쓴 요약. 그중 하나가
+ * `<!-- veriqo:walkthrough:x -->` 를 담으면 `readMarker` 가 **먼저 나온
+ * 것**을 읽어 우리 마커를 탈취한다. 그러면 다음 리뷰가 자기 코멘트를 찾지
+ * 못하고 중복을 만든다.
+ *
+ * 실측으로 확인했다: 커밋 제목 하나로 `readMarker` 가 `HIJACKED` 를 돌려줬다.
+ *
+ * 개별 필드를 막지 않고 **마지막에 통째로 지우는** 이유는 필드가 늘 때마다
+ * 빠뜨릴 수 있기 때문이다. 우리 마커는 지운 뒤에 붙인다.
+ */
+function sealed(out: readonly string[], reviewKey: string): string {
+  const body = stripHtmlComments(out.join('\n')).trimEnd()
+  return `${body}\n${walkthroughMarker(reviewKey)}`
 }
 
 function findingTable(inline: readonly Finding[], fileCount: number, total: number): string {

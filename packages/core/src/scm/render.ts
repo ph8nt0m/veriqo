@@ -31,6 +31,20 @@ export function findingMarker(findingId: string): string {
 }
 
 /** 코멘트 본문에서 마커 값을 뽑는다. 없으면 undefined */
+/**
+ * HTML 주석을 없앤다.
+ *
+ * 우리 마커가 `<!-- ... -->` 라서, 리포가 통제하는 문자열에 같은 문법이
+ * 들어오면 마커를 위조할 수 있다. 여는 괄호만 지우면 `-->` 가 남아 본문이
+ * 깨지므로 **짝과 조각을 모두** 지운다.
+ */
+export function stripHtmlComments(text: string): string {
+  return text
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<!--/g, '')
+    .replace(/-->/g, '')
+}
+
 export function readMarker(body: string, kind: string): string | undefined {
   const m = new RegExp(`<!--\\s*${kind}:([^\\s>]+?)\\s*-->`).exec(body)
   return m?.[1]

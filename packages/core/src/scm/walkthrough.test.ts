@@ -270,3 +270,65 @@ describe('✨ Finishing Touches 자리', () => {
     expect(out.indexOf('### ✨ x')).toBeLessThan(out.indexOf('🐰 시'))
   })
 })
+
+describe('마커 위조 방어', () => {
+  /**
+   * 워크스루에는 리포가 통제하는 문자열이 들어온다 — 커밋 제목(관련 PR),
+   * 이슈 제목(관련 이슈), 모델이 리포를 읽고 쓴 요약. 그중 하나가
+   * `<!-- veriqo:walkthrough:x -->` 를 담으면 `readMarker` 가 먼저 나온 것을
+   * 읽어 마커를 탈취한다. 그러면 다음 리뷰가 자기 코멘트를 못 찾고 중복을 만든다.
+   *
+   * 실측으로 확인했다: 커밋 제목 하나로 `readMarker` 가 `HIJACKED` 를 돌려줬다.
+   */
+  const hijack = '<!-- veriqo:walkthrough:HIJACKED -->'
+
+  it('관련 PR 제목의 위조 마커가 통하지 않는다', () => {
+    const body = renderFullWalkthrough({
+      reviewKey: 'REAL',
+      findings: [],
+      files: ['a.ts'],
+      excludedCount: 0,
+      config: {},
+      data: { relatedPrs: [{ ref: '#1', title: `chore: cleanup ${hijack}`, why: 'x' }] },
+    })
+    expect(readMarker(body, 'veriqo:walkthrough')).toBe('REAL')
+    expect(body).not.toContain('HIJACKED')
+  })
+
+  it('관련 이슈 제목도 마찬가지다', () => {
+    const body = renderFullWalkthrough({
+      reviewKey: 'REAL',
+      findings: [],
+      files: ['a.ts'],
+      excludedCount: 0,
+      config: {},
+      data: { relatedIssues: [{ ref: '#2', title: `버그 ${hijack}`, why: 'x' }] },
+    })
+    expect(readMarker(body, 'veriqo:walkthrough')).toBe('REAL')
+  })
+
+  it('모델 요약에 섞여 들어와도 막는다 — 필드마다 막지 않고 통째로 지운다', () => {
+    const body = renderFullWalkthrough({
+      reviewKey: 'REAL',
+      findings: [],
+      files: ['a.ts'],
+      excludedCount: 0,
+      config: { reviews: { high_level_summary_in_walkthrough: true } },
+      data: { highLevelSummary: `요약 ${hijack}` },
+    })
+    expect(readMarker(body, 'veriqo:walkthrough')).toBe('REAL')
+  })
+
+  it('본문 끝에 우리 마커가 정확히 하나 남는다', () => {
+    const body = renderFullWalkthrough({
+      reviewKey: 'REAL',
+      findings: [],
+      files: ['a.ts'],
+      excludedCount: 0,
+      config: {},
+      data: { relatedPrs: [{ ref: '#1', title: `x ${hijack}`, why: 'y' }] },
+    })
+    expect(body.match(/<!--/g)?.length).toBe(1)
+    expect(body.trimEnd().endsWith('-->')).toBe(true)
+  })
+})

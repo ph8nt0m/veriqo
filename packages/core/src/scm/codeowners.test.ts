@@ -75,3 +75,35 @@ describe('소유자 결정', () => {
     expect(ownersFor('x.ts', parseCodeowners('src/ @a'))).toEqual([])
   })
 })
+
+describe('앵커링 — 뒤의 `/` 는 고정이 아니다', () => {
+  /**
+   * GitHub CODEOWNERS 문서: `apps/ @octocat` 은 "리포 **어디든** apps
+   * 디렉터리의 모든 파일". gitignore 규칙과 같다 — 슬래시가 **앞이나 중간**에
+   * 있어야 루트에 고정되고, 맨 뒤의 슬래시는 "디렉터리"라는 뜻일 뿐이다.
+   *
+   * 처음 구현은 `**` 를 먼저 붙이고 나서 슬래시 유무를 봐서, `apps/` 가
+   * `apps/**` 가 되어 "슬래시가 있다"로 판정돼 루트에 고정됐다.
+   */
+  it('뒤에만 `/` 가 있으면 어느 깊이에서든 걸린다', () => {
+    expect(matchesPattern('apps/web/index.ts', 'apps/')).toBe(true)
+    expect(matchesPattern('packages/apps/web/index.ts', 'apps/')).toBe(true)
+    expect(matchesPattern('services/apps/main.ts', 'apps/')).toBe(true)
+    expect(matchesPattern('src/build/x.js', 'build/')).toBe(true)
+  })
+
+  it('중간에 `/` 가 있으면 루트에 고정된다', () => {
+    expect(matchesPattern('src/api/x.ts', 'src/api/')).toBe(true)
+    expect(matchesPattern('x/src/api/y.ts', 'src/api/')).toBe(false)
+  })
+
+  it('앞의 `/` 도 루트에 고정된다', () => {
+    expect(matchesPattern('a.ts', '/a.ts')).toBe(true)
+    expect(matchesPattern('src/a.ts', '/a.ts')).toBe(false)
+  })
+
+  it('디렉터리 패턴은 그 디렉터리 자체가 아니라 안의 파일에 걸린다', () => {
+    expect(matchesPattern('apps', 'apps/')).toBe(false)
+    expect(matchesPattern('apps/x', 'apps/')).toBe(true)
+  })
+})
