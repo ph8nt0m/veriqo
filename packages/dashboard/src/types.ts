@@ -1,12 +1,15 @@
 import type {
   Category,
+  ChangeKind,
   Effort,
   Finding,
   FindingType,
+  Hunk,
   MergeReadiness,
   ReadinessBand,
   ReadinessConfidence,
   ReadinessDriver,
+  RichKind,
   Severity,
   Triaged,
   TriageSection,
@@ -24,13 +27,16 @@ import type {
 
 export type {
   Category,
+  ChangeKind,
   Effort,
   Finding,
   FindingType,
+  Hunk,
   MergeReadiness,
   ReadinessBand,
   ReadinessConfidence,
   ReadinessDriver,
+  RichKind,
   Severity,
   Triaged,
   TriageSection,
@@ -285,3 +291,37 @@ export type HeldFindingView = ViewableFinding & { heldReason: string }
 
 /** 진행 상황 SSE 페이로드. 종류가 많으므로 좁히지 않고 최소만 읽는다 */
 export type ProgressLine = { kind?: string; message?: string; [k: string]: unknown }
+
+/**
+ * 리뷰가 본 변경 (`/api/reviews/:id/diff`).
+ *
+ * diff 는 저장되지 않고 `base_sha`+`head_sha` 로 다시 뜬다. 그래서 **못 주는
+ * 경우가 여러 가지**이고 이유가 각각 다르다 — 빈 화면을 "변경 없음"으로 읽게
+ * 두면 안 된다.
+ */
+export type ReviewDiff =
+  | { available: false; reason: string }
+  | {
+      available: true
+      /**
+       * 다시 뜬 변경이 리뷰된 것과 같은가.
+       *
+       * `false` 면 보여는 주되 **리뷰 결과인 척하지 않는다.** 워킹 트리가
+       * 바뀌었거나 설정이 바뀐 경우다.
+       */
+      verified: boolean
+      reason?: string
+      baseSha: string
+      headSha?: string | null
+      files: DiffFile[]
+    }
+
+export type DiffFile = {
+  path: string
+  kind: ChangeKind
+  binary: boolean
+  /** 공백만 바뀐 파일. 기본으로 접는다 */
+  whitespaceOnly: boolean
+  rich: RichKind
+  hunks: Hunk[]
+}

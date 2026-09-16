@@ -2,6 +2,7 @@ import type { JSX } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, Client, type FilterQuery } from './api'
 import { Banner, StaleBuildBanner } from './components/Banner'
+import { Changes } from './components/Changes'
 import { Config } from './components/Config'
 import { Detail } from './components/Detail'
 import { Empty } from './components/Empty'
@@ -27,6 +28,7 @@ import type {
   OrgsResponse,
   RepoEntry,
   ReviewDetail,
+  ReviewDiff,
   ReviewListItem,
   Session,
   SnapshotEntry,
@@ -70,6 +72,14 @@ export function App(): JSX.Element {
   const [blame, setBlame] = useState<{ author: string; sha: string } | undefined>(undefined)
   const [stack, setStack] = useState<StackResponse | undefined>(undefined)
   const [showStack, setShowStack] = useState(false)
+  /**
+   * 변경(diff) 뷰.
+   *
+   * **기본은 꺼져 있다.** 지적 목록이 먼저 보여야 한다 — diff 는 그 지적을
+   * 판단할 때 여는 것이고, 열어 두면 화면이 코드로 가득 차서 지적이 밀린다.
+   */
+  const [showChanges, setShowChanges] = useState(false)
+  const [diff, setDiff] = useState<ReviewDiff | undefined>(undefined)
   const [snapshots, setSnapshots] = useState<SnapshotEntry[]>([])
   const [snapshotId, setSnapshotId] = useState<string | undefined>(undefined)
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -501,6 +511,34 @@ export function App(): JSX.Element {
 
   // **셀렉터가 고른 것이 리뷰의 것을 이긴다.** 사용자가 옛 스냅샷을 보다가
   // 리뷰를 바꾸면 선택이 유효하지 않으므로, 리뷰가 바뀔 때 선택을 비운다.
+  /**
+   * 변경은 **뷰를 열었을 때만** 받는다.
+   *
+   * git 을 돌려야 해서 느리고, 대부분의 방문은 지적 목록만 본다. 미리 받으면
+   * 모든 리뷰 열람이 그만큼 느려진다.
+   */
+  useEffect(() => {
+    if (!showChanges || detail === undefined) return
+    let live = true
+    setDiff(undefined)
+    void client
+      .reviewDiff(detail.id)
+      .then((d) => {
+        if (live) setDiff(d)
+      })
+      .catch((e: unknown) => {
+        // **조용히 빈 화면을 주지 않는다.** 못 받은 것과 변경이 없는 것은 다르다.
+        if (live)
+          setDiff({
+            available: false,
+            reason: `변경을 받지 못했다: ${e instanceof Error ? e.message : String(e)}`,
+          })
+      })
+    return () => {
+      live = false
+    }
+  }, [showChanges, detail])
+
   const patchId = snapshotId ?? detail?.patchId
   // 이펙트 본문이 `detail?.id` 를 읽지 않으니 biome 은 불필요한 의존성이라고
   // 본다. 그러나 여기서 의존성이 **트리거 그 자체**다 — 빼면 마운트 때 한 번만
@@ -719,6 +757,17 @@ export function App(): JSX.Element {
                   )}
                 </>
               )}
+              <div className="stack-toggle">
+                <button
+                  type="button"
+                  className="chip"
+                  aria-pressed={showChanges}
+                  onClick={() => setShowChanges((v) => !v)}
+                >
+                  변경 보기
+                </button>
+              </div>
+              {showChanges && <Changes diff={diff} {...(unified ? {} : { split: true })} />}
               <Filters
                 buckets={detail.buckets}
                 total={detail.total}

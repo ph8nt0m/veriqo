@@ -1,4 +1,4 @@
-import type { ReviewDetail, ReviewListItem, Session, Severity } from './types'
+import type { ReviewDetail, ReviewDiff, ReviewListItem, Session, Severity } from './types'
 
 /**
  * 데몬 API 클라이언트.
@@ -182,6 +182,16 @@ export class Client {
 
   async review(id: number, filter: FilterQuery = {}): Promise<ReviewDetail> {
     return await this.json(reviewDetailPath(id, filter))
+  }
+
+  /**
+   * 이 리뷰가 본 변경.
+   *
+   * 리뷰 상세와 **따로 받는다.** diff 는 git 을 돌려야 해서 느리고, 지적
+   * 목록은 그것을 기다릴 이유가 없다.
+   */
+  async reviewDiff(id: number): Promise<ReviewDiff> {
+    return await this.json(`/api/reviews/${id}/diff`)
   }
 
   /** 쓰기. 토큰이 없으면 먼저 받아 온다 */

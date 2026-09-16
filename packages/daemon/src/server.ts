@@ -5,16 +5,21 @@ import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { serve } from '@hono/node-server'
-import { configPreview, formatWithProvenance, loadConfig } from '@veriqo/config'
+import { configPreview, filterPaths, formatWithProvenance, loadConfig } from '@veriqo/config'
 import {
   applyFilter,
+  collectDiff,
+  type FileDiff,
   type Finding,
+  fileIsWhitespaceOnly,
   git,
   mergeReadiness,
   type ProgressEvent,
+  patchId,
   type ReviewRequest,
   repoIdentity,
   repoRoot,
+  richKind,
   rowToFinding,
   runReview,
   type Severity,
@@ -1011,6 +1016,80 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
     })
   })
 
+  /**
+   * 이 리뷰가 본 변경 (ADR-0020 티어 B).
+   *
+   * **diff 를 저장하지 않는다.** `base_sha` + `head_sha` 로 git 에서 다시
+   * 뜬다 — 저장이 늘지 않고, 다시 뜬 diff 의 `patchId` 를 기록과 대조하면
+   * **리뷰된 것과 같은 코드인지 검증**까지 된다.
+   *
+   * 검증이 실패해도 diff 는 준다. 다만 `verified: false` 와 이유를 함께
+   * 낸다 — 다른 코드를 리뷰 결과인 척 보여 주는 것이 가장 나쁘고, 아무것도
+   * 안 보여 주는 것이 그다음으로 나쁘다.
+   */
+  app.get('/api/reviews/:id/diff', async (c) => {
+    const id = Number.parseInt(c.req.param('id'), 10)
+    if (!Number.isInteger(id)) return c.json({ error: '리뷰 id 가 잘못됐다' }, 400)
+    const review = findReviewById(db, id)
+    if (review === undefined) return c.json({ error: `리뷰 ${id} 를 찾을 수 없다` }, 404)
+
+    // **"없다"와 "기록이 없다"를 구별한다.** 이 필드가 생기기 전의 리뷰는
+    // 무엇과 비교했는지 모른다 — 나중에 채울 방법도 없다.
+    if (review.baseSha === null) {
+      return c.json({
+        available: false,
+        reason:
+          '이 리뷰는 비교 대상을 기록하지 않았다 — 변경 내용을 복원할 수 없다. 다시 리뷰하면 기록된다',
+      })
+    }
+    const row = findRepo(db, review.repoId)
+    if (row?.path === undefined || row.path === null) {
+      return c.json({ available: false, reason: '이 리포의 로컬 경로를 모른다' })
+    }
+    if (!existsSync(row.path)) {
+      return c.json({ available: false, reason: `${row.path} 가 없다 — 지웠거나 옮겼다` })
+    }
+
+    try {
+      const derived = await reviewDiff(row.path, review.baseSha, review.headSha)
+      const config = await loadConfig({ repoRoot: row.path })
+      // 리뷰가 쓴 것과 같은 경로 필터를 적용해야 `patchId` 가 맞는다.
+      const decision = filterPaths(
+        derived.map((f) => f.path),
+        (config.config.reviews?.path_filters ?? []) as string[],
+      )
+      const kept = new Set(decision.included)
+      const files = derived.filter((f) => kept.has(f.path))
+      const recomputed = patchId(files)
+      return c.json({
+        available: true,
+        verified: recomputed === review.patchId,
+        ...(recomputed === review.patchId
+          ? {}
+          : {
+              reason:
+                '지금 뜬 변경이 리뷰된 것과 다르다 — 그 사이 워킹 트리가 바뀌었거나 설정이 바뀌었다',
+            }),
+        baseSha: review.baseSha,
+        headSha: review.headSha,
+        files: files.map((f) => ({
+          path: f.path,
+          kind: f.kind,
+          binary: f.binary,
+          // 이 둘이 core 에 있는데 아무도 안 쓰고 있었다.
+          whitespaceOnly: fileIsWhitespaceOnly(f),
+          rich: richKind(f.path),
+          hunks: f.hunks,
+        })),
+      })
+    } catch (e) {
+      return c.json({
+        available: false,
+        reason: `변경을 다시 뜨지 못했다: ${e instanceof Error ? e.message : String(e)}`,
+      })
+    }
+  })
+
   /** 리뷰 상세 — triage 4섹션 + merge readiness + severity 버킷 */
   app.get('/api/reviews/:id', (c) => {
     const id = Number.parseInt(c.req.param('id'), 10)
@@ -1255,4 +1334,22 @@ function buildIsNewerThanProcess(): boolean {
   } catch {
     return false
   }
+}
+
+/**
+ * 리뷰가 본 변경을 git 에서 다시 뜬다.
+ *
+ * `base === head` 면 워킹 트리 리뷰였다는 뜻이다 (uncommitted 스코프). 그때는
+ * **그 시점의 워킹 트리를 복원할 수 없다** — 지금 트리와 비교해 주고,
+ * 달라졌으면 `patchId` 대조가 잡는다.
+ */
+async function reviewDiff(
+  repoRoot: string,
+  baseSha: string,
+  headSha: string | null,
+): Promise<FileDiff[]> {
+  if (headSha !== null && headSha !== baseSha) {
+    return await collectDiff(repoRoot, { committed: true, baseCommit: baseSha })
+  }
+  return await collectDiff(repoRoot, { baseCommit: baseSha })
 }

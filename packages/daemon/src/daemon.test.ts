@@ -1374,3 +1374,34 @@ describe('learnings 유사도 검색', () => {
     })
   })
 })
+
+describe('리뷰 diff', () => {
+  /**
+   * diff 는 저장하지 않고 `base_sha` + `head_sha` 로 다시 뜬다. 그래서
+   * **"못 준다"의 이유가 여러 가지**이고, 그것을 구별해 말하지 않으면
+   * 사용자가 빈 화면을 "변경 없음"으로 읽는다.
+   */
+  it('없는 리뷰는 404 다', async () => {
+    const port = await findFreePort(DEFAULT_PORT + 790)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port })
+    try {
+      const res = await fetch(`http://${HOST}:${port}/api/reviews/999999/diff`)
+      expect(res.status).toBe(404)
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('id 가 숫자가 아니면 400 이다', async () => {
+    const port = await findFreePort(DEFAULT_PORT + 792)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port })
+    try {
+      const res = await fetch(`http://${HOST}:${port}/api/reviews/abc/diff`)
+      expect(res.status).toBe(400)
+    } finally {
+      await handle.close()
+    }
+  })
+})

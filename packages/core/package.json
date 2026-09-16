@@ -8,6 +8,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./diff-view": {
+      "types": "./dist/diff/view.d.ts",
+      "default": "./dist/diff/view.js"
     }
   },
   "main": "./dist/index.js",

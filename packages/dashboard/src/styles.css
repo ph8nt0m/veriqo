@@ -1459,7 +1459,7 @@ button {
 /* 보류 목록 — 접어 두고, 펼쳐도 게시된 지적보다 조용하게 보인다 */
 .held {
   margin-top: var(--s3);
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--border);
   padding-top: var(--s2);
 }
 
@@ -1499,7 +1499,7 @@ button {
 
 .held-where {
   margin-left: auto;
-  font-family: var(--mono);
+  font-family: var(--font-mono);
   font-size: 0.85em;
   white-space: nowrap;
 }
@@ -1509,3 +1509,83 @@ button {
   font-size: 0.85em;
   padding-left: var(--s3);
 }
+
+/* ── 변경(diff) 뷰 ── */
+.changes {
+  margin-bottom: var(--s4);
+}
+
+.file {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  margin-bottom: var(--s2);
+  overflow: hidden;
+}
+
+.file-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  padding: var(--s2) var(--s3);
+  background: var(--card);
+  cursor: pointer;
+  font-size: var(--t-meta);
+}
+
+.file-path {
+  font-family: var(--font-mono);
+  color: var(--fg);
+}
+
+.file-kind {
+  color: var(--fg-dim);
+}
+
+.file-add { color: var(--ok); }
+.file-del { color: var(--bad); }
+
+/* 공백만·비코드 같은 부연. 경로에서 멀리 둔다 */
+.file-note {
+  margin-left: auto;
+  color: var(--fg-dim);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0 var(--s1);
+}
+
+.hunk-head {
+  padding: var(--s1) var(--s3);
+  color: var(--fg-dim);
+  font-size: var(--t-meta);
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.hunk-context {
+  margin-left: var(--s2);
+  color: var(--fg-muted);
+}
+
+.diff-line {
+  display: flex;
+  white-space: pre;
+}
+
+/* 줄 번호는 고정폭이어야 코드가 흔들리지 않는다 */
+.diff-line .ln,
+.split-cell .ln {
+  flex: 0 0 3.5em;
+  text-align: right;
+  padding-right: var(--s2);
+  color: var(--fg-dim);
+  user-select: none;
+}
+
+.diff-line .lt {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 기존 split 뷰(`.split-cell.add`)와 같은 방식이다 — 색을 두 벌 만들지 않는다 */
+.diff-line.add { background: color-mix(in oklab, var(--ok) 12%, transparent); }
+.diff-line.del { background: color-mix(in oklab, var(--bad) 12%, transparent); }
