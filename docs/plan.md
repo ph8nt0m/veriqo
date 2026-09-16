@@ -1107,7 +1107,24 @@ pre-merge check`·`ignore pre-merge checks`·`skip post-merge actions`)를
 - 사용 카운터 · KPI 카드 4 · 필터 · `scope` · `approval_delay`(기본 0)
 - **소스 PR 스코핑** · 파일명 패턴 정규화 · **path instructions 우선**
 - `add a learning using <file>` / CSV · `opt_out`
-- `linked_repositories`(로컬 경로) + ⭐ **자동 same-branch 매칭**
+- ✅ `linked_repositories` + ⭐ **자동 same-branch 매칭**
+
+  `owner/repo` 를 **형제 디렉터리의 로컬 체크아웃**으로 옮긴다 — 우리는 리포를
+  클론하지 않는다 (토큰을 만지지 않는 것이 ADR-0001·0013 의 전제다). 못 찾으면
+  스킵 사유를 남긴다.
+
+  ref 우선순위는 조사표 그대로다: PR 본문의 명시 참조(`owner/repo#123`,
+  `owner/repo@branch`, URL) → same-branch 매칭(그 브랜치의 **열린 PR 선호**) →
+  기본 브랜치. 닫힌 PR 은 무시하고 폴백하되 **왜 폴백했는지 적는다.**
+  링크되지 않은 리포 참조는 무시한다 — 본문 한 줄로 링크 집합을 넓힐 수 없다.
+
+  고른 ref 에서 `git grep <ref>` 로 **바뀐 공개 심볼의 사용처**를 찾는다.
+  체크아웃하지 않아도 되므로 same-branch 매칭이 실제로 의미를 갖는다.
+  심볼 추출은 휴리스틱이라 프롬프트에 "사용처 후보"로 넣지 "영향받는 곳"으로
+  넣지 않는다. 읽어 온 남의 리포 줄도 **마스킹을 통과한다.**
+
+  자동 링크(`automatic_linking_mode`)는 없다. 조직의 모든 리포를 뒤지려면
+  우리가 클론하거나 API 를 훑어야 하는데 둘 다 안 한다.
 - 미탐지 학습 · 시간 감쇠 (CodeRabbit에 없는 축)
 
 **완료 판정**: 리뷰 코멘트에 반박하면 학습이 생기고 승인 후 다음 리뷰에 반영된다. 자격증명이 마커로 치환된다.

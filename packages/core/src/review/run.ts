@@ -33,7 +33,7 @@ import {
   type Dimension,
   type RuleEntry,
 } from '../prompt/assemble.js'
-import { formatMaskHits, maskFileDiffs } from '../prompt/mask.js'
+import { formatMaskHits, maskAll, maskFileDiffs } from '../prompt/mask.js'
 import { REVIEW_TOOL_POLICY, runClaude } from '../provider/claude.js'
 import { didNoWork, type ProviderEvent } from '../provider/events.js'
 import type { WalkthroughData } from '../scm/walkthrough.js'
@@ -46,6 +46,8 @@ import {
   skipReason,
 } from './gate.js'
 import { languageInstruction } from './language.js'
+import { renderLinkInfo, resolveLinkedRepos } from './linked.js'
+import { changedSymbols, renderUsages, scanUsages, type UsageScan } from './linked-usage.js'
 import { Semaphore } from './pool.js'
 import { parseReviewOutput, REVIEW_OUTPUT_SCHEMA, toFinding } from './schema.js'
 import { assembleSummaryPrompt, parseSummaryOutput, SUMMARY_OUTPUT_SCHEMA } from './summarize.js'
@@ -144,6 +146,37 @@ export type ReviewRequest = {
    * 리뷰해야 한다.
    */
   extraRules?: readonly RuleEntry[]
+  /**
+   * PR head 브랜치. 링크 리포의 **same-branch 매칭**이 쓴다 (research/04 §multi-repo).
+   *
+   * 주지 않으면 매칭을 시도하지 않고 기본 브랜치를 본다 — 브랜치를 추측하지 않는다.
+   */
+  headBranch?: string
+  /**
+   * PR 본문. 링크 리포 **명시 참조**(`owner/repo#123`)를 여기서 찾는다.
+   */
+  prBody?: string
+  /**
+   * 링크 리포의 PR 조회. `ghLinkLookups()` 를 넘긴다.
+   *
+   * 주입받는 이유: 없으면 `gh` 를 부르지 않는다. 로컬 `veriqo review` 는
+   * 네트워크를 타지 않아야 하고, 테스트도 마찬가지다.
+   */
+  linkLookups?: LinkLookups
+  /**
+   * 링크 리포를 찾을 추가 디렉터리.
+   *
+   * 기본은 리포 루트의 형제 한 겹이다. 다른 곳에 두었으면 여기에 적는다.
+   */
+  linkedSearchDirs?: readonly string[]
+}
+
+export type LinkLookups = {
+  openPrFor: (repository: string, branch: string) => Promise<number | undefined>
+  prInfo: (
+    repository: string,
+    number: number,
+  ) => Promise<{ branch: string; open: boolean } | undefined>
 }
 
 export type ProgressEvent =
@@ -158,6 +191,7 @@ export type ProgressEvent =
   | { kind: 'gated'; posted: number; held: number }
   | { kind: 'walkthrough_done'; sections: number }
   | { kind: 'analysis'; line: string }
+  | { kind: 'linked'; line: string }
   | {
       kind: 'analysis_done'
       diagnostics: number
@@ -377,11 +411,18 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
   const maskLine = formatMaskHits(masked.hits)
   if (maskLine !== undefined) req.onProgress?.({ kind: 'masked', line: maskLine })
 
+  // 링크된 리포 (ADR-0005 · research/04 §multi-repo).
+  //
+  // 설정에 없으면 git 도 gh 도 부르지 않는다 — 기본값이 `[]` 라 대부분의
+  // 리뷰는 이 블록을 통째로 건너뛴다.
+  const linkedText = await collectLinkedContext(req, files)
+
   const pack: ContextPack = {
     files: masked.files,
     rules,
     referenceDocs: [],
     linterDiagnostics: analysis?.diagnostics ?? [],
+    ...(linkedText !== undefined ? { linkedRepos: linkedText } : {}),
   }
   const sysPrompt = systemPrompt(req.config)
 
@@ -871,4 +912,64 @@ export function rowToFinding(r: FindingRowLike): Finding {
   if (r.reachability !== null) out.reachability = r.reachability as Reachability
   if (r.exploitability !== null) out.exploitability = r.exploitability as Exploitability
   return out
+}
+
+/**
+ * 링크된 리포 컨텍스트를 모은다.
+ *
+ * 순서: 설정 읽기 → 로컬 체크아웃 찾기 → 볼 ref 정하기 → 바뀐 심볼로 grep →
+ * **마스킹** → 텍스트.
+ *
+ * 마스킹을 빠뜨리면 안 된다. 여기서 읽는 것은 **다른 리포의 소스 줄**이고,
+ * 그대로 모델 제공자로 나간다. "로컬"이 "아무것도 나가지 않는다"는 뜻이
+ * 아니라는 원칙(ADR-0010 §4)이 링크 리포에도 똑같이 걸린다.
+ */
+async function collectLinkedContext(
+  req: ReviewRequest,
+  files: readonly FileDiff[],
+): Promise<string | undefined> {
+  const linked = req.config.knowledge_base?.linked_repositories ?? []
+  if (linked.length === 0) return undefined
+
+  const resolutions = await resolveLinkedRepos({
+    repoRoot: req.cwd,
+    selfRemote: req.repoId,
+    ...(req.headBranch !== undefined ? { headBranch: req.headBranch } : {}),
+    ...(req.prBody !== undefined ? { prBody: req.prBody } : {}),
+    ...(req.linkedSearchDirs !== undefined ? { extraDirs: req.linkedSearchDirs } : {}),
+    ...(req.linkLookups !== undefined
+      ? { openPrFor: req.linkLookups.openPrFor, prInfo: req.linkLookups.prInfo }
+      : {}),
+    linked: linked
+      .map((l) => ({
+        repository: l.repository ?? '',
+        ...(l.instructions !== undefined && l.instructions !== ''
+          ? { instructions: l.instructions }
+          : {}),
+      }))
+      .filter((l) => l.repository !== ''),
+  })
+  if (resolutions.length === 0) return undefined
+
+  // 무엇을 봤는지 먼저 말한다. 스캔이 빈손이어도 이 줄은 남아야 한다.
+  req.onProgress?.({ kind: 'linked', line: renderLinkInfo(resolutions).trim() })
+
+  const symbols = changedSymbols(files)
+  if (symbols.length === 0) return undefined
+
+  const scans: UsageScan[] = []
+  for (const r of resolutions) {
+    const scan = await scanUsages(r, symbols)
+    if (scan !== undefined) scans.push(scan)
+  }
+  const rendered = renderUsages(scans)
+  if (rendered === '') return undefined
+
+  // **모델로 나가기 직전에 마스킹한다.** 남의 리포 소스도 예외가 아니다.
+  const { texts, hits } = maskAll([rendered])
+  const line = formatMaskHits(hits)
+  if (line !== undefined) {
+    req.onProgress?.({ kind: 'masked', line: `링크 리포: ${line}` })
+  }
+  return texts[0]
 }

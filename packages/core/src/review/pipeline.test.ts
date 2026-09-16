@@ -553,3 +553,130 @@ describe('리뷰 파이프라인', () => {
     await expect(run(exe, cwd)).rejects.toThrow(/툴 락이 깨졌다/)
   })
 })
+
+/**
+ * 링크된 리포가 **프롬프트까지 닿는지** 본다.
+ *
+ * 라이브러리 단위 테스트(`linked.test.ts`·`linked-usage.test.ts`)가 통과해도
+ * 배선이 빠지면 아무 일도 일어나지 않는다. 여기서 보는 것은 배선이다.
+ */
+describe('링크된 리포', () => {
+  /** 형제로 나란히 둔 두 리포. `me` 가 바꾼 심볼을 `backend` 가 쓴다 */
+  async function siblingRepos(): Promise<{ me: string; backend: string }> {
+    const base = await mkdtemp(join(tmpdir(), 'veriqo-multi-'))
+    const me = join(base, 'me')
+    const backend = join(base, 'backend')
+
+    await git(['init', '-q', '-b', 'main', me], { cwd: base })
+    await git(['config', 'user.email', 't@t.t'], { cwd: me })
+    await git(['config', 'user.name', 't'], { cwd: me })
+    await git(['remote', 'add', 'origin', 'git@github.com:acme/web.git'], { cwd: me })
+    await writeFile(join(me, 'api.ts'), 'export const n = 1\n')
+    await git(['add', '-A'], { cwd: me })
+    await git(['commit', '-qm', 'base'], { cwd: me })
+    await writeFile(join(me, 'api.ts'), 'export const n = 1\nexport function createOrder() {}\n')
+
+    await git(['init', '-q', '-b', 'main', backend], { cwd: base })
+    await git(['config', 'user.email', 't@t.t'], { cwd: backend })
+    await git(['config', 'user.name', 't'], { cwd: backend })
+    await git(['remote', 'add', 'origin', 'git@github.com:acme/backend.git'], { cwd: backend })
+    await writeFile(
+      join(backend, 'caller.ts'),
+      "import { createOrder } from 'web'\ncreateOrder()\n",
+    )
+    await git(['add', '-A'], { cwd: backend })
+    await git(['commit', '-qm', 'base'], { cwd: backend })
+
+    return { me, backend }
+  }
+
+  const linkedConfig = { knowledge_base: { linked_repositories: [{ repository: 'acme/backend' }] } }
+
+  const dry = async (cwd: string, over: Record<string, unknown> = {}) =>
+    await runReview(undefined, {
+      cwd,
+      repoId: 'github.com/acme/web',
+      scope: { uncommitted: true },
+      config: {},
+      dimensions: ['correctness'],
+      dryRun: true,
+      ...over,
+    })
+
+  it('설정이 비어 있으면 아무것도 붙이지 않는다 — 기본 리뷰는 git 도 안 더 돈다', async () => {
+    const { me } = await siblingRepos()
+    const r = await dry(me)
+    expect(r.prompts?.[0]?.full).not.toContain('링크된 리포')
+  })
+
+  it('바뀐 심볼의 사용처를 찾아 프롬프트에 넣는다', async () => {
+    const { me } = await siblingRepos()
+    const r = await dry(me, { config: linkedConfig })
+    const full = r.prompts?.[0]?.full ?? ''
+    expect(full).toContain('링크된 리포에서의 사용처 후보')
+    expect(full).toContain('acme/backend')
+    expect(full).toContain('createOrder')
+    expect(full).toContain('caller.ts:')
+  })
+
+  it('**영향이라고 단정하지 말라고 적는다** — 이름 일치는 증거가 아니다', async () => {
+    const { me } = await siblingRepos()
+    const r = await dry(me, { config: linkedConfig })
+    expect(r.prompts?.[0]?.full).toContain('단정하지 마라')
+  })
+
+  it('브랜치 이름이 같으면 그 브랜치를 읽는다', async () => {
+    const { me, backend } = await siblingRepos()
+    // backend 의 feat/orders 브랜치에만 사용처가 있다.
+    await git(['checkout', '-q', '-b', 'feat/orders'], { cwd: backend })
+    await writeFile(join(backend, 'caller.ts'), 'const nothingHere = 1\n')
+    await writeFile(join(backend, 'onbranch.ts'), 'createOrder()\n')
+    await git(['add', '-A'], { cwd: backend })
+    await git(['commit', '-qm', 'branch'], { cwd: backend })
+    await git(['checkout', '-q', 'main'], { cwd: backend })
+
+    const r = await dry(me, { config: linkedConfig, headBranch: 'feat/orders' })
+    const full = r.prompts?.[0]?.full ?? ''
+    // main 이 아니라 feat/orders 를 읽었다는 증거.
+    expect(full).toContain('onbranch.ts')
+    expect(full).not.toContain('caller.ts')
+  })
+
+  it('체크아웃이 없으면 조용히 빠지지 않는다 — 진행 로그에 사유가 남는다', async () => {
+    const { me } = await siblingRepos()
+    const lines: string[] = []
+    await dry(me, {
+      config: { knowledge_base: { linked_repositories: [{ repository: 'acme/nowhere' }] } },
+      onProgress: (e: { kind: string; line?: string }) => {
+        if (e.kind === 'linked' && e.line !== undefined) lines.push(e.line)
+      },
+    })
+    expect(lines.join('\n')).toContain('건너뜀')
+  })
+
+  it('링크 리포에서 읽은 줄도 **마스킹을 통과한다**', async () => {
+    const { me, backend } = await siblingRepos()
+    // 남의 리포에 비밀이 들어 있어도 그대로 모델로 나가면 안 된다.
+    await writeFile(
+      join(backend, 'caller.ts'),
+      'const apiSecretToken = "sk-live-0123456789abcdefghij"\ncreateOrder()\n',
+    )
+    await git(['add', '-A'], { cwd: backend })
+    await git(['commit', '-qm', 'secret'], { cwd: backend })
+
+    const r = await dry(me, {
+      config: {
+        knowledge_base: { linked_repositories: [{ repository: 'acme/backend' }] },
+      },
+    })
+    expect(r.prompts?.[0]?.full).not.toContain('sk-live-0123456789abcdefghij')
+  })
+
+  it('리뷰 중인 리포 자신을 링크해도 스스로를 읽지 않는다', async () => {
+    const { me } = await siblingRepos()
+    const r = await dry(me, {
+      config: { knowledge_base: { linked_repositories: [{ repository: 'acme/web' }] } },
+    })
+    expect(r.prompts?.[0]?.full).not.toContain('링크된 리포에서의 사용처 후보')
+  })
+})

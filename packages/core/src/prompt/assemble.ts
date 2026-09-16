@@ -61,6 +61,13 @@ export type ContextPack = {
   referenceDocs: readonly ReferenceDoc[]
   linterDiagnostics: readonly LinterDiagnostic[]
   pr?: PrMeta
+  /**
+   * 링크된 리포에서 찾은 사용처 후보 (`renderUsages` 출력).
+   *
+   * 이미 렌더링된 텍스트를 받는다 — 스캔은 git 을 돌려야 하는 I/O 이고
+   * 프롬프트 조립은 순수해야 테스트가 쉽다.
+   */
+  linkedRepos?: string
 }
 
 /** 리뷰 차원 (ADR-0004). 기본 6개 전부 활성이다. */
@@ -156,7 +163,15 @@ function stableSections(pack: ContextPack): Section[] {
     })
   }
 
-  // ⑤ PR 메타 — 키 순서를 고정한다
+  // ⑤ 링크된 리포의 사용처 후보 — diff 다음, PR 메타 앞.
+  //    변경을 본 뒤에 "저쪽에서 이 이름을 쓴다"를 읽어야 뜻이 통한다.
+  if (pack.linkedRepos !== undefined && pack.linkedRepos.trim() !== '') {
+    // 파일 경로·줄 번호가 들어 있지만 전부 링크 리포 **안의** 상대 경로다.
+    // 절대 경로나 임시 디렉터리가 섞이면 캐시가 깨지므로 감사 대상으로 둔다.
+    out.push({ key: 'linked', origin: 'generated', text: pack.linkedRepos.trimEnd() })
+  }
+
+  // ⑥ PR 메타 — 키 순서를 고정한다
   if (pack.pr !== undefined) {
     const parts: string[] = []
     if (pack.pr.title !== undefined) parts.push(`### 제목\n${pack.pr.title}`)

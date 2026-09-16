@@ -132,6 +132,7 @@ export class GithubAdapter implements ScmAdapter {
       title: string
       body: string | null
       headRefOid: string
+      headRefName: string
       baseRefName: string
       closingIssuesReferences?: Array<{ number: number; title: string; body: string | null }>
     }
@@ -142,7 +143,7 @@ export class GithubAdapter implements ScmAdapter {
       '--repo',
       `${pr.owner}/${pr.repo}`,
       '--json',
-      'number,title,body,headRefOid,baseRefName,closingIssuesReferences',
+      'number,title,body,headRefOid,headRefName,baseRefName,closingIssuesReferences',
     ])
     return {
       number: raw.number,
@@ -150,6 +151,11 @@ export class GithubAdapter implements ScmAdapter {
       body: raw.body ?? '',
       headSha: raw.headRefOid,
       baseRef: raw.baseRefName,
+      // 오래된 `gh` 나 가짜 어댑터가 안 줄 수 있다. **없으면 없다고 둔다** —
+      // 빈 문자열을 브랜치 이름으로 쓰면 엉뚱한 ref 를 찾게 된다.
+      ...(typeof raw.headRefName === 'string' && raw.headRefName !== ''
+        ? { headRef: raw.headRefName }
+        : {}),
       linkedIssues: (raw.closingIssuesReferences ?? []).map((i) => ({
         ref: `#${i.number}`,
         title: i.title,
@@ -821,5 +827,67 @@ export function decideCheck(
   return {
     state: 'neutral',
     description: `finding ${findings.length}개${unresolved > 0 ? `, 미해결 ${unresolved}개` : ''}`,
+  }
+}
+
+/**
+ * 링크된 리포의 PR 을 조회한다 (`linked.ts` 가 주입받는 구현).
+ *
+ * **읽기 전용이고 `gh` 가 이미 인증돼 있어야 한다** (ADR-0013). 우리는 토큰을
+ * 읽지도 저장하지도 않는다. 접근 권한이 없으면 `undefined` 를 돌려주고,
+ * 호출자는 그것을 "모른다"로 처리한다 — "PR 이 없다"가 아니다.
+ */
+export function ghLinkLookups(executable = 'gh'): {
+  openPrFor: (repository: string, branch: string) => Promise<number | undefined>
+  prInfo: (
+    repository: string,
+    number: number,
+  ) => Promise<{ branch: string; open: boolean } | undefined>
+} {
+  const run = async (args: readonly string[]): Promise<unknown> => {
+    try {
+      const { stdout } = await exec(executable, [...args], { timeout: 20_000 })
+      return JSON.parse(stdout) as unknown
+    } catch {
+      // `gh` 가 없거나 인증이 없거나 그 리포에 접근할 수 없다.
+      // 셋을 구별하지 않는다 — 어느 쪽이든 우리가 할 수 있는 일은 같다.
+      return undefined
+    }
+  }
+
+  return {
+    openPrFor: async (repository, branch) => {
+      const raw = await run([
+        'pr',
+        'list',
+        '--repo',
+        repository,
+        '--head',
+        branch,
+        '--state',
+        'open',
+        '--limit',
+        '1',
+        '--json',
+        'number',
+      ])
+      if (!Array.isArray(raw)) return undefined
+      const first = raw[0] as { number?: unknown } | undefined
+      return typeof first?.number === 'number' ? first.number : undefined
+    },
+    prInfo: async (repository, number) => {
+      const raw = await run([
+        'pr',
+        'view',
+        String(number),
+        '--repo',
+        repository,
+        '--json',
+        'headRefName,state',
+      ])
+      const obj = raw as { headRefName?: unknown; state?: unknown } | undefined
+      if (typeof obj?.headRefName !== 'string') return undefined
+      return { branch: obj.headRefName, open: obj.state === 'OPEN' }
+    },
   }
 }

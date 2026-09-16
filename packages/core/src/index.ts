@@ -171,6 +171,25 @@ export {
   thresholdsFor,
 } from './review/gate.js'
 export { languageInstruction } from './review/language.js'
+export {
+  findLocalCheckouts,
+  type LinkedSpec,
+  type LinkResolution,
+  MAX_LINKED,
+  parseLinkedRefs,
+  type ResolvedRef,
+  remoteMatches,
+  renderLinkInfo,
+  resolveLinkedRepos,
+} from './review/linked.js'
+export {
+  changedSymbols,
+  MAX_SYMBOLS,
+  renderUsages,
+  scanUsages,
+  type Usage,
+  type UsageScan,
+} from './review/linked-usage.js'
 export { mapPool, Semaphore } from './review/pool.js'
 export {
   type RenderOptions,
@@ -248,6 +267,7 @@ export {
   GithubAdapter,
   GithubError,
   type GithubOptions,
+  ghLinkLookups,
   parsePrUrl,
   VERIQO_CHECK_CONTEXT,
 } from './scm/github.js'

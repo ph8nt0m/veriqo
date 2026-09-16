@@ -26,6 +26,13 @@ export type PrMeta = {
   /** 최신 커밋 SHA. 상태 체크를 여기에 붙인다 */
   headSha: string
   baseRef: string
+  /**
+   * head **브랜치 이름**. 링크 리포의 same-branch 매칭이 쓴다.
+   *
+   * `headSha` 와 따로 두는 이유: 같은 이름의 브랜치를 다른 리포에서 찾는
+   * 기능이라 SHA 로는 할 수 없다.
+   */
+  headRef?: string
   /** 링크된 이슈. intent-gap 차원이 쓴다 (ADR-0004) */
   linkedIssues: Array<{ ref: string; title: string; body: string }>
 }

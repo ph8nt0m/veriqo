@@ -20,6 +20,7 @@ import {
   decideCheck,
   type Finding,
   GithubAdapter,
+  ghLinkLookups,
   type ProgressEvent,
   type PrRef,
   parsePrUrl,
@@ -176,6 +177,13 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
       walkthrough: true,
       // 사용자가 `veriqo tools --install --yes` 로 받아 둔 것이 있으면 쓴다.
       toolsCacheDir: toolsCacheDir(),
+      // 링크된 리포 (research/04 §multi-repo). 설정이 비어 있으면
+      // `runReview` 가 이 블록을 통째로 건너뛴다.
+      ...(meta.headRef !== undefined ? { headBranch: meta.headRef } : {}),
+      prBody: meta.body,
+      // `gh` 로 링크 리포의 PR 을 조회한다. **읽기 전용이고 토큰을 만지지
+      // 않는다** (ADR-0013) — 이미 인증된 CLI 를 부를 뿐이다.
+      linkLookups: ghLinkLookups(),
       ...(picked.selected.length > 0 ? { extraRules: toRuleEntries(picked.selected) } : {}),
       ...(decay.size > 0 ? { gate: { decay } } : {}),
       onProgress: (e: ProgressEvent) => {
