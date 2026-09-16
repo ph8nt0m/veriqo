@@ -194,6 +194,18 @@ export class Client {
     return await this.json(`/api/reviews/${id}/diff`)
   }
 
+  /**
+   * 파일 전문. 컨텍스트 확장이 쓴다.
+   *
+   * **워킹 트리의 현재 내용이다.** diff 를 뜬 시점과 다를 수 있고, 그때는
+   * 열어 준 줄이 실제로 그 자리에 있던 줄이 아니다 — 호출자가 그 사실을
+   * 화면에 써야 한다.
+   */
+  async repoFile(repoId: string, path: string): Promise<{ path: string; lines: string[] }> {
+    const q = new URLSearchParams({ path })
+    return await this.json(`/api/repos/${encodeURIComponent(repoId)}/file?${q.toString()}`)
+  }
+
   /** 쓰기. 토큰이 없으면 먼저 받아 온다 */
   private async write<T>(path: string, body: unknown): Promise<T> {
     if (this.token === undefined) await this.session()

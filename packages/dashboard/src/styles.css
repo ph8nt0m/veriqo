@@ -1625,3 +1625,29 @@ button {
   outline: 1px solid var(--ring);
   outline-offset: -1px;
 }
+
+/* 컨텍스트 확장. diff 가 아니므로 add/del 색을 쓰지 않는다 */
+.expand {
+  display: block;
+  width: 100%;
+  background: var(--card);
+  border: none;
+  border-top: 1px solid var(--border);
+  color: var(--fg-dim);
+  padding: var(--s1) 0;
+  cursor: pointer;
+  font-size: var(--t-meta);
+}
+
+.expand:hover:not(:disabled) {
+  background: var(--card-hi);
+  color: var(--fg);
+}
+
+.expand:disabled {
+  cursor: default;
+}
+
+.diff.expanded .diff-line {
+  opacity: 0.75;
+}

@@ -1,5 +1,5 @@
-import { splitRows } from '@veriqo/core/diff-view'
-import { type JSX, useEffect, useRef } from 'react'
+import { expandContext, splitRows } from '@veriqo/core/diff-view'
+import { type JSX, useCallback, useEffect, useRef, useState } from 'react'
 import { shortenPath } from '../format'
 import type { DiffFile, Hunk, ReviewDiff } from '../types'
 
@@ -20,6 +20,7 @@ export function Changes({
   findings = [],
   selectedId,
   onSelect,
+  loadFile,
 }: {
   diff?: ReviewDiff | undefined
   /** unified / split. `u` 키가 바꾼다 */
@@ -33,6 +34,11 @@ export function Changes({
   findings?: readonly FindingMark[]
   selectedId?: string | undefined
   onSelect?: (id: string) => void
+  /**
+   * 파일 전문을 읽어 온다. 주지 않으면 **컨텍스트 확장 버튼을 내지 않는다** —
+   * 눌러도 아무 일 없는 버튼을 두지 않는다.
+   */
+  loadFile?: (path: string) => Promise<string[]>
 }): JSX.Element {
   if (diff === undefined) return <div className="more">변경을 읽는 중…</div>
   if (!diff.available) {
@@ -70,6 +76,7 @@ export function Changes({
           marks={marksFor(findings, f.path)}
           {...(selectedId !== undefined ? { selectedId } : {})}
           {...(onSelect !== undefined ? { onSelect } : {})}
+          {...(loadFile !== undefined ? { loadFile } : {})}
         />
       ))}
     </div>
@@ -88,12 +95,14 @@ export function FileBlock({
   marks = [],
   selectedId,
   onSelect,
+  loadFile,
 }: {
   file: DiffFile
   split: boolean
   marks?: readonly FindingMark[]
   selectedId?: string | undefined
   onSelect?: (id: string) => void
+  loadFile?: (path: string) => Promise<string[]>
 }): JSX.Element {
   const counts = countLines(file.hunks)
   const summary = (
@@ -127,6 +136,7 @@ export function FileBlock({
           marks={marks}
           {...(selectedId !== undefined ? { selectedId } : {})}
           {...(onSelect !== undefined ? { onSelect } : {})}
+          {...(loadFile !== undefined ? { loadFile: () => loadFile(file.path) } : {})}
         />
       ))}
     </details>
@@ -139,19 +149,31 @@ function HunkBlock({
   marks = [],
   selectedId,
   onSelect,
+  loadFile,
 }: {
   hunk: Hunk
   split: boolean
   marks?: readonly FindingMark[]
   selectedId?: string | undefined
   onSelect?: (id: string) => void
+  loadFile?: () => Promise<string[]>
 }): JSX.Element {
+  const expand = useExpand(hunk, loadFile)
   return (
     <div className="hunk">
       <div className="hunk-head mono">
         @@ -{hunk.oldStart},{hunk.oldCount} +{hunk.newStart},{hunk.newCount} @@
         {hunk.heading !== '' && <span className="hunk-context">{hunk.heading}</span>}
       </div>
+      {expand.error !== undefined && <div className="more">{expand.error}</div>}
+      {expand.canExpand && (
+        <ExpandButton
+          direction="before"
+          busy={expand.busy}
+          onClick={() => void expand.open('before')}
+        />
+      )}
+      {expand.before.length > 0 && <ContextLines lines={expand.before} />}
       {split ? (
         <SplitHunk hunk={hunk} />
       ) : (
@@ -162,8 +184,110 @@ function HunkBlock({
           {...(onSelect !== undefined ? { onSelect } : {})}
         />
       )}
+      {expand.after.length > 0 && <ContextLines lines={expand.after} />}
+      {expand.canExpand && (
+        <ExpandButton
+          direction="after"
+          busy={expand.busy}
+          onClick={() => void expand.open('after')}
+        />
+      )}
     </div>
   )
+}
+
+function ExpandButton({
+  direction,
+  busy,
+  onClick,
+}: {
+  direction: 'before' | 'after'
+  busy: boolean
+  onClick: () => void
+}): JSX.Element {
+  return (
+    <button type="button" className="expand" onClick={onClick} disabled={busy}>
+      {busy ? '여는 중…' : direction === 'before' ? '↑ 위 20줄' : '↓ 아래 20줄'}
+    </button>
+  )
+}
+
+/** 열어 준 줄. **diff 가 아니므로 add/del 색을 쓰지 않는다** */
+function ContextLines({ lines }: { lines: readonly ExpandedLine[] }): JSX.Element {
+  return (
+    <div className="code diff expanded">
+      {lines.map((l) => (
+        <div className="diff-line context" key={l.line}>
+          <span className="ln" />
+          <span className="ln">{l.line}</span>
+          <span className="mark-gap" aria-hidden="true" />
+          <span className="lt">{l.text}</span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+type ExpandedLine = { line: number; text: string }
+
+/**
+ * 컨텍스트 확장 상태.
+ *
+ * 파일 전문은 **한 번만 받아 둔다.** 위·아래를 번갈아 누를 때마다 다시 받으면
+ * 같은 파일을 네 번 읽는다.
+ */
+function useExpand(
+  hunk: Hunk,
+  loadFile?: () => Promise<string[]>,
+): {
+  before: ExpandedLine[]
+  after: ExpandedLine[]
+  busy: boolean
+  error?: string
+  canExpand: boolean
+  open: (direction: 'before' | 'after') => Promise<void>
+} {
+  const [before, setBefore] = useState<ExpandedLine[]>([])
+  const [after, setAfter] = useState<ExpandedLine[]>([])
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | undefined>(undefined)
+  const cache = useRef<string[] | undefined>(undefined)
+
+  const open = useCallback(
+    async (direction: 'before' | 'after') => {
+      if (loadFile === undefined) return
+      setBusy(true)
+      setError(undefined)
+      try {
+        cache.current ??= await loadFile()
+        const grown = expandContext({
+          direction,
+          hunk,
+          content: cache.current,
+          // 이미 연 만큼 더 연다. 누를 때마다 같은 20줄을 다시 주면 안 된다.
+          lines: 20 + (direction === 'before' ? before.length : after.length),
+        })
+        if (direction === 'before') setBefore(grown)
+        else setAfter(grown)
+      } catch (e) {
+        // **조용히 아무 일도 안 일어난 것처럼 두지 않는다.** 파일이 지워졌거나
+        // 너무 커서 거절됐을 수 있다.
+        setError(e instanceof Error ? e.message : String(e))
+      } finally {
+        setBusy(false)
+      }
+    },
+    [hunk, loadFile, before.length, after.length],
+  )
+
+  return {
+    before,
+    after,
+    busy,
+    ...(error !== undefined ? { error } : {}),
+    canExpand: loadFile !== undefined,
+    open,
+  }
 }
 
 function UnifiedHunk({

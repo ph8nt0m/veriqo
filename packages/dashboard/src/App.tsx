@@ -774,6 +774,12 @@ export function App(): JSX.Element {
                   findings={entries.map((e) => e.finding)}
                   {...(route.findingId !== undefined ? { selectedId: route.findingId } : {})}
                   onSelect={(id) => setRouteAndHash({ ...route, findingId: id })}
+                  {...(repoId !== undefined
+                    ? {
+                        loadFile: async (path: string) =>
+                          (await client.repoFile(repoId, path)).lines,
+                      }
+                    : {})}
                 />
               )}
               <Filters

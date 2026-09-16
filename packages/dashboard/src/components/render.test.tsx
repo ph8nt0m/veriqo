@@ -1113,3 +1113,39 @@ describe('변경 뷰', () => {
     })
   })
 })
+
+describe('컨텍스트 확장', () => {
+  const hunk = {
+    oldStart: 5,
+    oldCount: 1,
+    newStart: 5,
+    newCount: 2,
+    heading: '',
+    lines: [
+      { kind: 'context' as const, text: 'line5', oldLine: 5, newLine: 5 },
+      { kind: 'add' as const, text: 'line6', newLine: 6 },
+    ],
+  }
+  const file: DiffFile = {
+    path: 'a.js',
+    kind: 'modified',
+    binary: false,
+    whitespaceOnly: false,
+    rich: 'code',
+    hunks: [hunk],
+  }
+
+  it('**로더가 없으면 버튼을 내지 않는다** — 눌러도 아무 일 없는 버튼을 두지 않는다', () => {
+    const html = renderToStaticMarkup(<FileBlock file={file} split={false} />)
+    expect(html).not.toContain('위 20줄')
+    expect(html).not.toContain('아래 20줄')
+  })
+
+  it('로더가 있으면 위아래 버튼을 낸다', () => {
+    const html = renderToStaticMarkup(
+      <FileBlock file={file} split={false} loadFile={async () => []} />,
+    )
+    expect(html).toContain('위 20줄')
+    expect(html).toContain('아래 20줄')
+  })
+})
