@@ -13,7 +13,7 @@ import type {
 } from '../types'
 import { formatProgress } from '../useEvents'
 import { Banner } from './Banner'
-import { Detail, diffClass } from './Detail'
+import { Detail, Diff, diffClass, splitPatchLines } from './Detail'
 import { Empty } from './Empty'
 import { Filters } from './Filters'
 import { optionLabel } from './Header'
@@ -838,5 +838,58 @@ describe('Change Stack — 빈 상태', () => {
 
   it('Overview 는 레이어가 없어도 터지지 않는다', () => {
     expect(renderToStaticMarkup(<Stack data={base} />)).toContain('Change Stack')
+  })
+})
+
+describe('split diff', () => {
+  it('삭제와 추가를 같은 행에 짝짓는다', () => {
+    const rows = splitPatchLines('-old\n+new')
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.left).toBe('-old')
+    expect(rows[0]?.right).toBe('+new')
+  })
+
+  it('컨텍스트는 양쪽에 같이 둔다 — 한쪽만 두면 아래가 전부 밀린다', () => {
+    const rows = splitPatchLines(' same')
+    expect(rows[0]?.left).toBe(' same')
+    expect(rows[0]?.right).toBe(' same')
+  })
+
+  it('짝이 안 맞으면 한쪽만 채운다', () => {
+    const rows = splitPatchLines('-a\n-b\n+c')
+    expect(rows).toHaveLength(2)
+    expect(rows[1]?.right).toBeUndefined()
+  })
+
+  it('파일 헤더를 버린다', () => {
+    const rows = splitPatchLines('--- a/x\n+++ b/x\n-a\n+b')
+    expect(rows).toHaveLength(1)
+  })
+
+  it('hunk 헤더는 양쪽에 둔다', () => {
+    const rows = splitPatchLines('@@ -1 +1 @@\n-a\n+b')
+    expect(rows[0]?.left).toContain('@@')
+    expect(rows[0]?.right).toContain('@@')
+  })
+
+  it('컨텍스트가 짝짓기를 끊는다', () => {
+    const rows = splitPatchLines('-a\n ctx\n+b')
+    expect(rows).toHaveLength(3)
+    expect(rows[0]?.right).toBeUndefined()
+    expect(rows[2]?.left).toBeUndefined()
+  })
+
+  it('키가 유일하다 — 같은 내용이 반복돼도 React 가 섞지 않는다', () => {
+    const rows = splitPatchLines('-a\n+a\n-a\n+a')
+    expect(new Set(rows.map((r) => r.key)).size).toBe(rows.length)
+  })
+
+  it('split 을 켜면 split-diff 를 그린다', () => {
+    const h = renderToStaticMarkup(<Diff patch="-a\n+b" split />)
+    expect(h).toContain('split-diff')
+  })
+
+  it('기본은 unified 다', () => {
+    expect(renderToStaticMarkup(<Diff patch="-a" />)).not.toContain('split-diff')
   })
 })

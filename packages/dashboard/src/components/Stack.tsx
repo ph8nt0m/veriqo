@@ -1,6 +1,6 @@
 import type { JSX } from 'react'
 import { useState } from 'react'
-import type { PrimaryView, StackLayer, StackResponse } from '../types'
+import type { PrimaryView, SnapshotEntry, StackLayer, StackResponse } from '../types'
 import { PRIMARY_VIEWS } from '../types'
 
 /**
@@ -20,7 +20,16 @@ export const VIEW_LABEL: Record<PrimaryView, string> = {
   architecture: 'Architecture Impact',
 }
 
-export function Stack({ data }: { data: StackResponse }): JSX.Element {
+export function Stack({
+  data,
+  snapshots,
+  onSnapshot,
+}: {
+  data: StackResponse
+  /** 최근 스냅샷. **최대 25개** — 그 이상은 앵커가 이미 옮겨졌다 */
+  snapshots?: readonly SnapshotEntry[]
+  onSnapshot?: (snapshotId: string) => void
+}): JSX.Element {
   const [view, setView] = useState<PrimaryView>('overview')
   const [layerNo, setLayerNo] = useState(1)
   const layer = data.stack.layers.find((l) => l.number === layerNo) ?? data.stack.layers[0]
@@ -53,6 +62,26 @@ export function Stack({ data }: { data: StackResponse }): JSX.Element {
               </ul>
             </div>
           )}
+        </div>
+      )}
+
+      {snapshots !== undefined && snapshots.length > 1 && (
+        <div className="snapshots">
+          <span className="layer-meta">스냅샷</span>
+          {snapshots.map((s) => (
+            <button
+              key={s.snapshotId}
+              type="button"
+              className="chip"
+              aria-pressed={s.snapshotId === data.stack.snapshotId}
+              onClick={() => onSnapshot?.(s.snapshotId)}
+              title={`레이어 ${s.layers}개 · ${s.origin}`}
+            >
+              {s.snapshotId.slice(0, 7)}
+              {/* 합성 스냅샷은 표시해 둔다 — 고르면 불완전한 것을 보게 된다 */}
+              {s.origin === 'synthetic' ? ' ⚠️' : ''}
+            </button>
+          ))}
         </div>
       )}
 

@@ -21,6 +21,7 @@ export {
   writeDaemonInfo,
 } from './discovery.js'
 export {
+  type BlameLine,
   bundledDashboardDir,
   checkHost,
   checkOrigin,
@@ -29,6 +30,7 @@ export {
   insideRepo,
   omitNullish,
   PURGE_CONFIRM,
+  parseBlame,
   prUrlOf,
   type ReviewRequestBody,
   type ServerOptions,

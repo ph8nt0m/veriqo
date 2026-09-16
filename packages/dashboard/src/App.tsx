@@ -28,6 +28,7 @@ import type {
   ReviewDetail,
   ReviewListItem,
   Session,
+  SnapshotEntry,
   StackResponse,
 } from './types'
 import { useEvents } from './useEvents'
@@ -64,8 +65,12 @@ export function App(): JSX.Element {
   })
   const [learningFilter, setLearningFilter] = useState<LearningFilter>({})
   const [config, setConfig] = useState<ConfigResponse | undefined>(undefined)
+  const [readSet, setReadSet] = useState<Set<string>>(() => new Set())
+  const [blame, setBlame] = useState<{ author: string; sha: string } | undefined>(undefined)
   const [stack, setStack] = useState<StackResponse | undefined>(undefined)
   const [showStack, setShowStack] = useState(false)
+  const [snapshots, setSnapshots] = useState<SnapshotEntry[]>([])
+  const [snapshotId, setSnapshotId] = useState<string | undefined>(undefined)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const [unified, setUnified] = useState(true)
@@ -476,7 +481,29 @@ export function App(): JSX.Element {
 
   // 선택한 리뷰의 스냅샷에 레이어가 있으면 읽는다. **없는 것이 정상이다** —
   // 레이어 생성 전 리뷰이거나 `veriqo review` 로컬 실행일 수 있다.
-  const patchId = detail?.patchId
+  // 스냅샷 목록. 셀렉터가 쓴다.
+  useEffect(() => {
+    if (repoId === undefined) return
+    let live = true
+    void client
+      .snapshots(repoId)
+      .then((r) => {
+        if (live) setSnapshots(r.stacks)
+      })
+      .catch(() => {
+        if (live) setSnapshots([])
+      })
+    return () => {
+      live = false
+    }
+  }, [repoId])
+
+  // **셀렉터가 고른 것이 리뷰의 것을 이긴다.** 사용자가 옛 스냅샷을 보다가
+  // 리뷰를 바꾸면 선택이 유효하지 않으므로, 리뷰가 바뀔 때 선택을 비운다.
+  const patchId = snapshotId ?? detail?.patchId
+  useEffect(() => {
+    setSnapshotId(undefined)
+  }, [detail?.id])
   useEffect(() => {
     if (patchId === undefined) {
       setStack(undefined)
@@ -496,6 +523,46 @@ export function App(): JSX.Element {
       live = false
     }
   }, [patchId])
+
+  // 읽음 목록. 리포가 바뀌면 다시 읽는다.
+  useEffect(() => {
+    if (repoId === undefined) return
+    let live = true
+    void client
+      .readSet(repoId)
+      .then((r) => {
+        if (live) setReadSet(new Set(r.read))
+      })
+      .catch(() => {
+        // 읽음 추적이 안 되는 것은 화면 전체의 실패가 아니다.
+        if (live) setReadSet(new Set())
+      })
+    return () => {
+      live = false
+    }
+  }, [repoId])
+
+  // 선택된 finding 의 blame. **없으면 표시하지 않는다** — 커밋 안 된 줄에는 없다.
+  useEffect(() => {
+    if (selected === undefined || repoId === undefined) {
+      setBlame(undefined)
+      return
+    }
+    let live = true
+    void client
+      .blame(repoId, selected.file, selected.lineStart, selected.lineStart)
+      .then((r) => {
+        const first = r.lines[0]
+        if (live)
+          setBlame(first === undefined ? undefined : { author: first.author, sha: first.sha })
+      })
+      .catch(() => {
+        if (live) setBlame(undefined)
+      })
+    return () => {
+      live = false
+    }
+  }, [selected, repoId])
 
   const filtered =
     route.severity !== undefined || route.hideResolved === true || route.hideOutdated === true
@@ -637,7 +704,9 @@ export function App(): JSX.Element {
                       {stack.origin !== 'generated' ? ' ⚠️' : ''}
                     </button>
                   </div>
-                  {showStack && <Stack data={stack} />}
+                  {showStack && (
+                    <Stack data={stack} snapshots={snapshots} onSnapshot={setSnapshotId} />
+                  )}
                 </>
               )}
               <Filters
@@ -688,6 +757,21 @@ export function App(): JSX.Element {
           <Detail
             finding={selected}
             dismissing={dismissing}
+            {...(unified ? {} : { split: true })}
+            {...(blame !== undefined ? { blame } : {})}
+            read={readSet.has(selected.id)}
+            onRead={(next) => {
+              if (repoId === undefined) return
+              // 낙관적으로 먼저 바꾼다. 체크박스가 왕복을 기다리면 눌렀는지
+              // 모르겠는 상태가 생긴다.
+              setReadSet((prev) => {
+                const s = new Set(prev)
+                if (next) s.add(selected.id)
+                else s.delete(selected.id)
+                return s
+              })
+              void client.markRead(repoId, [selected.id], next).catch(fail)
+            }}
             onClose={() => {
               const { findingId: _drop, ...rest } = route
               setRouteAndHash(rest)

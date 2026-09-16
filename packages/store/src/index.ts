@@ -57,6 +57,7 @@ export {
   sourcePrs,
   updateLearning,
 } from './learnings.js'
+export { markRead, markUnread, readIds } from './read.js'
 export {
   findRepo,
   isTrusted,
@@ -103,6 +104,7 @@ export {
   learnings,
   processedComments,
   prState,
+  readFindings,
   rejectedCandidates,
   repos,
   reviews,

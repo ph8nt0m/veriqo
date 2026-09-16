@@ -372,6 +372,22 @@ export const prState = sqliteTable(
 )
 
 /**
+ * 읽은 finding (ADR-0020 티어 C).
+ *
+ * **무시(dismiss)와 다르다.** 무시는 "이건 문제가 아니다"이고 읽음은 "이건
+ * 봤다"다. 둘을 섞으면 다 읽은 리뷰가 지적 없는 리뷰처럼 보인다.
+ */
+export const readFindings = sqliteTable(
+  'read_findings',
+  {
+    findingId: text('finding_id').primaryKey(),
+    repoId: text('repo_id').notNull(),
+    readAt: integer('read_at').notNull().$defaultFn(now),
+  },
+  (t) => [index('read_repo').on(t.repoId)],
+)
+
+/**
  * Change Stack 레이어 구조 (ADR-0020).
  *
  * **스냅샷 단위로 고정한다.** `patchId` 가 키다 — 같은 변경을 다시 리뷰해도
@@ -455,6 +471,7 @@ export const schema = {
   findings,
   changeStacks,
   firedTriggers,
+  readFindings,
   rejectedCandidates,
   feedback,
   learnings,

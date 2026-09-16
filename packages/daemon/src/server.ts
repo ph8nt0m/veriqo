@@ -8,6 +8,7 @@ import { configPreview, formatWithProvenance, loadConfig } from '@veriqo/config'
 import {
   applyFilter,
   type Finding,
+  git,
   mergeReadiness,
   type ProgressEvent,
   type ReviewRequest,
@@ -43,8 +44,11 @@ import {
   learningStats,
   listLearnings,
   listWatchedOrgs,
+  markRead,
+  markUnread,
   openDb,
   purgeLearnings,
+  readIds,
   recentReviews,
   recentStacks,
   removeWatchedOrg,
@@ -117,6 +121,50 @@ export class DaemonError extends Error {}
  * 이것을 입력하게 한다.
  */
 export const PURGE_CONFIRM = 'DELETE ALL LEARNINGS'
+
+export type BlameLine = {
+  line: number
+  sha: string
+  author: string
+  /** epoch 초 */
+  at: number
+  text: string
+}
+
+/**
+ * `git blame --line-porcelain` 을 읽는다.
+ *
+ * porcelain 형식은 줄마다 헤더 블록 뒤에 탭으로 시작하는 내용 줄이 온다.
+ * **탭 줄이 내용이라는 것이 형식의 계약이다** — 헤더를 내용으로 세면 커밋
+ * 메타데이터가 코드처럼 보인다.
+ */
+export function parseBlame(out: string): BlameLine[] {
+  const lines: BlameLine[] = []
+  let cur: Partial<BlameLine> = {}
+  for (const raw of out.split('\n')) {
+    if (raw.startsWith('\t')) {
+      if (cur.sha !== undefined && cur.line !== undefined) {
+        lines.push({
+          line: cur.line,
+          sha: cur.sha,
+          author: cur.author ?? '?',
+          at: cur.at ?? 0,
+          text: raw.slice(1),
+        })
+      }
+      cur = {}
+      continue
+    }
+    const header = /^([0-9a-f]{40}) \d+ (\d+)/.exec(raw)
+    if (header !== null) {
+      cur = { sha: header[1] ?? '', line: Number(header[2]) }
+      continue
+    }
+    if (raw.startsWith('author ')) cur.author = raw.slice(7)
+    if (raw.startsWith('author-time ')) cur.at = Number(raw.slice(12))
+  }
+  return lines
+}
 
 /** 컨텍스트 확장용 파일 읽기 상한 */
 const MAX_FILE_BYTES = 4 * 1024 * 1024
@@ -562,6 +610,117 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
         { error: `설정을 읽지 못했다: ${e instanceof Error ? e.message : String(e)}` },
         500,
       )
+    }
+  })
+
+  /**
+   * 읽음 표시 (ADR-0020 티어 C).
+   *
+   * **무시와 다른 엔드포인트다.** 섞으면 다 읽은 리뷰가 지적 없는 리뷰처럼
+   * 보이고 학습 신호도 오염된다.
+   */
+  app.post('/api/findings/read', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      repoId?: string
+      findingIds?: string[]
+      read?: boolean
+    }
+    if (typeof body.repoId !== 'string' || !Array.isArray(body.findingIds)) {
+      return c.json({ error: 'repoId 와 findingIds 가 필요하다' }, 400)
+    }
+    const ids = body.findingIds.filter((i): i is string => typeof i === 'string')
+    const changed = body.read === false ? markUnread(db, ids) : markRead(db, body.repoId, ids)
+    return c.json({ changed })
+  })
+
+  app.get('/api/repos/:repoId{.+}/read', (c) => {
+    const repoId = decodeURIComponent(c.req.param('repoId'))
+    return c.json({ read: [...readIds(db, repoId)] })
+  })
+
+  /**
+   * blame — 이 줄을 누가 언제 바꿨나 (ADR-0020 티어 B).
+   *
+   * **`git blame` 을 그대로 쓴다.** 우리가 근사하지 않는다 — git 이 아는
+   * 것을 다시 계산하면 틀릴 뿐이다.
+   */
+  app.get('/api/repos/:repoId{.+}/blame', async (c) => {
+    const repoId = decodeURIComponent(c.req.param('repoId'))
+    const path = c.req.query('path')
+    const start = Number(c.req.query('start') ?? '1')
+    const end = Number(c.req.query('end') ?? start)
+    if (path === undefined || !Number.isInteger(start) || !Number.isInteger(end)) {
+      return c.json({ error: 'path·start·end 가 필요하다' }, 400)
+    }
+    const row = findRepo(db, repoId)
+    if (row?.path === undefined || row.path === null) {
+      return c.json({ error: '이 리포의 로컬 경로를 모른다' }, 404)
+    }
+    if (insideRepo(row.path, path) === undefined) {
+      return c.json({ error: `리포 밖을 읽지 않는다: ${path}` }, 403)
+    }
+    try {
+      const out = await git(['blame', '-L', `${start},${end}`, '--line-porcelain', '--', path], {
+        cwd: row.path,
+      })
+      return c.json({ lines: parseBlame(out) })
+    } catch (e) {
+      // **조용히 빈 배열을 주지 않는다.** 커밋 안 된 파일이면 blame 이 없다.
+      return c.json(
+        { error: `blame 을 읽지 못했다: ${e instanceof Error ? e.message.split('\n')[0] : ''}` },
+        404,
+      )
+    }
+  })
+
+  /**
+   * Code Peek — 심볼 정의 미리보기 (ADR-0020 티어 B).
+   *
+   * **정확한 심볼 해석이 아니다.** 진짜 정의 탐색은 언어별 인덱서가 필요한데
+   * 그것은 별도 프로젝트급이다. 여기서는 **흔한 정의 형태를 문자열로 찾는다**
+   * — 그리고 응답에 그 사실을 적어 사용자가 결과를 과신하지 않게 한다.
+   */
+  app.get('/api/repos/:repoId{.+}/peek', async (c) => {
+    const repoId = decodeURIComponent(c.req.param('repoId'))
+    const symbol = (c.req.query('symbol') ?? '').trim()
+    if (symbol === '' || !/^[A-Za-z_$][\w$]*$/.test(symbol)) {
+      return c.json({ error: '심볼 이름이 올바르지 않다' }, 400)
+    }
+    const row = findRepo(db, repoId)
+    if (row?.path === undefined || row.path === null) {
+      return c.json({ error: '이 리포의 로컬 경로를 모른다' }, 404)
+    }
+    try {
+      const out = await git(
+        [
+          'grep',
+          '-n',
+          '--max-count=5',
+          '-E',
+          `(function|class|const|let|var|type|interface|enum|def|fn|struct)[[:space:]]+${symbol}\\b`,
+        ],
+        { cwd: row.path },
+      )
+      const hits = out
+        .split('\n')
+        .filter((l) => l.trim() !== '')
+        .slice(0, 10)
+        .map((l) => {
+          const m = /^([^:]+):(\d+):(.*)$/.exec(l)
+          return m === null
+            ? undefined
+            : { path: m[1] ?? '', line: Number(m[2]), text: (m[3] ?? '').trim() }
+        })
+        .filter((h): h is { path: string; line: number; text: string } => h !== undefined)
+      return c.json({
+        hits,
+        // **근사임을 응답에 적는다.** 사용자가 "정의로 이동"으로 읽으면 안 된다.
+        approximate: true,
+        note: '문자열 매칭이다 — 같은 이름의 다른 심볼이 섞일 수 있다',
+      })
+    } catch {
+      // `git grep` 은 일치가 없으면 exit 1 이다. 오류가 아니다.
+      return c.json({ hits: [], approximate: true, note: '정의를 찾지 못했다' })
     }
   })
 

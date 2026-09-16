@@ -1119,6 +1119,19 @@ pre-merge check`·`ignore pre-merge checks`·`skip post-merge actions`)를
 - 정적분석 60+ 전체 + ast-grep 커스텀 룰 + ⭐ **CI/CD Pipeline Analysis**
 - Claude Code 플러그인 (`/veriqo:review`)
 
+**완료 (2026-09-16)**: 실측 통과.
+- 레이어 구조가 실제 커밋(67파일)에서 돌았다 — 10레이어, 미분류 1개(락파일).
+  다이어그램 종류가 변경 성격에 따라 갈렸다 (flowchart·class·sequence·er).
+- 대시보드: primary view 4 · 스냅샷 셀렉터 · `⌘K` 팔레트(단축키 레퍼런스 겸용) ·
+  `/` 검색 5소스 · `u` split/unified · `z` 포커스 · blame · 읽음 추적 ·
+  설정 라이브 Preview. 전부 헤드리스 Chrome 으로 확인, 콘솔 오류 0.
+- CI/CD Pipeline Analysis: CI 실패를 관련 라인의 인라인 지적으로 옮긴다.
+- ast-grep 레지스트리 등록 (룰 없으면 실행 안 함), Claude Code 플러그인 3커맨드.
+
+**하지 않은 것 (의도)**: 시맨틱 diff(tree-sitter) 는 파서 번들이 필요해 보류.
+Code Peek 은 `git grep` 기반 **근사**이고 응답에 그 사실을 적는다 — 정확한 심볼
+해석은 언어별 인덱서가 필요하고 ADR-0020 도 별도 프로젝트급으로 본다.
+
 ---
 
 ## P17 · Issues + Security `XL`

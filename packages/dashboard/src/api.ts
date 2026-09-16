@@ -120,6 +120,28 @@ export class Client {
     return await this.write(`/api/orgs/${encodeURIComponent(org)}/remove`, {})
   }
 
+  async markRead(
+    repoId: string,
+    findingIds: string[],
+    read: boolean,
+  ): Promise<{ changed: number }> {
+    return await this.write('/api/findings/read', { repoId, findingIds, read })
+  }
+
+  async readSet(repoId: string): Promise<{ read: string[] }> {
+    return await this.json(`/api/repos/${encodeURIComponent(repoId)}/read`)
+  }
+
+  async blame(
+    repoId: string,
+    path: string,
+    start: number,
+    end: number,
+  ): Promise<{ lines: Array<{ line: number; sha: string; author: string; at: number }> }> {
+    const q = new URLSearchParams({ path, start: String(start), end: String(end) })
+    return await this.json(`/api/repos/${encodeURIComponent(repoId)}/blame?${q.toString()}`)
+  }
+
   async config(repoId: string): Promise<import('./types').ConfigResponse> {
     return await this.json(`/api/repos/${encodeURIComponent(repoId)}/config`)
   }

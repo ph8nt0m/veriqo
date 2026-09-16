@@ -360,6 +360,20 @@ const MIGRATIONS: Migration[] = [
       'CREATE INDEX IF NOT EXISTS stacks_repo ON change_stacks (repo_id)',
     ],
   },
+  {
+    version: 10,
+    name: 'read_findings',
+    // 읽은 것 추적 (ADR-0020 티어 C). **finding id 로 건다** — 라인 번호가
+    // 아니라서 주변 편집으로 흔들리지 않는다.
+    up: [
+      `CREATE TABLE IF NOT EXISTS read_findings (
+        finding_id TEXT PRIMARY KEY,
+        repo_id TEXT NOT NULL,
+        read_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS read_repo ON read_findings (repo_id)',
+    ],
+  },
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)?.version ?? 0

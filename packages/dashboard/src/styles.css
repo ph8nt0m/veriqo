@@ -1378,3 +1378,54 @@ button {
   padding-top: var(--s2);
   border-top: 1px solid var(--border);
 }
+
+/* split diff (ADR-0020 티어 B) */
+.split-diff {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+}
+
+.split-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1px;
+}
+
+.split-cell {
+  padding: 0 var(--s2);
+  white-space: pre;
+  overflow-x: auto;
+  min-height: 1.4em;
+}
+
+/* 빈 칸은 배경으로 구분한다 — 없는 줄과 빈 줄은 다르다 */
+.split-cell.blank {
+  background: var(--muted);
+  opacity: 0.4;
+}
+
+.split-cell.del {
+  background: color-mix(in oklab, var(--bad) 12%, transparent);
+}
+
+.split-cell.add {
+  background: color-mix(in oklab, var(--ok) 12%, transparent);
+}
+
+.blame {
+  color: var(--fg-dim);
+  font-size: var(--t-meta);
+}
+
+.read-toggle {
+  margin: var(--s2) 0;
+}
+
+.snapshots {
+  display: flex;
+  gap: var(--s1);
+  align-items: center;
+  flex-wrap: wrap;
+  margin: var(--s2) 0;
+}

@@ -33,6 +33,7 @@ import {
   insideRepo,
   omitNullish,
   PURGE_CONFIRM,
+  parseBlame,
   prUrlOf,
   startDaemon,
 } from './server.js'
@@ -1112,5 +1113,44 @@ describe('PR URL', () => {
 
   it('github 가 아니면 만들지 않는다', () => {
     expect(prUrlOf('gitlab.com/acme/app', 7)).toBeUndefined()
+  })
+})
+
+describe('blame 파싱', () => {
+  const porcelain = [
+    'a'.repeat(40) + ' 1 12 1',
+    'author Dongjun',
+    'author-time 1700000000',
+    'summary 세션 검증 추가',
+    '\tconst x = 1',
+    'b'.repeat(40) + ' 2 13 1',
+    'author Someone Else',
+    'author-time 1700000100',
+    '\tconst y = 2',
+  ].join('\n')
+
+  it('줄마다 커밋·작성자·시각을 붙인다', () => {
+    const r = parseBlame(porcelain)
+    expect(r).toHaveLength(2)
+    expect(r[0]).toMatchObject({ line: 12, author: 'Dongjun', at: 1700000000 })
+    expect(r[0]?.text).toBe('const x = 1')
+  })
+
+  it('헤더를 내용으로 세지 않는다 — 커밋 메타가 코드처럼 보이면 안 된다', () => {
+    const texts = parseBlame(porcelain).map((l) => l.text)
+    expect(texts.some((t) => t.startsWith('author'))).toBe(false)
+    expect(texts.some((t) => t.startsWith('summary'))).toBe(false)
+  })
+
+  it('두 번째 줄의 작성자가 섞이지 않는다', () => {
+    expect(parseBlame(porcelain)[1]?.author).toBe('Someone Else')
+  })
+
+  it('빈 입력은 빈 배열이다', () => {
+    expect(parseBlame('')).toEqual([])
+  })
+
+  it('탭 줄이 없으면 아무것도 만들지 않는다 — 불완전한 블록을 지어내지 않는다', () => {
+    expect(parseBlame('a'.repeat(40) + ' 1 1 1\nauthor X')).toEqual([])
   })
 })

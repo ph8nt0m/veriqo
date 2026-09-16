@@ -17,11 +17,22 @@ export function Detail({
   onClose,
   onDismiss,
   dismissing,
+  split,
+  read,
+  onRead,
+  blame,
 }: {
   finding: ViewableFinding
   onClose: () => void
   onDismiss: () => void
   dismissing: boolean
+  /** unified / split. `u` 키가 바꾼다 */
+  split?: boolean
+  /** 이미 읽었나. **무시와 다르다** */
+  read?: boolean
+  onRead?: (read: boolean) => void
+  /** 이 줄을 누가 바꿨나. 없으면 표시하지 않는다 — 지어내지 않는다 */
+  blame?: { author: string; sha: string } | undefined
 }): JSX.Element {
   const lines =
     finding.lineStart === finding.lineEnd
@@ -39,7 +50,27 @@ export function Detail({
 
       <div className="detail-loc mono">
         {finding.file}:{lines}
+        {/* **blame 은 있을 때만 보여준다.** 커밋 안 된 줄에는 없고,
+            없는 것을 "알 수 없음"으로 채우면 줄마다 쓸모없는 칸이 생긴다 */}
+        {blame !== undefined && (
+          <span className="blame">
+            {' '}
+            · {blame.author} ({blame.sha.slice(0, 7)})
+          </span>
+        )}
       </div>
+
+      {onRead !== undefined && (
+        <label className="toggle read-toggle">
+          <input
+            type="checkbox"
+            checked={read === true}
+            onChange={(e) => onRead(e.currentTarget.checked)}
+          />
+          {/* 읽음은 무시가 아니다. 라벨이 그것을 말해야 한다 */}
+          <span className="layer-meta">읽음 표시 (무시와 다르다 — 지적은 그대로 남는다)</span>
+        </label>
+      )}
 
       <div className="finding-tags" style={{ justifyContent: 'flex-start' }}>
         <SeverityText severity={finding.severity} />
@@ -84,7 +115,7 @@ export function Detail({
       {finding.suggestedPatch !== undefined && finding.suggestedPatch !== '' && (
         <div className="field">
           <div className="field-label">제안 패치</div>
-          <Diff patch={finding.suggestedPatch} />
+          <Diff patch={finding.suggestedPatch} {...(split === true ? { split: true } : {})} />
         </div>
       )}
 
@@ -158,7 +189,10 @@ export function Detail({
  * `---`·`+++` 헤더를 추가·삭제로 착각하지 않도록 **헤더를 먼저 걸러낸다** —
  * 순서를 뒤집으면 모든 패치의 첫 두 줄이 초록·빨강으로 칠해진다.
  */
-export function Diff({ patch }: { patch: string }): JSX.Element {
+export function Diff({ patch, split }: { patch: string; split?: boolean }): JSX.Element {
+  // **split 은 unified 를 두 칸에 나누는 것이 아니다.** 삭제와 추가를 짝지어
+  // 같은 행에 둬야 바뀐 줄을 좌우로 비교할 수 있다.
+  if (split === true) return <SplitDiff patch={patch} />
   // 줄 내용은 중복될 수 있다. **문자 오프셋**을 키로 쓴다 — 인덱스와 달리
   // 패치 안에서 유일하고, 목록이 재배열되지 않으므로 안정적이다.
   let offset = 0
@@ -177,6 +211,81 @@ export function Diff({ patch }: { patch: string }): JSX.Element {
       ))}
     </pre>
   )
+}
+
+/**
+ * split 뷰.
+ *
+ * `suggestedPatch` 는 문자열이라 hunk 구조가 없다. 여기서는 **연속한 삭제·추가
+ * 블록을 짝지어** 행을 만든다 — `core` 의 `splitRows` 와 같은 규칙이지만
+ * 입력이 텍스트다.
+ */
+export function SplitDiff({ patch }: { patch: string }): JSX.Element {
+  const rows = splitPatchLines(patch)
+  return (
+    <div className="code diff split-diff">
+      {rows.map((r) => (
+        <div className="split-row" key={r.key}>
+          <span className={`split-cell ${r.left === undefined ? 'blank' : 'del'}`}>
+            {r.left ?? ''}
+          </span>
+          <span className={`split-cell ${r.right === undefined ? 'blank' : 'add'}`}>
+            {r.right ?? ''}
+          </span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+export type SplitLine = { key: string; left?: string; right?: string }
+
+/**
+ * 패치 텍스트를 좌우 행으로.
+ *
+ * 컨텍스트 줄은 **양쪽에 같이** 둔다. 한쪽에만 두면 좌우 줄 수가 어긋나
+ * 아래 내용이 전부 밀린다.
+ */
+export function splitPatchLines(patch: string): SplitLine[] {
+  const out: SplitLine[] = []
+  let dels: string[] = []
+  let adds: string[] = []
+  let offset = 0
+
+  const flush = (): void => {
+    const n = Math.max(dels.length, adds.length)
+    for (let i = 0; i < n; i += 1) {
+      out.push({
+        key: `p${offset}-${i}`,
+        ...(dels[i] !== undefined ? { left: dels[i] } : {}),
+        ...(adds[i] !== undefined ? { right: adds[i] } : {}),
+      })
+    }
+    dels = []
+    adds = []
+  }
+
+  for (const line of patch.split('\n')) {
+    offset += line.length + 1
+    if (line.startsWith('+++') || line.startsWith('---')) continue
+    if (line.startsWith('@@')) {
+      flush()
+      out.push({ key: `h${offset}`, left: line, right: line })
+      continue
+    }
+    if (line.startsWith('-')) {
+      dels.push(line)
+      continue
+    }
+    if (line.startsWith('+')) {
+      adds.push(line)
+      continue
+    }
+    flush()
+    out.push({ key: `c${offset}`, left: line, right: line })
+  }
+  flush()
+  return out
 }
 
 export function diffClass(line: string): string {
