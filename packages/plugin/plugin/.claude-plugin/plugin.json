@@ -1,0 +1,5 @@
+{
+  "name": "veriqo",
+  "description": "로컬에서 도는 AI 코드 리뷰. 현재 변경이나 PR 을 리뷰한다.",
+  "version": "0.1.0"
+}

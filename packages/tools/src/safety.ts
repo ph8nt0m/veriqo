@@ -166,6 +166,28 @@ export function checkEslintConfig(source: string): SafetyVerdict {
   return ok
 }
 
+/**
+ * ast-grep 설정 (`sgconfig.yml`).
+ *
+ * **룰 디렉터리는 YAML 이고 실행 코드가 아니다** — 그래서 ESLint 처럼 위험하지
+ * 않다. 다만 두 가지는 거부한다:
+ * - `packages:` — 원격 룰 패키지를 끌어온다. 리포 밖 내용을 검사할 수 없다
+ * - 리포 밖을 가리키는 `ruleDirs` — 우리가 읽지 않은 룰이 돈다
+ */
+export function checkAstGrepConfig(source: string): SafetyVerdict {
+  if (/^\s*packages\s*:/m.test(source)) {
+    return deny('ast-grep 설정에 `packages` 가 있다 — 원격 룰을 검사할 수 없어 건너뛴다')
+  }
+  const dirs = [...source.matchAll(/^\s*-\s*(.+)$/gm)]
+    .map((m) => (m[1] ?? '').trim().replace(/^["']|["']$/g, ''))
+    .filter((d) => d !== '')
+  const outside = dirs.filter((d) => d.startsWith('/') || d.startsWith('~') || d.includes('..'))
+  if (outside.length > 0) {
+    return deny(`ast-grep 룰 디렉터리가 리포 밖을 가리킨다: ${outside.join(', ')} — 건너뛴다`)
+  }
+  return ok
+}
+
 export function checkRubocopConfig(source: string): SafetyVerdict {
   // 다른 파일·gem 을 상속하면 그 내용이 리포 밖에서 온다 — 검사할 수 없다.
   if (/^\s*inherit_from\s*:/m.test(source)) {

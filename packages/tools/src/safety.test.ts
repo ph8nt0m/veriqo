@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { toolById } from './registry.js'
 import {
+  checkAstGrepConfig,
   checkBiomeConfig,
   checkEslintConfig,
   checkGolangciConfig,
@@ -217,5 +219,46 @@ describe('버전 비교', () => {
 
   it('숫자가 아닌 조각을 0 으로 본다', () => {
     expect(compareVersions('1.x.0', '1.0.0')).toBe(0)
+  })
+})
+
+describe('ast-grep 설정', () => {
+  it('룰 디렉터리만 있으면 안전하다 — YAML 이지 실행 코드가 아니다', () => {
+    expect(checkAstGrepConfig('ruleDirs:\n  - rules\n  - ./more-rules').safe).toBe(true)
+  })
+
+  it('원격 패키지를 거부한다 — 리포 밖 내용을 검사할 수 없다', () => {
+    const v = checkAstGrepConfig('packages:\n  - org/rules@1.0.0')
+    expect(v.safe).toBe(false)
+    expect(v.safe === false && v.reason).toContain('원격 룰')
+  })
+
+  it('리포 밖 절대 경로를 거부한다', () => {
+    const v = checkAstGrepConfig('ruleDirs:\n  - /etc/rules')
+    expect(v.safe).toBe(false)
+    expect(v.safe === false && v.reason).toContain('리포 밖')
+  })
+
+  it('상위 탈출을 거부한다', () => {
+    expect(checkAstGrepConfig('ruleDirs:\n  - ../../shared/rules').safe).toBe(false)
+  })
+
+  it('홈 경로를 거부한다', () => {
+    expect(checkAstGrepConfig('ruleDirs:\n  - ~/rules').safe).toBe(false)
+  })
+
+  it('빈 설정은 안전하다', () => {
+    expect(checkAstGrepConfig('').safe).toBe(true)
+  })
+})
+
+describe('ast-grep 실행 조건', () => {
+  it('룰이 없으면 아예 돌리지 않는다 — 기본 룰 셋이 없는 도구다', () => {
+    const spec = toolById('ast-grep')
+    expect(spec?.requiredProjectFiles).toContain('sgconfig.yml')
+  })
+
+  it('레지스트리에 있다', () => {
+    expect(toolById('ast-grep')?.displayName).toBe('ast-grep')
   })
 })

@@ -31,6 +31,15 @@ export {
   type StackPromptInput,
 } from './prompt.js'
 export {
+  decideRecovery,
+  keepOnFailure,
+  RECOVERY_ACTIONS,
+  RECOVERY_LABEL,
+  type RecoveryAction,
+  type RecoveryDecision,
+  type RecoveryInput,
+} from './recovery.js'
+export {
   type ArchEdge,
   type ArchitectureImpact,
   architectureImpact,

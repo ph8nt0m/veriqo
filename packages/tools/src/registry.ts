@@ -1,4 +1,5 @@
 import {
+  checkAstGrepConfig,
   checkBiomeConfig,
   checkEslintConfig,
   checkGolangciConfig,
@@ -220,6 +221,44 @@ export const TOOLS: readonly ToolSpec[] = [
     },
   },
   {
+    id: 'ast-grep',
+    displayName: 'ast-grep',
+    // 18+ 언어를 지원하지만, 우리는 **룰이 정한 언어만** 돈다. 확장자 목록은
+    // "이 파일들이 바뀌면 후보에 넣는다"는 뜻이지 전부 검사한다는 뜻이 아니다.
+    extensions: [
+      '.js',
+      '.jsx',
+      '.mjs',
+      '.cjs',
+      '.ts',
+      '.tsx',
+      '.mts',
+      '.cts',
+      '.py',
+      '.go',
+      '.rb',
+      '.rs',
+      '.java',
+      '.kt',
+      '.c',
+      '.cc',
+      '.cpp',
+      '.h',
+      '.hpp',
+      '.cs',
+      '.php',
+      '.swift',
+      '.scala',
+      '.lua',
+      '.ex',
+      '.exs',
+    ],
+    configFiles: ['sgconfig.yml', 'sgconfig.yaml'],
+    // **룰이 없으면 돌리지 않는다.** 기본 룰 셋이 없는 도구다.
+    requiredProjectFiles: ['sgconfig.yml', 'sgconfig.yaml'],
+    checkConfig: checkAstGrepConfig,
+  },
+  {
     id: 'opengrep',
     displayName: 'OpenGrep',
     extensions: [
@@ -260,6 +299,13 @@ const FILENAME_RULES: ReadonlyArray<{ toolId: string; test: (name: string) => bo
   },
 ]
 
+/**
+ * ast-grep 은 **룰이 있을 때만** 돈다.
+ *
+ * 기본 룰 셋이 없는 도구라, 설정 없이 돌리면 아무것도 안 나오고 시간만 쓴다.
+ * `configFiles` 가 아니라 `requiredProjectFiles` 로 거는 이유가 그것이다 —
+ * 설정이 **없으면 실행 자체를 건너뛴다.**
+ */
 export function toolById(id: string): ToolSpec | undefined {
   return TOOLS.find((t) => t.id === id)
 }

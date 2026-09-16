@@ -2,6 +2,7 @@ import type { FileDiff, Finding } from '@veriqo/core'
 import { describe, expect, it } from 'vitest'
 import { buildStack } from './build.js'
 import { anchorFindings, isComplete, originLabel } from './model.js'
+import { decideRecovery, keepOnFailure } from './recovery.js'
 import { architectureImpact, blastRadius, findCycles, overview } from './views.js'
 
 /** 라인 1..n 이 바뀐 파일 */
@@ -357,5 +358,69 @@ describe('보여주지 못한 파일', () => {
     const titles = s.layers.map((l) => l.title)
     expect(titles).toContain('보여주지 못한 변경')
     expect(titles).toContain('기타 변경')
+  })
+})
+
+describe('복구 액션', () => {
+  const base = { runStatus: 'success' as const, hasSummary: true }
+  const good = build(raw([layer()]))
+
+  it('자료가 다 있으면 할 일이 없다', () => {
+    expect(decideRecovery({ ...base, stack: good }).action).toBe('none')
+  })
+
+  it('요약만 없으면 요약만 다시 만든다 — 스냅샷을 유지한다', () => {
+    const d = decideRecovery({ ...base, hasSummary: false, stack: good })
+    expect(d.action).toBe('summary_only')
+    expect(d.why).toContain('스냅샷을 유지')
+  })
+
+  it('합성 스택이면 레이어만 다시 만든다 — findings 는 정상이다', () => {
+    const d = decideRecovery({ ...base, stack: build({ nope: true }) })
+    expect(d.action).toBe('stack_only')
+    expect(d.why).toContain('findings 는 정상')
+  })
+
+  it('레이어가 없으면 레이어만 만든다', () => {
+    expect(decideRecovery({ ...base, stack: undefined }).action).toBe('stack_only')
+  })
+
+  it('런이 실패했으면 전체 재리뷰다 — 좁은 복구로 못 고친다', () => {
+    for (const s of ['error', 'cancelled', 'rate_limited', 'skipped'] as const) {
+      const d = decideRecovery({ runStatus: s, hasSummary: false })
+      expect(d.action, s).toBe('full_review')
+    }
+  })
+
+  it('돌고 있으면 큐에 넣지 않는다', () => {
+    const d = decideRecovery({ ...base, runStatus: 'running' })
+    expect(d.queueable).toBe(false)
+  })
+
+  it('이미 진행 중이면 두 번째를 큐에 넣지 않는다 — 나중 것이 앞 결과를 덮는다', () => {
+    const d = decideRecovery({ ...base, hasSummary: false, inFlight: true })
+    expect(d.action).toBe('none')
+    expect(d.queueable).toBe(false)
+    expect(d.why).toContain('진행 중')
+  })
+
+  it('가장 좁은 것을 고른다 — 요약이 없어도 합성 스택이 먼저다', () => {
+    // 둘 다 문제면 레이어 쪽이 더 근본이다. 요약은 레이어를 읽어 만든다.
+    const d = decideRecovery({ ...base, hasSummary: false, stack: build({ nope: true }) })
+    expect(d.action).toBe('stack_only')
+  })
+})
+
+describe('실패 시 보존', () => {
+  it('재생성이 실패하면 이전 자료를 유지한다 — 화면이 비면 원래 있던 것까지 잃는다', () => {
+    expect(keepOnFailure('예전 요약', undefined)).toBe('예전 요약')
+  })
+
+  it('성공하면 새 것을 쓴다', () => {
+    expect(keepOnFailure('예전', '새것')).toBe('새것')
+  })
+
+  it('둘 다 없으면 undefined 다', () => {
+    expect(keepOnFailure(undefined, undefined)).toBeUndefined()
   })
 })

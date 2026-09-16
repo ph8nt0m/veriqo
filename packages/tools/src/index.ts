@@ -68,6 +68,7 @@ export {
   toolById,
 } from './registry.js'
 export {
+  checkAstGrepConfig,
   checkBiomeConfig,
   checkEslintConfig,
   checkGolangciConfig,
