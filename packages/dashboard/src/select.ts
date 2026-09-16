@@ -48,6 +48,30 @@ export function move(
   return ids[next]
 }
 
+/**
+ * 파일 이동 (`L` / `H`). **"전체"가 첫 파일 앞에 있다.**
+ *
+ * `move` 와 달리 `undefined` 가 값이다 — 경로 필터를 풀었다는 뜻이고,
+ * 인덱스 -1 에 해당한다. 끝에서 멈추기만 하면 `L` 은 되돌릴 수 없는 문이
+ * 된다: 한 번 누르면 중앙이 파일 하나로 좁혀지고 전부 보려면 새로고침밖에
+ * 없다.
+ *
+ * 마지막 파일에서 `L` 을 더 누르면 **그 자리에 머문다** — 순환하면 목록 끝에
+ * 닿았다는 것을 알 수 없다.
+ */
+export function stepFile(
+  paths: readonly string[],
+  current: string | undefined,
+  delta: number,
+): string | undefined {
+  // 고른 파일이 필터로 사라졌으면 "전체"에 있는 것으로 친다.
+  const at = current === undefined ? -1 : paths.indexOf(current)
+  const next = (at < 0 ? -1 : at) + delta
+  if (next < 0) return undefined
+  if (next >= paths.length) return current
+  return paths[next]
+}
+
 export type KeyAction =
   | { kind: 'next' }
   | { kind: 'prev' }

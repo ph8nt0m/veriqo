@@ -6,6 +6,12 @@
  *
  * `primary view 전환에는 단축키도 팔레트 항목도 없다` — 좌측 레일의 역할이다.
  * 여기에 넣지 않는 것이 의도다.
+ *
+ * **여기 있는 키는 전부 실제로 무언가를 한다.** `c`(코멘트)와 `⇧J`/`⇧K`(리뷰
+ * 컨텍스트 순회)는 CodeRabbit 의 컴포저와 Summaries/Comments 탭을 옮겨 적은
+ * 것이었는데, 우리 화면에는 그 둘이 없어서 눌러도 아무 일이 없었다. 팔레트는
+ * 단축키 레퍼런스를 겸하므로 **없는 기능을 목록에 남겨 두면 그 자체가
+ * 거짓말이다** — 화면이 생기면 그때 다시 넣는다.
  */
 
 export type Command =
@@ -19,9 +25,6 @@ export type Command =
   | 'prevLayer'
   | 'nextFile'
   | 'prevFile'
-  | 'nextContext'
-  | 'prevContext'
-  | 'comment'
   | 'filesTab'
   | 'diagramsTab'
   | 'toggleUnified'
@@ -50,11 +53,8 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: 'prevLayer', keys: 'K', label: '이전 레이어', inPalette: true },
   { id: 'nextFile', keys: 'L', label: '다음 파일', inPalette: true },
   { id: 'prevFile', keys: 'H', label: '이전 파일', inPalette: true },
-  { id: 'nextContext', keys: '⇧J', label: '리뷰 컨텍스트 다음 항목', inPalette: true },
-  { id: 'prevContext', keys: '⇧K', label: '리뷰 컨텍스트 이전 항목', inPalette: true },
-  { id: 'comment', keys: 'c', label: '현재 항목에 코멘트', inPalette: true },
-  { id: 'filesTab', keys: 'f', label: 'Files 탭', inPalette: true },
-  { id: 'diagramsTab', keys: 'd', label: 'Diagrams 탭', inPalette: true },
+  { id: 'filesTab', keys: 'f', label: '변경 파일 보기', inPalette: true },
+  { id: 'diagramsTab', keys: 'd', label: 'Architecture 다이어그램 보기', inPalette: true },
   { id: 'toggleUnified', keys: 'u', label: 'unified / split 전환', inPalette: true },
   { id: 'toggleLeftRail', keys: '[', label: '좌측 레일 접기', inPalette: true },
   { id: 'toggleRightPanel', keys: ']', label: '우측 패널 토글', inPalette: true },
@@ -117,8 +117,6 @@ export function resolveKey(e: KeyInput): Command | undefined {
       return 'open'
     case 'Escape':
       return 'close'
-    case 'c':
-      return 'comment'
     case 'f':
       return 'filesTab'
     case 'd':
@@ -144,20 +142,6 @@ export function resolveKey(e: KeyInput): Command | undefined {
     default:
       return undefined
   }
-}
-
-/**
- * `⇧J` / `⇧K` 는 리뷰 컨텍스트 패널을 순회한다.
- *
- * 브라우저는 `Shift+j` 를 `key: 'J'` 로 준다 — 그래서 `resolveKey` 는 이 둘을
- * 레이어 이동으로 읽는다. **컨텍스트 패널이 열려 있을 때만** 뜻이 바뀌므로
- * 판정을 분리한다: 상태를 모르는 순수 함수가 둘 중 하나를 고를 수는 없다.
- */
-export function contextualize(cmd: Command, panelOpen: boolean): Command {
-  if (!panelOpen) return cmd
-  if (cmd === 'nextLayer') return 'nextContext'
-  if (cmd === 'prevLayer') return 'prevContext'
-  return cmd
 }
 
 export type PaletteItem = { id: Command; keys: string; label: string }

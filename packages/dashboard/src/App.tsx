@@ -21,13 +21,14 @@ import { Stack } from './components/Stack'
 import { Triage } from './components/Triage'
 import { type Command, resolveKey } from './keys'
 import { parseHash, type Route, sameRoute, toHash } from './route'
-import { flatten, move } from './select'
+import { flatten, move, stepFile } from './select'
 import type {
   ConfigResponse,
   LearningFilter,
   LearningsResponse,
   OrgsResponse,
   PeekResult,
+  PrimaryView,
   RepoEntry,
   ReviewDetail,
   ReviewDiff,
@@ -74,6 +75,14 @@ export function App(): JSX.Element {
   const [blame, setBlame] = useState<{ author: string; sha: string } | undefined>(undefined)
   const [stack, setStack] = useState<StackResponse | undefined>(undefined)
   const [showStack, setShowStack] = useState(false)
+  /**
+   * Change Stack 의 뷰·레이어를 **여기서** 들고 있다.
+   *
+   * 스택 안에 두면 `J`/`K`/`d` 가 그 상태에 닿을 수 없어서 눌러도 아무 일이
+   * 없었다 — 팔레트에는 넷 다 적혀 있는데.
+   */
+  const [stackView, setStackView] = useState<PrimaryView>('overview')
+  const [stackLayer, setStackLayer] = useState(1)
   /**
    * 변경(diff) 뷰.
    *
@@ -277,13 +286,24 @@ export function App(): JSX.Element {
   // 키보드. 선택 이동은 j/k, 상세는 ⏎, 닫기는 esc.
   const routeRef = useRef(route)
   routeRef.current = route
-  // 키 핸들러가 최신 값을 봐야 한다. 의존성에 넣으면 리스너가 매번 다시 붙는다.
-  const detailRef = useRef(detail)
-  detailRef.current = detail
-  const paletteRef = useRef(paletteOpen)
-  paletteRef.current = paletteOpen
-  const searchRef = useRef(searchOpen)
-  searchRef.current = searchOpen
+  // 좌측 레일과 같은 순서여야 한다. `L` 이 레일에서 보이는 다음 줄이 아닌 데로
+  // 뛰면 두 목록이 서로 다른 것을 센다는 뜻이다.
+  const filePaths = useMemo(
+    () => (diff?.available === true ? diff.files.map((f) => f.path) : []),
+    [diff],
+  )
+  /**
+   * 키보드와 팔레트가 **같은 구현을 부른다.**
+   *
+   * 예전에는 둘이 각자 `switch` 를 들고 있어서, 키로는 되는데 팔레트에서
+   * 고르면 아무 일도 없는 명령이 절반이었다 — 팔레트 쪽이 덜 쓰이고, 덜
+   * 쓰이는 쪽이 덜 고쳐진다.
+   *
+   * 구현은 매 렌더 다시 만들어 ref 에 담는다. 리스너는 **한 번만 붙이면서**
+   * 최신 상태를 본다 — 값마다 ref 를 두면 그 목록을 사람이 관리해야 하고,
+   * 새 상태를 참조할 때 ref 를 빼먹으면 키가 옛 값을 보고 움직인다.
+   */
+  const runRef = useRef<(cmd: Command) => void>(() => {})
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       const target = e.target as HTMLElement | null
@@ -300,89 +320,11 @@ export function App(): JSX.Element {
       })
       if (cmd === undefined) return
       e.preventDefault()
-      const cur = routeRef.current
-      switch (cmd) {
-        case 'palette':
-          setPaletteOpen((v) => !v)
-          break
-        case 'toggleUnified':
-          setUnified((v) => !v)
-          break
-        case 'toggleLeftRail':
-          setLeftRail((v) => !v)
-          break
-        case 'toggleRightPanel':
-          setRightPanel((v) => !v)
-          break
-        case 'focusMode':
-          // **양 레일과 컨텍스트를 한 번에 숨긴다.** 개별 토글의 합이 아니라
-          // 별도 상태다 — 포커스를 풀면 원래 배치로 돌아와야 한다.
-          setFocus((v) => !v)
-          break
-        case 'openProvider': {
-          const url = detailRef.current?.prUrl
-          // **없으면 아무 데도 열지 않는다.** 로컬 리뷰에는 PR 이 없다.
-          if (url !== undefined) window.open(url, '_blank', 'noopener')
-          break
-        }
-        case 'search':
-          setSearchOpen(true)
-          break
-        case 'nextLayer':
-        case 'prevLayer':
-        case 'nextFile':
-        case 'prevFile':
-        case 'nextContext':
-        case 'prevContext':
-        case 'comment':
-        case 'filesTab':
-        case 'diagramsTab':
-          // Change Stack 안에서만 뜻이 있다. 스택이 없으면 조용히 넘긴다 —
-          // 아무 일도 안 일어나는 것이 엉뚱한 화면으로 뛰는 것보다 낫다.
-          break
-        case 'next':
-        case 'prev': {
-          const id = move(ids, cur.findingId, cmd === 'next' ? 1 : -1)
-          setRouteAndHash(id === undefined ? cur : { ...cur, findingId: id })
-          break
-        }
-        case 'open': {
-          const id = cur.findingId ?? ids[0]
-          if (id !== undefined) setRouteAndHash({ ...cur, findingId: id })
-          break
-        }
-        case 'close': {
-          // 위에 떠 있는 것부터 닫는다. 아래 것까지 한꺼번에 닫으면 사용자가
-          // 보던 화면이 두 단계 뒤로 간다.
-          if (searchRef.current) {
-            setSearchOpen(false)
-            break
-          }
-          if (paletteRef.current) {
-            setPaletteOpen(false)
-            break
-          }
-          const { findingId: _drop, ...rest } = cur
-          setRouteAndHash(rest)
-          break
-        }
-        case 'refresh': {
-          if (repoId !== undefined) void loadReviews(repoId)
-          if (cur.reviewId !== undefined) {
-            void client.review(cur.reviewId, filter).then(setDetail).catch(fail)
-          }
-          break
-        }
-        case 'clearFilter': {
-          const { severity: _s, hideResolved: _r, hideOutdated: _o, ...rest } = cur
-          setRouteAndHash(rest)
-          break
-        }
-      }
+      runRef.current(cmd)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [ids, setRouteAndHash, repoId, loadReviews, filter, fail])
+  }, [])
 
   // 선택된 행을 보이는 곳으로 끌어온다. j 를 눌렀는데 화면이 안 움직이면
   // 선택이 어디로 갔는지 알 수 없다.
@@ -392,6 +334,14 @@ export function App(): JSX.Element {
       .querySelector(`[data-finding-id="${CSS.escape(route.findingId)}"]`)
       ?.scrollIntoView({ block: 'nearest' })
   }, [route.findingId])
+
+  // `L`/`H` 도 같다 — 레일이 길면 고른 파일이 화면 밖에 있다.
+  useEffect(() => {
+    if (activeFile === undefined) return
+    document
+      .querySelector(`[data-file-path="${CSS.escape(activeFile)}"]`)
+      ?.scrollIntoView({ block: 'nearest' })
+  }, [activeFile])
 
   const repo = repos.find((r) => r.repoId === repoId)
 
@@ -637,21 +587,121 @@ export function App(): JSX.Element {
     [entries, stack, learnings.learnings, reviews],
   )
 
+  /**
+   * 명령 하나의 유일한 구현. 키보드도 팔레트도 여기로 온다.
+   *
+   * **`default` 가 `never` 를 받는다.** `Command` 에 항목을 더하고 여기 case 를
+   * 빼먹으면 컴파일이 깨진다 — 팔레트에 적혀 있는데 눌러도 아무 일이 없는
+   * 명령이 다시 생기지 않게 하는 장치다.
+   */
   const runCommand = (cmd: Command): void => {
-    if (cmd === 'search') setSearchOpen(true)
-    if (cmd === 'toggleUnified') setUnified((v) => !v)
-    if (cmd === 'toggleLeftRail') setLeftRail((v) => !v)
-    if (cmd === 'toggleRightPanel') setRightPanel((v) => !v)
-    if (cmd === 'focusMode') setFocus((v) => !v)
-    if (cmd === 'refresh' && repoId !== undefined) void loadReviews(repoId)
-    if (cmd === 'clearFilter') {
-      const { severity: _s, hideResolved: _r, hideOutdated: _o, ...rest } = routeRef.current
-      setRouteAndHash(rest)
-    }
-    if (cmd === 'openProvider' && detail?.prUrl !== undefined) {
-      window.open(detail.prUrl, '_blank', 'noopener')
+    const cur = routeRef.current
+    switch (cmd) {
+      case 'palette':
+        setPaletteOpen((v) => !v)
+        break
+      case 'search':
+        setSearchOpen(true)
+        break
+      case 'toggleUnified':
+        setUnified((v) => !v)
+        break
+      case 'toggleLeftRail':
+        setLeftRail((v) => !v)
+        break
+      case 'toggleRightPanel':
+        setRightPanel((v) => !v)
+        break
+      case 'focusMode':
+        // **양 레일과 컨텍스트를 한 번에 숨긴다.** 개별 토글의 합이 아니라
+        // 별도 상태다 — 포커스를 풀면 원래 배치로 돌아와야 한다.
+        setFocus((v) => !v)
+        break
+      case 'openProvider':
+        // **없으면 아무 데도 열지 않는다.** 로컬 리뷰에는 PR 이 없다.
+        if (detail?.prUrl !== undefined) window.open(detail.prUrl, '_blank', 'noopener')
+        break
+      case 'nextLayer':
+      case 'prevLayer': {
+        // 스택이 없으면 조용히 넘긴다 — 아무 일도 안 일어나는 것이 엉뚱한
+        // 화면으로 뛰는 것보다 낫다.
+        const layers = stack?.stack.layers
+        if (layers === undefined || layers.length === 0) break
+        // **번호가 1..n 이라고 가정하지 않는다.** 레이어가 합쳐지거나 빠지면
+        // 번호에 구멍이 생기고 `번호 + 1` 은 없는 레이어를 가리킨다.
+        const at = layers.findIndex((l) => l.number === stackLayer)
+        const i = Math.max(
+          0,
+          Math.min(layers.length - 1, (at < 0 ? 0 : at) + (cmd === 'nextLayer' ? 1 : -1)),
+        )
+        const picked = layers[i]
+        if (picked === undefined) break
+        setStackLayer(picked.number)
+        // 골랐으면 **보여 준다.** 접힌 패널 안에서 선택만 움직이면 키를 눌러도
+        // 화면이 그대로다.
+        setStackView('layer')
+        setShowStack(true)
+        break
+      }
+      case 'nextFile':
+      case 'prevFile': {
+        setActiveFile(stepFile(filePaths, activeFile, cmd === 'nextFile' ? 1 : -1))
+        break
+      }
+      case 'filesTab':
+        // 중앙을 변경(diff)으로 되돌린다. 스택은 그 위를 덮는 패널이다.
+        setShowStack(false)
+        break
+      case 'diagramsTab':
+        if (stack === undefined) break
+        setStackView('architecture')
+        setShowStack(true)
+        break
+      case 'next':
+      case 'prev': {
+        const id = move(ids, cur.findingId, cmd === 'next' ? 1 : -1)
+        setRouteAndHash(id === undefined ? cur : { ...cur, findingId: id })
+        break
+      }
+      case 'open': {
+        const id = cur.findingId ?? ids[0]
+        if (id !== undefined) setRouteAndHash({ ...cur, findingId: id })
+        break
+      }
+      case 'close': {
+        // 위에 떠 있는 것부터 닫는다. 아래 것까지 한꺼번에 닫으면 사용자가
+        // 보던 화면이 두 단계 뒤로 간다.
+        if (searchOpen) {
+          setSearchOpen(false)
+          break
+        }
+        if (paletteOpen) {
+          setPaletteOpen(false)
+          break
+        }
+        const { findingId: _drop, ...rest } = cur
+        setRouteAndHash(rest)
+        break
+      }
+      case 'refresh': {
+        if (repoId !== undefined) void loadReviews(repoId)
+        if (cur.reviewId !== undefined) {
+          void client.review(cur.reviewId, filter).then(setDetail).catch(fail)
+        }
+        break
+      }
+      case 'clearFilter': {
+        const { severity: _s, hideResolved: _r, hideOutdated: _o, ...rest } = cur
+        setRouteAndHash(rest)
+        break
+      }
+      default: {
+        const unhandled: never = cmd
+        throw new Error(`처리하지 않은 명령: ${String(unhandled)}`)
+      }
     }
   }
+  runRef.current = runCommand
 
   return (
     <div className={`app${focus ? ' focus' : ''}${unified ? '' : ' split'}`}>
@@ -758,24 +808,39 @@ export function App(): JSX.Element {
           ) : (
             <>
               <Banner status={detail.status} statusDetail={detail.statusDetail} />
-              <Readiness readiness={detail.readiness} />
-              {stack !== undefined && (
-                <>
-                  <div className="stack-toggle">
-                    <button
-                      type="button"
-                      className="chip"
-                      aria-pressed={showStack}
-                      onClick={() => setShowStack((v) => !v)}
-                    >
-                      Change Stack · 레이어 {stack.stack.layers.length}
-                      {stack.origin !== 'generated' ? ' ⚠️' : ''}
-                    </button>
-                  </div>
-                  {showStack && (
-                    <Stack data={stack} snapshots={snapshots} onSnapshot={setSnapshotId} />
-                  )}
-                </>
+              {/* 리뷰가 바뀌면 판정 카드를 다시 만든다 — 접힘 상태는 그 판정에
+                  딸린 것이고, blocked 를 보다 ready 로 넘어갔는데 펼침이
+                  남아 있으면 없는 근거를 펼쳐 놓고 있는 셈이다 */}
+              <Readiness
+                key={detail.id}
+                readiness={detail.readiness}
+                {...(stack !== undefined
+                  ? {
+                      trailing: (
+                        <button
+                          type="button"
+                          className="chip stack-toggle"
+                          aria-pressed={showStack}
+                          title={`Change Stack · 레이어 ${stack.stack.layers.length}개`}
+                          onClick={() => setShowStack((v) => !v)}
+                        >
+                          스택 L{stack.stack.layers.length}
+                          {stack.origin !== 'generated' ? ' ⚠️' : ''}
+                        </button>
+                      ),
+                    }
+                  : {})}
+              />
+              {stack !== undefined && showStack && (
+                <Stack
+                  data={stack}
+                  snapshots={snapshots}
+                  onSnapshot={setSnapshotId}
+                  view={stackView}
+                  layerNo={stackLayer}
+                  onView={setStackView}
+                  onLayer={setStackLayer}
+                />
               )}
               <Changes
                 diff={diff}

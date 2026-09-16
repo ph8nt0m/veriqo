@@ -24,14 +24,39 @@ export function Stack({
   data,
   snapshots,
   onSnapshot,
+  view: viewProp,
+  layerNo: layerProp,
+  onView,
+  onLayer,
 }: {
   data: StackResponse
   /** 최근 스냅샷. **최대 25개** — 그 이상은 앵커가 이미 옮겨졌다 */
   snapshots?: readonly SnapshotEntry[]
   onSnapshot?: (snapshotId: string) => void
+  /**
+   * 바깥에서 뷰·레이어를 몰 수 있다 (`J`/`K`/`d` 단축키).
+   *
+   * 주지 않으면 **자기 상태로 돈다** — 스택만 떼어 놓고 보는 테스트가
+   * 전체 앱 상태를 흉내 내지 않아도 된다. 주면 둘 다 갱신하므로 제어를
+   * 뺐다 붙였다 해도 값이 갈라지지 않는다.
+   */
+  view?: PrimaryView
+  layerNo?: number
+  onView?: (view: PrimaryView) => void
+  onLayer?: (layerNo: number) => void
 }): JSX.Element {
-  const [view, setView] = useState<PrimaryView>('overview')
-  const [layerNo, setLayerNo] = useState(1)
+  const [ownView, setOwnView] = useState<PrimaryView>('overview')
+  const [ownLayerNo, setOwnLayerNo] = useState(1)
+  const view = viewProp ?? ownView
+  const layerNo = layerProp ?? ownLayerNo
+  const setView = (v: PrimaryView): void => {
+    setOwnView(v)
+    onView?.(v)
+  }
+  const setLayerNo = (n: number): void => {
+    setOwnLayerNo(n)
+    onLayer?.(n)
+  }
   const layer = data.stack.layers.find((l) => l.number === layerNo) ?? data.stack.layers[0]
 
   return (

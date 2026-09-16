@@ -20,7 +20,8 @@ export function Files({
   diff?: ReviewDiff | undefined
   findings: readonly ViewableFinding[]
   selected?: string | undefined
-  onSelect: (path: string) => void
+  /** `undefined` 는 **"전체"** 다 — 경로 필터를 푼다 */
+  onSelect: (path: string | undefined) => void
 }): JSX.Element {
   const files = diff?.available === true ? diff.files : []
   return (
@@ -35,13 +36,31 @@ export function Files({
         <div className="more rail-note">경로 필터를 지나고 남은 파일이 없다</div>
       ) : (
         <ul className="file-list">
+          {/* **필터를 푸는 길을 늘 열어 둔다.** 하나를 고르면 중앙이 그 파일로
+              좁혀지는데, 돌아갈 데가 없으면 새로고침이 유일한 방법이 된다 */}
+          <li>
+            <button
+              type="button"
+              className="file-item"
+              aria-current={selected === undefined}
+              onClick={() => onSelect(undefined)}
+            >
+              <span className="file-item-path">모든 파일</span>
+              <span className="file-item-meta">
+                <span className="file-item-count">{files.length}</span>
+              </span>
+            </button>
+          </li>
           {files.map((f) => (
             <li key={f.path}>
               <button
                 type="button"
                 className="file-item"
+                // `L`/`H` 로 옮긴 파일을 레일에서 보이게 끌어오는 데 쓴다.
+                data-file-path={f.path}
                 aria-current={f.path === selected}
-                onClick={() => onSelect(f.path)}
+                // 같은 파일을 다시 누르면 필터가 풀린다 — 마우스에도 돌아갈 길이 있어야 한다
+                onClick={() => onSelect(f.path === selected ? undefined : f.path)}
               >
                 <span className="file-item-path">{shortenPath(f.path)}</span>
                 <FileCounts file={f} findings={findings} />

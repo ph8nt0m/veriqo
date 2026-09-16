@@ -405,8 +405,10 @@ button {
   display: flex;
   align-items: baseline;
   gap: var(--s3);
-  padding: var(--s3);
-  flex-wrap: wrap;
+  padding: var(--s2) var(--s3);
+  /* **줄바꿈하지 않는다.** 판정은 한 줄이어야 코드가 안 밀린다 —
+     긴 rationale 은 `.rationale` 이 잘라 준다 */
+  flex-wrap: nowrap;
 }
 
 .band {
@@ -431,13 +433,42 @@ button {
 
 .rationale {
   color: var(--fg);
-  flex: 1 1 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   /* `<p>` 기본 여백이 밀도 9 의 간격 규칙을 깬다 */
-  margin: var(--s1) 0 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 접힘 상태에서 판정 한 줄의 오른쪽 끝. 줄어들지 않는다 */
+.readiness-more,
+.readiness-top .stack-toggle {
+  flex: 0 0 auto;
+}
+
+.readiness-detail {
+  border-top: 1px solid var(--border);
+  padding-top: var(--s2);
+}
+
+/* 펼치면 자르지 않는다 — 판정의 근거가 말줄임표 뒤에서만 살면 안 된다 */
+.readiness.open .rationale {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+.readiness-detail .conf-note {
+  padding: 0 var(--s3) var(--s2);
+}
+
+.readiness-detail .drivers {
+  border-top: 1px solid var(--border);
 }
 
 .conf-note {
-  flex: 1 1 100%;
   color: var(--fg-muted);
   font-size: var(--t-meta);
   margin: 0;
@@ -1113,8 +1144,9 @@ button {
   margin-bottom: var(--s4);
 }
 
+/* 판정 줄에 얹혀 있다. 칩 하나가 자기 줄을 차지하면 그만큼 코드가 밀린다 */
 .stack-toggle {
-  margin-bottom: var(--s3);
+  flex: 0 0 auto;
 }
 
 .views {

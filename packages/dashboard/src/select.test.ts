@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { flatten, KEY_HINTS, keyAction, move, totalCount } from './select'
+import { flatten, KEY_HINTS, keyAction, move, stepFile, totalCount } from './select'
 import type { Triaged, ViewableFinding } from './types'
 
 const f = (id: string): ViewableFinding =>
@@ -111,5 +111,34 @@ describe('키 동작', () => {
       const real = k === '⏎' ? 'Enter' : k === 'esc' ? 'Escape' : k
       expect(keyAction({ key: real })?.kind, k).toBe(mapped.get(k))
     }
+  })
+})
+
+describe('파일 이동 — "전체"가 첫 파일 앞에 있다', () => {
+  const paths = ['a.ts', 'b.ts', 'c.ts']
+
+  it('전체에서 L 을 누르면 첫 파일이다', () => {
+    expect(stepFile(paths, undefined, 1)).toBe('a.ts')
+  })
+
+  it('첫 파일에서 H 를 누르면 전체로 돌아온다 — 되돌릴 수 없는 문이면 안 된다', () => {
+    expect(stepFile(paths, 'a.ts', -1)).toBeUndefined()
+  })
+
+  it('전체에서 H 를 더 눌러도 전체다', () => {
+    expect(stepFile(paths, undefined, -1)).toBeUndefined()
+  })
+
+  it('마지막 파일에서 L 을 더 누르면 그 자리다 — 순환하면 끝을 알 수 없다', () => {
+    expect(stepFile(paths, 'c.ts', 1)).toBe('c.ts')
+  })
+
+  it('고른 파일이 사라졌으면 전체에 있는 것으로 친다', () => {
+    expect(stepFile(paths, 'zzz.ts', 1)).toBe('a.ts')
+    expect(stepFile(paths, 'zzz.ts', -1)).toBeUndefined()
+  })
+
+  it('파일이 없으면 전체뿐이다', () => {
+    expect(stepFile([], undefined, 1)).toBeUndefined()
   })
 })

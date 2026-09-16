@@ -111,8 +111,31 @@ describe('readiness 렌더', () => {
     const html = renderToStaticMarkup(
       <Readiness readiness={readiness({ band: 'Ready', confidence: 'low' })} />,
     )
-    // low-confidence Ready 를 "괜찮다"로 읽게 두면 안 된다.
-    expect(html).toContain('근거')
+    // low-confidence Ready 를 "괜찮다"로 읽게 두면 안 된다. **전문을 확인한다** —
+    // 토글 버튼에도 "근거"라는 글자가 있어서, 부분 문자열로 보면 카드가 접혀
+    // 주석이 아예 없어도 이 테스트가 통과한다.
+    expect(html).toContain('판단할 근거를 충분히 보지 못했다')
+  })
+
+  it('Ready + high 일 때만 접힌다 — 접기가 나쁜 소식을 덮으면 안 된다', () => {
+    const open = (over: Partial<MergeReadiness>): boolean =>
+      renderToStaticMarkup(<Readiness readiness={readiness(over)} />).includes(
+        'aria-expanded="true"',
+      )
+    expect(open({ band: 'Ready', confidence: 'high' }), 'Ready+high').toBe(false)
+    expect(open({ band: 'Ready', confidence: 'low' }), 'Ready+low').toBe(true)
+    expect(open({ band: 'Ready', confidence: 'medium' }), 'Ready+medium').toBe(true)
+    expect(open({ band: 'Blocked', confidence: 'high' }), 'Blocked+high').toBe(true)
+  })
+
+  it('접혀 있어도 밴드와 rationale 은 보인다 — 판정을 숨기지 않는다', () => {
+    const html = renderToStaticMarkup(
+      <Readiness readiness={readiness({ band: 'Ready', confidence: 'high' })} />,
+    )
+    expect(html).toContain('Ready')
+    expect(html).toContain('머지를 막는다')
+    // 주석과 driver 는 토글 뒤에 있다.
+    expect(html).not.toContain('판정 근거를 충분히 봤다')
   })
 
   it('drivers 가 없어도 터지지 않는다', () => {

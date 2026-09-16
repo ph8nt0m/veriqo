@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { COMMANDS, contextualize, filterPalette, resolveKey } from './keys'
+import { COMMANDS, filterPalette, resolveKey } from './keys'
 
 describe('키 해석', () => {
   it('소문자와 대문자가 다른 명령이다 — 접으면 둘이 섞인다', () => {
@@ -13,7 +13,6 @@ describe('키 해석', () => {
     const map: Array<[string, string]> = [
       ['L', 'nextFile'],
       ['H', 'prevFile'],
-      ['c', 'comment'],
       ['f', 'filesTab'],
       ['d', 'diagramsTab'],
       ['u', 'toggleUnified'],
@@ -61,21 +60,6 @@ describe('키 해석', () => {
   })
 })
 
-describe('컨텍스트 패널', () => {
-  it('패널이 닫혀 있으면 ⇧J 는 레이어 이동이다', () => {
-    expect(contextualize('nextLayer', false)).toBe('nextLayer')
-  })
-
-  it('패널이 열려 있으면 컨텍스트 순회로 바뀐다', () => {
-    expect(contextualize('nextLayer', true)).toBe('nextContext')
-    expect(contextualize('prevLayer', true)).toBe('prevContext')
-  })
-
-  it('다른 명령은 바뀌지 않는다', () => {
-    expect(contextualize('focusMode', true)).toBe('focusMode')
-  })
-})
-
 describe('팔레트', () => {
   it('빈 질의면 팔레트 항목을 전부 낸다', () => {
     const all = filterPalette('')
@@ -116,6 +100,15 @@ describe('팔레트', () => {
 describe('명령 목록', () => {
   it('id 가 중복되지 않는다', () => {
     expect(new Set(COMMANDS.map((c) => c.id)).size).toBe(COMMANDS.length)
+  })
+
+  it('표시된 키가 실제로 그 명령으로 해석된다 — 팔레트가 레퍼런스를 겸한다', () => {
+    // 표시용 이름(`⏎`, `esc`, `⌘K`)은 `KeyboardEvent.key` 와 다르므로 뺀다.
+    const display: Record<string, string> = { '⏎': 'Enter', esc: 'Escape' }
+    for (const c of COMMANDS) {
+      if (c.keys === '⌘K') continue
+      expect(resolveKey({ key: display[c.keys] ?? c.keys }), c.id).toBe(c.id)
+    }
   })
 
   it('primary view 전환 명령이 없다 — 좌측 레일의 역할이다', () => {
