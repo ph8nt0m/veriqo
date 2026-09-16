@@ -20,6 +20,7 @@ import {
   decideCheck,
   type Finding,
   GithubAdapter,
+  gatherSuggestions,
   ghLinkLookups,
   headSha,
   type ProgressEvent,
@@ -335,6 +336,25 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
       hasConflicts: sim.ok && !sim.clean,
     })
 
+    // 관련 이슈·관련 PR·제안 리뷰어는 **모델에게 묻지 않는다.** git 히스토리·
+    // 이슈 목록·CODEOWNERS 는 사실이고, 사실을 물으면 그럴듯한 거짓이 온다.
+    // 리뷰어 이름을 지어내면 없는 동료에게 리뷰를 요청하게 된다.
+    const suggestions = await gatherSuggestions({
+      repoRoot: root,
+      owner: pr.owner,
+      repo: pr.repo,
+      prNumber: pr.number,
+      ...(meta.author !== undefined ? { prAuthor: meta.author } : {}),
+      prTitle: meta.title,
+      prBody: meta.body,
+      files: result.files,
+      linkedIssues: meta.linkedIssues.map((i) => i.ref),
+      listIssues: (o, r, limit) => gh.listIssues(o, r, limit),
+      commitAuthors: (o, r, path) => gh.commitAuthors(o, r, path),
+      currentReviewers: (o, r, n) => gh.currentReviewers(o, r, n),
+      onLog: (l) => io.stderr(l),
+    })
+
     const walkthrough = renderFullWalkthrough({
       reviewKey: result.reviewKey,
       findings: result.findings,
@@ -342,7 +362,10 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
       excludedCount: result.excluded.length,
       config: config.config,
       ...(touchesSection !== '' ? { touchesSection } : {}),
-      ...(result.walkthroughData !== undefined ? { data: result.walkthroughData } : {}),
+      // 모델이 만든 것(요약·다이어그램·라벨) 위에 **우리가 확인한 사실**을 얹는다.
+      ...(result.walkthroughData !== undefined || Object.keys(suggestions).length > 0
+        ? { data: { ...result.walkthroughData, ...suggestions } }
+        : {}),
     })
     // 체크 결과를 워크스루에 붙인다. 마커는 본문에 그대로 남아 멱등성이 유지된다.
     const body = checksSection === '' ? walkthrough : `${walkthrough}\n\n${checksSection}`

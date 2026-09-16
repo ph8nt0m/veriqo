@@ -251,6 +251,13 @@ export {
   resolveAnchor,
 } from './scm/anchor.js'
 export {
+  CODEOWNERS_PATHS,
+  matchesPattern,
+  type OwnerRule,
+  ownersFor,
+  parseCodeowners,
+} from './scm/codeowners.js'
+export {
   applySummary,
   DEFAULT_SUMMARY_PLACEHOLDER,
   DEFAULT_TITLE_PLACEHOLDER,
@@ -262,6 +269,7 @@ export {
   summaryPlaceholder,
   titlePlaceholder,
 } from './scm/description.js'
+export { type GatherDeps, gatherSuggestions, type Suggestions } from './scm/gather.js'
 export {
   decideCheck,
   GithubAdapter,
@@ -311,6 +319,20 @@ export {
   type WalkthroughInput,
   walkthroughMarker,
 } from './scm/render.js'
+export {
+  isBot,
+  MAX_RELATED_ISSUES,
+  MAX_RELATED_PRS,
+  MAX_REVIEWERS,
+  REVIEWER_BASES,
+  type RelatedItem,
+  type ReviewerBasis,
+  type ReviewerEvidence,
+  relatedIssues,
+  relatedPrs,
+  type SuggestedReviewer,
+  suggestReviewers,
+} from './scm/suggest.js'
 export {
   type CheckState,
   type ExistingComment,

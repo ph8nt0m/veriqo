@@ -135,6 +135,7 @@ export class GithubAdapter implements ScmAdapter {
       headRefOid: string
       headRefName: string
       baseRefName: string
+      author?: { login?: string } | null
       closingIssuesReferences?: Array<{ number: number; title: string; body: string | null }>
     }
     const raw = await this.json<Raw>([
@@ -144,7 +145,7 @@ export class GithubAdapter implements ScmAdapter {
       '--repo',
       `${pr.owner}/${pr.repo}`,
       '--json',
-      'number,title,body,headRefOid,headRefName,baseRefName,closingIssuesReferences',
+      'number,title,body,headRefOid,headRefName,baseRefName,author,closingIssuesReferences',
     ])
     return {
       number: raw.number,
@@ -156,6 +157,9 @@ export class GithubAdapter implements ScmAdapter {
       // 빈 문자열을 브랜치 이름으로 쓰면 엉뚱한 ref 를 찾게 된다.
       ...(typeof raw.headRefName === 'string' && raw.headRefName !== ''
         ? { headRef: raw.headRefName }
+        : {}),
+      ...(typeof raw.author?.login === 'string' && raw.author.login !== ''
+        ? { author: raw.author.login }
         : {}),
       linkedIssues: (raw.closingIssuesReferences ?? []).map((i) => ({
         ref: `#${i.number}`,
@@ -600,6 +604,66 @@ export class GithubAdapter implements ScmAdapter {
     ]
     if (check.targetUrl !== undefined) args.push('-f', `target_url=${check.targetUrl}`)
     await this.write(args, `상태 체크 ${check.state} — ${check.description}`)
+  }
+
+  /**
+   * 이 경로를 바꾼 커밋의 **GitHub 로그인**.
+   *
+   * `git log` 를 쓰지 않는 이유: git 은 author 이름과 이메일만 준다. 그것을
+   * 로그인으로 넘기면 **존재하지 않는 사람에게 리뷰를 요청하게 된다.**
+   * GitHub 이 이미 매핑을 알고 있으므로 물어본다.
+   *
+   * 로그인이 비어 있는 커밋(계정에 연결되지 않은 이메일)은 **뺀다.** 추측하지 않는다.
+   */
+  async commitAuthors(
+    owner: string,
+    repo: string,
+    path: string,
+    limit = 30,
+  ): Promise<Array<{ login: string; at: string }>> {
+    type Raw = { author?: { login?: string } | null; commit?: { author?: { date?: string } } }
+    let rows: Raw[]
+    try {
+      rows = await this.json<Raw[]>([
+        'api',
+        `repos/${owner}/${repo}/commits?path=${encodeURIComponent(path)}&per_page=${limit}`,
+      ])
+    } catch {
+      return []
+    }
+    if (!Array.isArray(rows)) return []
+    return rows
+      .map((r) => ({ login: r.author?.login ?? '', at: r.commit?.author?.date ?? '' }))
+      .filter((r) => r.login !== '' && r.at !== '')
+  }
+
+  /** 이미 요청됐거나 리뷰를 남긴 사람 (리뷰어 제안 근거 2단계) */
+  async currentReviewers(owner: string, repo: string, number: number): Promise<string[]> {
+    type Raw = {
+      reviewRequests?: Array<{ login?: string }>
+      reviews?: Array<{ author?: { login?: string } }>
+    }
+    let raw: Raw
+    try {
+      raw = await this.json<Raw>([
+        'pr',
+        'view',
+        String(number),
+        '--repo',
+        `${owner}/${repo}`,
+        '--json',
+        'reviewRequests,reviews',
+      ])
+    } catch {
+      return []
+    }
+    const out = new Set<string>()
+    for (const r of raw.reviewRequests ?? []) if (r.login !== undefined) out.add(r.login)
+    for (const r of raw.reviews ?? []) {
+      const l = r.author?.login
+      if (l !== undefined) out.add(l)
+    }
+    return [...out].sort()
   }
 
   /**

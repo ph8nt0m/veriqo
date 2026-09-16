@@ -33,6 +33,13 @@ export type PrMeta = {
    * 기능이라 SHA 로는 할 수 없다.
    */
   headRef?: string
+  /**
+   * 작성자 로그인. **리뷰어 제안이 자기 자신을 내지 않게 하려면 필요하다.**
+   *
+   * 없을 수 있다 — 삭제된 계정이면 GitHub 이 주지 않는다. 그때는 작성자를
+   * 제외하지 못하므로, 없으면 없다고 두고 추측하지 않는다.
+   */
+  author?: string
   /** 링크된 이슈. intent-gap 차원이 쓴다 (ADR-0004) */
   linkedIssues: Array<{ ref: string; title: string; body: string }>
 }
