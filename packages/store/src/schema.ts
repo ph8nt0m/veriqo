@@ -102,6 +102,13 @@ export const findings = sqliteTable(
      * `id` 와 달리 `patchId` 를 포함하지 않아 커밋이 쌓여도 같다.
      */
     fingerprint: text('fingerprint').notNull().default(''),
+    /**
+     * 게이트 보류 사유. **NULL 이면 게시된 것**이다.
+     *
+     * 보류를 버리지 않는 것이 설계다 (ADR-0009). `activeFindings` 는 NULL 인
+     * 것만 돌려주므로 기존 호출자는 영향받지 않는다.
+     */
+    heldReason: text('held_reason'),
     reviewId: integer('review_id')
       .notNull()
       .references(() => reviews.id, { onDelete: 'cascade' }),

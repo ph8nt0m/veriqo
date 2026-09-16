@@ -42,6 +42,7 @@ import {
   findReviewById,
   findStack,
   getWatchedOrg,
+  heldFindings,
   learningStats,
   listLearnings,
   listWatchedOrgs,
@@ -1025,6 +1026,18 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
         toolsRan: review.toolsRan,
         heldCount: review.heldCount,
       }),
+      /**
+       * 게이트가 보류한 것.
+       *
+       * **개수만 주면 "왜 안 보이나"에 답할 수 없다.** 게이트는 확신이
+       * 낮다는 이유로 접는 것이지 틀렸다고 판정한 것이 아니고, 실제로 보류가
+       * 전부 진짜 결함이었던 적이 있다 (plan.md P11). 필터를 걸지 않는다 —
+       * 보류는 이미 한 번 걸러진 것이라 또 거르면 늘 비어 보인다.
+       */
+      held: heldFindings(db, id).map((f) => ({
+        ...rowToFindingView(f),
+        heldReason: f.heldReason ?? '',
+      })),
       // 필터는 severity 하나뿐이다 (research/04 정정 C).
       buckets: severityBuckets(findings),
       triage: triage(visible),

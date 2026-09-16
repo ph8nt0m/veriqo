@@ -1431,3 +1431,57 @@ button {
   flex-wrap: wrap;
   margin: var(--s2) 0;
 }
+
+/* 보류 목록 — 접어 두고, 펼쳐도 게시된 지적보다 조용하게 보인다 */
+.held {
+  margin-top: var(--s3);
+  border-top: 1px solid var(--line);
+  padding-top: var(--s2);
+}
+
+.held > summary {
+  cursor: pointer;
+  color: var(--fg-muted);
+  font-size: 0.9em;
+}
+
+.held-list {
+  list-style: none;
+  margin: var(--s2) 0 0;
+  padding: 0;
+}
+
+.held-list > li {
+  margin-bottom: var(--s2);
+}
+
+.held-item {
+  display: flex;
+  gap: var(--s2);
+  align-items: baseline;
+  width: 100%;
+  background: none;
+  border: none;
+  padding: var(--s1) 0;
+  color: var(--fg-muted);
+  text-align: left;
+  cursor: pointer;
+}
+
+.held-item:hover,
+.held-item[aria-current='true'] {
+  color: var(--fg);
+}
+
+.held-where {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 0.85em;
+  white-space: nowrap;
+}
+
+.held-reason {
+  color: var(--fg-muted);
+  font-size: 0.85em;
+  padding-left: var(--s3);
+}

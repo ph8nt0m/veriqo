@@ -394,6 +394,24 @@ const MIGRATIONS: Migration[] = [
       'CREATE UNIQUE INDEX IF NOT EXISTS plans_version ON plans (repo_id, issue_number, version)',
     ],
   },
+  {
+    version: 12,
+    name: 'held_findings',
+    /**
+     * 게이트가 보류한 finding 을 **버리지 않고 남긴다**.
+     *
+     * 게이트는 확신이 낮다는 이유로 접는 것이지 틀렸다고 판정한 것이 아니다.
+     * 실제로 보류 2건이 전부 진짜 결함이었던 적이 있다 (plan.md P11). 그런데
+     * 저장을 안 해서 프로세스가 끝나면 사라졌고, 대시보드에서 지난 리뷰의
+     * 보류를 볼 방법이 없었다.
+     *
+     * 같은 테이블에 두고 `held_reason` 으로 구분한다. 별도 테이블로 나누면
+     * finding 을 읽는 코드가 두 벌이 되고, 보류가 게시로 승격될 때 옮겨야 한다.
+     * **`activeFindings` 는 `held_reason IS NULL` 만 돌려준다** — 기존 호출자가
+     * 갑자기 보류를 게시된 것으로 보면 안 된다.
+     */
+    up: ['ALTER TABLE findings ADD COLUMN held_reason TEXT'],
+  },
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)?.version ?? 0

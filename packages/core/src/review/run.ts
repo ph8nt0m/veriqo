@@ -772,10 +772,15 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     heldFindings = gated.held
     req.onProgress?.({ kind: 'gated', posted: gated.post.length, held: gated.held.length })
 
-    saveFindings(
-      db,
-      finalFindings.map((f) => findingToRow(f, review.id)),
-    )
+    // **보류도 저장한다.** 게이트는 확신이 낮다는 이유로 접는 것이지 틀렸다고
+    // 판정한 것이 아니다 — 실제로 보류 2건이 전부 진짜 결함이었던 적이 있다
+    // (plan.md P11). 저장하지 않으면 프로세스가 끝나는 순간 사라져서, 대시보드
+    // 에서도 다음 실행에서도 볼 수 없다. `activeFindings` 가 `held_reason IS NULL`
+    // 만 돌려주므로 게시 경로는 영향받지 않는다.
+    saveFindings(db, [
+      ...finalFindings.map((f) => findingToRow(f, review.id)),
+      ...heldFindings.map((h) => ({ ...findingToRow(h.finding, review.id), heldReason: h.reason })),
+    ])
     finishReview(db, review.id, {
       status: 'success',
       costUsdMicros: Math.round(usage.costUsd * 1_000_000),

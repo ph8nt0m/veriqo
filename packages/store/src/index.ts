@@ -79,6 +79,7 @@ export {
   findReusable,
   findReviewById,
   finishReview,
+  heldFindings,
   isDismissed,
   type NewFinding,
   type NewReview,

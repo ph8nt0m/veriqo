@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, notExists, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNotNull, isNull, notExists, sql } from 'drizzle-orm'
 import type { Db } from './db.js'
 import { dismissals, findings, rejectedCandidates, reviews } from './schema.js'
 
@@ -136,8 +136,15 @@ export function deleteReview(db: Db, reviewId: number): void {
   db.delete(reviews).where(eq(reviews.id, reviewId)).run()
 }
 
-export type NewFinding = Omit<FindingRow, 'createdAt' | 'schemaVersion'> & {
+export type NewFinding = Omit<FindingRow, 'createdAt' | 'schemaVersion' | 'heldReason'> & {
   schemaVersion?: number
+  /**
+   * 게이트 보류 사유. **없으면 게시된 것**이다.
+   *
+   * 선택 필드로 두는 이유: 이 컬럼이 생기기 전에 쓰인 호출자가 전부
+   * `heldReason: null` 을 적어야 하면, 새 필드를 더할 때마다 같은 일이 반복된다.
+   */
+  heldReason?: string | null
 }
 
 /**
@@ -171,17 +178,41 @@ export function saveRejected(
     .run()
 }
 
-/** 무시되지 않은 findings. 게시 대상을 고를 때 쓴다. */
+/**
+ * 게시된 finding.
+ *
+ * **보류는 빼고 돌려준다.** 보류도 같은 테이블에 저장하지만(`held_reason`),
+ * 기존 호출자가 갑자기 보류를 게시된 것으로 보면 인라인 코멘트가 확신 60%
+ * 짜리까지 달린다 — 게이트를 둔 이유가 사라진다.
+ */
 export function activeFindings(db: Db, reviewId: number): FindingRow[] {
   const dismissed = db
     .select({ id: dismissals.findingId })
     .from(dismissals)
     .all()
     .map((r) => r.id)
-  const all = db.select().from(findings).where(eq(findings.reviewId, reviewId)).all()
+  const all = db
+    .select()
+    .from(findings)
+    .where(and(eq(findings.reviewId, reviewId), isNull(findings.heldReason)))
+    .all()
   if (dismissed.length === 0) return all
   const set = new Set(dismissed)
   return all.filter((f) => !set.has(f.id))
+}
+
+/**
+ * 게이트가 보류한 finding.
+ *
+ * 따로 묻게 한 이유: 대부분의 호출자는 게시된 것만 원한다. 한 함수가 둘 다
+ * 돌려주면 필터를 잊은 곳이 생기고, 그것이 조용히 게이트를 무력화한다.
+ */
+export function heldFindings(db: Db, reviewId: number): FindingRow[] {
+  return db
+    .select()
+    .from(findings)
+    .where(and(eq(findings.reviewId, reviewId), isNotNull(findings.heldReason)))
+    .all()
 }
 
 export function dismissFinding(

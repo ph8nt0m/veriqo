@@ -651,8 +651,16 @@ chill 에서 error 만, RuboCop 은 양쪽에서 `Naming` cop 제외, SQLFluff �
   - 관련 이슈: BM25. **이슈가 10개 미만이면 내지 않는다** — 실측에서 이슈가
     2개인 리포가 무관한 PR 과 17개 어휘를 겹쳤는데 전부 `를`·`한다`·`했다`
     같은 조사·어미였다. 표본이 작으면 df 가 문법을 못 걸러낸다
-- 라벨 자동 적용, `labeling_instructions` 상호배타 그룹, `review_progress`,
-  `slop_detection`.
+- ~~라벨 자동 적용, `labeling_instructions` 상호배타 그룹~~ — 했다.
+  제안 라벨을 설정으로 좁히고(`constrainLabels`), `auto_apply_labels` ·
+  `auto_assign_reviewers` 로 실제로 붙인다. **둘 다 기본 꺼짐** — 켜 놓고
+  잊으면 남의 PR 에 라벨이 붙고 리뷰어가 불린다.
+
+  상호배타 그룹은 **선언 순서가 앞선 것을 남긴다.** 스키마 예시가
+  `{ risk: ['critical', 'high', 'medium', 'low'] }` 로 심각도 내림차순이라,
+  뒤엣것을 남기면 `critical` 과 `low` 가 같이 제안됐을 때 `low` 가 붙는다.
+- `review_progress`, `slop_detection` 은 하지 않았다. slop 은 공개 리포에
+  들어오는 스팸 PR 대응이라 개인 조직 용도에 해당이 없다.
 
 ---
 

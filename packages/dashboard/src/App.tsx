@@ -8,6 +8,7 @@ import { Empty } from './components/Empty'
 import { Filters } from './components/Filters'
 import { Footer } from './components/Footer'
 import { Header } from './components/Header'
+import { Held } from './components/Held'
 import { Learnings } from './components/Learnings'
 import { Orgs } from './components/Orgs'
 import { Palette } from './components/Palette'
@@ -747,11 +748,20 @@ export function App(): JSX.Element {
                   }}
                 />
               ) : (
-                <Triage
-                  triaged={detail.triage}
-                  selectedId={route.findingId}
-                  onSelect={(id) => setRouteAndHash({ ...route, findingId: id })}
-                />
+                <>
+                  <Triage
+                    triaged={detail.triage}
+                    selectedId={route.findingId}
+                    onSelect={(id) => setRouteAndHash({ ...route, findingId: id })}
+                  />
+                  {/* 보류는 triage 아래에 접어 둔다. 게시된 지적과 같은 무게로
+                      읽히면 게이트를 둔 뜻이 없어진다. */}
+                  <Held
+                    held={detail.held ?? []}
+                    selectedId={route.findingId}
+                    onSelect={(id) => setRouteAndHash({ ...route, findingId: id })}
+                  />
+                </>
               )}
             </>
           )}

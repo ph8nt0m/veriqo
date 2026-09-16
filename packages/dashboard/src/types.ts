@@ -251,12 +251,23 @@ export type ReviewDetail = {
   heldCount?: number
   buckets: SeverityBucket[]
   triage: Triaged
+  /**
+   * 게이트가 보류한 것.
+   *
+   * `heldCount` 와 따로 두는 이유: 옛 리뷰는 보류를 저장하지 않았으므로
+   * 개수는 있는데 목록이 빈 경우가 있다. 목록이 비었다고 `heldCount` 를
+   * 0 으로 고쳐 쓰면 "기록되지 않았다"가 "없었다"로 둔갑한다.
+   */
+  held?: HeldFindingView[]
   readiness: MergeReadiness
   /** 필터 전 전체 */
   total: number
   /** 필터 후 보이는 수 */
   visible: number
 }
+
+/** 보류된 finding — 게시된 것과 같은 모양에 사유가 붙는다 */
+export type HeldFindingView = ViewableFinding & { heldReason: string }
 
 /** 진행 상황 SSE 페이로드. 종류가 많으므로 좁히지 않고 최소만 읽는다 */
 export type ProgressLine = { kind?: string; message?: string; [k: string]: unknown }

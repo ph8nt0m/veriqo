@@ -285,6 +285,15 @@ export {
   VERIQO_CHECK_CONTEXT,
 } from './scm/github.js'
 export {
+  autoApplyLabels,
+  autoAssignReviewers,
+  type ConstrainResult,
+  constrainLabels,
+  exclusiveGroupsFrom,
+  type LabelRule,
+  labelRulesFrom,
+} from './scm/labels.js'
+export {
   decideQueueCheck,
   type PriorReview as QueuePriorReview,
   parseQueueRef,

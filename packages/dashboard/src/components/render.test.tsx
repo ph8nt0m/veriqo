@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type {
+  HeldFindingView,
   LearningEntry,
   MergeReadiness,
   OrgEntry,
@@ -17,6 +18,7 @@ import { Detail, Diff, diffClass, splitPatchLines } from './Detail'
 import { Empty } from './Empty'
 import { Filters } from './Filters'
 import { optionLabel } from './Header'
+import { Held } from './Held'
 import { Learnings, metaOf } from './Learnings'
 import { Orgs, stateOf } from './Orgs'
 import { Readiness } from './Readiness'
@@ -891,5 +893,48 @@ describe('split diff', () => {
 
   it('기본은 unified 다', () => {
     expect(renderToStaticMarkup(<Diff patch="-a" />)).not.toContain('split-diff')
+  })
+})
+
+describe('보류 목록', () => {
+  const held = (over: Partial<HeldFindingView> = {}): HeldFindingView => ({
+    ...finding(),
+    heldReason: '확신 60% 가 임계 70% 미만',
+    ...over,
+  })
+
+  it('보류가 없으면 아무것도 그리지 않는다 — 빈 상자를 만들지 않는다', () => {
+    expect(renderToStaticMarkup(<Held held={[]} onSelect={() => {}} />)).toBe('')
+  })
+
+  it('**틀렸다는 뜻이 아님을 말한다**', () => {
+    const html = renderToStaticMarkup(<Held held={[held()]} onSelect={() => {}} />)
+    expect(html).toContain('확신이 낮다는 뜻')
+    expect(html).toContain('보류한 1개')
+  })
+
+  it('왜 접혔는지 각각 보여 준다 — 이유 없으면 추측하게 된다', () => {
+    const out = renderToStaticMarkup(
+      <Held
+        held={[held({ id: 'x'.repeat(32), heldReason: 'PLAUSIBLE 이라 보류' })]}
+        onSelect={() => {}}
+      />,
+    )
+    expect(out).toContain('PLAUSIBLE 이라 보류')
+  })
+
+  it('기본은 접혀 있다 — 게시된 지적과 같은 무게로 읽히면 안 된다', () => {
+    const html = renderToStaticMarkup(<Held held={[held()]} onSelect={() => {}} />)
+    // `<details>` 에 `open` 이 없으면 접힌 상태다.
+    expect(html).toContain('<details')
+    expect(html).not.toContain('open=""')
+  })
+
+  it('파일과 줄을 보여 준다', () => {
+    const html = renderToStaticMarkup(
+      <Held held={[held({ file: 'src/pay.ts', lineStart: 42 })]} onSelect={() => {}} />,
+    )
+    expect(html).toContain('src/pay.ts')
+    expect(html).toContain('42')
   })
 })

@@ -607,6 +607,49 @@ export class GithubAdapter implements ScmAdapter {
   }
 
   /**
+   * 라벨을 붙인다 (`reviews.auto_apply_labels`).
+   *
+   * **리포에 없는 라벨은 GitHub 이 만들어 버린다.** 그래서 부르기 전에
+   * `constrainLabels` 로 허용 목록을 통과시켜야 한다 — 여기서는 검사하지
+   * 않는다. 검사를 두 곳에 두면 한쪽만 고치게 된다.
+   */
+  async addLabels(pr: PrRef, labels: readonly string[]): Promise<void> {
+    if (labels.length === 0) return
+    await this.write(
+      [
+        'pr',
+        'edit',
+        String(pr.number),
+        '--repo',
+        `${pr.owner}/${pr.repo}`,
+        ...labels.flatMap((l) => ['--add-label', l]),
+      ],
+      `라벨 ${labels.join(', ')}`,
+    )
+  }
+
+  /**
+   * 리뷰어를 요청한다 (`reviews.auto_assign_reviewers`).
+   *
+   * **자기 자신은 요청할 수 없다** — GitHub 이 422 를 낸다. 호출 전에
+   * `suggestReviewers` 가 작성자와 우리 계정을 빼 두므로 여기서는 그대로 보낸다.
+   */
+  async requestReviewers(pr: PrRef, logins: readonly string[]): Promise<void> {
+    if (logins.length === 0) return
+    await this.write(
+      [
+        'pr',
+        'edit',
+        String(pr.number),
+        '--repo',
+        `${pr.owner}/${pr.repo}`,
+        ...logins.flatMap((l) => ['--add-reviewer', l]),
+      ],
+      `리뷰어 요청 ${logins.join(', ')}`,
+    )
+  }
+
+  /**
    * 이 경로를 바꾼 커밋의 **GitHub 로그인**.
    *
    * `git log` 를 쓰지 않는 이유: git 은 author 이름과 이메일만 준다. 그것을

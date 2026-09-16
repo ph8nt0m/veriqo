@@ -14,16 +14,21 @@ import {
 import { formatIssue, loadConfig } from '@veriqo/config'
 import {
   applySummary,
+  autoApplyLabels,
+  autoAssignReviewers,
   baseRefFor,
   type Category,
   collectDiff,
   configuredReviewersFrom,
+  constrainLabels,
   decideCheck,
+  exclusiveGroupsFrom,
   type Finding,
   GithubAdapter,
   gatherSuggestions,
   ghLinkLookups,
   headSha,
+  labelRulesFrom,
   type ProgressEvent,
   type PrRef,
   parsePrUrl,
@@ -366,6 +371,18 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
       onLog: (l) => io.stderr(l),
     })
 
+    // 제안 라벨을 설정으로 좁힌다. **렌더 전에** 한다 — 워크스루가 보여 주는
+    // 목록과 실제로 붙는 목록이 달라지면 안 된다.
+    const constrained = constrainLabels({
+      suggested: result.walkthroughData?.suggestedLabels ?? [],
+      allowed: labelRulesFrom(config.config),
+      groups: exclusiveGroupsFrom(config.config),
+    })
+    for (const d of constrained.dropped) {
+      // **조용히 버리지 않는다.** 왜 그 라벨이 안 보이는지 물어보게 된다.
+      io.stderr(`라벨 \`${d.label}\` 제외 — ${d.reason}`)
+    }
+
     const walkthrough = renderFullWalkthrough({
       reviewKey: result.reviewKey,
       findings: result.findings,
@@ -375,12 +392,28 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
       ...(touchesSection !== '' ? { touchesSection } : {}),
       // 모델이 만든 것(요약·다이어그램·라벨) 위에 **우리가 확인한 사실**을 얹는다.
       ...(result.walkthroughData !== undefined || Object.keys(suggestions).length > 0
-        ? { data: { ...result.walkthroughData, ...suggestions } }
+        ? {
+            data: {
+              ...result.walkthroughData,
+              ...suggestions,
+              suggestedLabels: constrained.labels,
+            },
+          }
         : {}),
     })
     // 체크 결과를 워크스루에 붙인다. 마커는 본문에 그대로 남아 멱등성이 유지된다.
     const body = checksSection === '' ? walkthrough : `${walkthrough}\n\n${checksSection}`
     await gh.upsertWalkthrough(pr, result.reviewKey, body)
+
+    // 라벨·리뷰어 **적용**. 기본은 둘 다 꺼져 있다 — 제안만 한다.
+    // 켜 놓고 잊으면 남의 PR 에 우리가 라벨을 붙이고 리뷰어를 부르게 된다.
+    if (autoApplyLabels(config.config) && constrained.labels.length > 0) {
+      await gh.addLabels(pr, constrained.labels)
+    }
+    if (autoAssignReviewers(config.config)) {
+      const logins = (suggestions.suggestedReviewers ?? []).map((r) => r.login)
+      if (logins.length > 0) await gh.requestReviewers(pr, logins)
+    }
 
     // PR 설명에 요약을 쓴다 (research/02 §1-1 — 원래 설계에 없던 패리티 항목).
     const summary = result.walkthroughData?.highLevelSummary
