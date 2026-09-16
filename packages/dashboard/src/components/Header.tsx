@@ -17,12 +17,17 @@ import { producedFindings, RUN_STATUS_LABEL } from '../vocab'
  * 사용자는 "리뷰 12건이 쌓인 리포"로 읽는다 (ADR-0020).
  *
  * `<option>` 은 마크업을 넣을 수 없으므로 색이 아니라 글자로 구분한다.
+ *
+ * **경로가 사라진 리포도 말한다.** 지운 클론이 목록에 그대로 남아 있었고,
+ * 고르면 리뷰 실행이 조용히 실패한다. 행을 지우지 않는 이유는 리뷰 이력이
+ * 남아야 하고 경로만 옮겼을 수도 있어서다 — 사실만 쓰고 판단은 사용자가 한다.
  */
 export function optionLabel(r: RepoEntry): string {
   const tail = producedFindings(r.lastStatus)
     ? `${r.reviews}`
     : `${r.reviews} · 마지막 ${RUN_STATUS_LABEL[r.lastStatus]}`
-  return `${r.repoId} (${tail})`
+  const gone = r.pathExists === false ? ' · 경로 없음' : ''
+  return `${r.repoId} (${tail})${gone}`
 }
 
 export function Header({
@@ -49,7 +54,9 @@ export function Header({
 }): JSX.Element {
   const repo = repos.find((r) => r.repoId === repoId)
   // 경로를 모르면 리뷰를 실행할 수 없다. 버튼을 눌러 400 을 받게 두지 않는다.
-  const canRun = repo?.path !== undefined
+  // **경로가 사라졌으면 못 돌린다.** 눌러도 데몬에서 실패하는 버튼을
+  // 활성화해 두면 "실패할 버튼만 남는" 상태가 된다.
+  const canRun = repo?.path !== undefined && repo.pathExists !== false
   return (
     <header className="header">
       <span className="brand">VERIQO</span>
@@ -95,7 +102,9 @@ export function Header({
         title={
           canRun
             ? `${repo?.path} 를 리뷰한다`
-            : '이 리포의 로컬 경로를 모른다 — CLI 로 한 번 리뷰하면 등록된다'
+            : repo?.pathExists === false
+              ? `${repo.path} 가 없다 — 지웠거나 옮겼다. 그 위치에서 CLI 로 한 번 리뷰하면 다시 등록된다`
+              : '이 리포의 로컬 경로를 모른다 — CLI 로 한 번 리뷰하면 등록된다'
         }
       >
         {busy ? '리뷰 중…' : '리뷰 실행'}

@@ -276,3 +276,61 @@ describe('필터는 severity 하나뿐', () => {
     expect(order).toEqual(['critical', 'info'])
   })
 })
+
+describe('Caution 인데 major 가 0 인 경우', () => {
+  const f = (severity: Severity, id: string): Finding =>
+    ({
+      id,
+      fingerprint: `fp-${id}`,
+      file: 'a.ts',
+      lineStart: 1,
+      lineEnd: 1,
+      type: 'Potential issue',
+      severity,
+      category: 'functional correctness',
+      effort: { effort: 'low', reward: 'high' },
+      confidence: 0.9,
+      verdict: 'CONFIRMED',
+      shortSummary: 's',
+      summary: 'x',
+      failureScenario: 'y',
+      agentPrompt: 'z',
+      provenance: { dimension: 'correctness' },
+    }) as Finding
+
+  /**
+   * `worst > 0` 이면 minor 만 있어도 Caution 이다. 예전에는 rationale 이
+   * major 개수만 말해서 화면에 **`major 0개를 확인해야 한다`** 가 찍혔다 —
+   * 0개인데 확인하라는 말이라 무엇을 보라는 건지 알 수 없다. 실물 화면에서 봤다.
+   */
+  it('**`major 0개` 라고 말하지 않는다**', () => {
+    const r = mergeReadiness({ findings: [f('minor', 'a')], runStatus: 'success' })
+    expect(r.band).toBe('Caution')
+    expect(r.rationale).not.toContain('major 0')
+    expect(r.rationale).toContain('minor')
+  })
+
+  it('가장 높은 severity **그것의 개수**를 말한다 — 전체 개수가 아니다', () => {
+    // minor 1 + trivial 5 를 `minor 6개` 라고 하면 거짓이다.
+    const findings = [f('minor', 'a'), ...['b', 'c', 'd', 'e', 'g'].map((id) => f('trivial', id))]
+    expect(mergeReadiness({ findings, runStatus: 'success' }).rationale).toContain('minor 1개')
+  })
+
+  it('major 가 있으면 예전 문구를 그대로 쓴다', () => {
+    const r = mergeReadiness({ findings: [f('major', 'a')], runStatus: 'success' })
+    expect(r.rationale).toBe('major 1개를 확인해야 한다')
+  })
+
+  it('critical 이 있으면 그것이 이긴다', () => {
+    const r = mergeReadiness({
+      findings: [f('critical', 'a'), f('minor', 'b')],
+      runStatus: 'success',
+    })
+    expect(r.rationale).toContain('critical 1개가 머지를 막는다')
+  })
+
+  it('결함이 없으면 Ready 다 — 이 갈래를 타지 않는다', () => {
+    const r = mergeReadiness({ findings: [], runStatus: 'success', toolsRan: 1 })
+    expect(r.band).toBe('Ready')
+  })
+})

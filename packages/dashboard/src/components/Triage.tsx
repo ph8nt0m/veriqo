@@ -13,6 +13,10 @@ import { CategoryTag, EffortTag, SeverityText, Tag, TypeTag } from './atoms'
  *
  * **빈 섹션도 렌더한다.** 4개가 항상 보여야 사용자가 "Blockers 가 없다"와
  * "Blockers 섹션이 화면에 없다"를 구분할 수 있다.
+ *
+ * 다만 **한 줄로 접는다.** 실측에서 finding 1개짜리 리뷰를 띄웠더니 빈 섹션
+ * 셋이 700px 를 먹고 진짜 지적이 접힘 아래로 밀렸다 — 0개를 알리려다 있는
+ * 것을 가린 셈이다. 제목·개수는 남기고 설명과 "없다" 줄을 뺀다.
  */
 export function Triage({
   triaged,
@@ -61,11 +65,11 @@ function Section({
       <header className="section-head">
         <span className="section-name">{SECTION_LABEL[section]}</span>
         <span className="section-count">{findings.length}</span>
-        <span className="section-hint">{SECTION_HINT[section]}</span>
+        {/* 설명은 **내용이 있을 때만** 쓴다. 비었을 때는 그 섹션이 무엇인지보다
+            "여기엔 없다"가 전부이고, 그 말은 개수 `0` 이 이미 하고 있다. */}
+        {!empty && <span className="section-hint">{SECTION_HINT[section]}</span>}
       </header>
-      {empty ? (
-        <div className="more">없다</div>
-      ) : (
+      {!empty &&
         findings.map((f) => (
           <FindingRow
             key={f.id}
@@ -73,8 +77,7 @@ function Section({
             selected={f.id === selectedId}
             onSelect={() => onSelect(f.id)}
           />
-        ))
-      )}
+        ))}
     </section>
   )
 }

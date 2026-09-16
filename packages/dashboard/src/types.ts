@@ -40,6 +40,14 @@ export type {
 
 export type Session = {
   token: string
+  /**
+   * 디스크의 빌드가 이 데몬 프로세스보다 새롭다.
+   *
+   * **옛 빌드로 떠 있는 데몬은 조용히 옛 화면을 준다.** 코드를 고쳐도 새
+   * 화면이 안 보이는데 이유를 알 수 없다. 모르는 데몬(옛 버전)은 이 필드를
+   * 주지 않으므로 `undefined` 를 "낡았다"로 읽으면 안 된다.
+   */
+  buildStale?: boolean
   version: string
   pid: number
   port: number
@@ -51,6 +59,12 @@ export type RepoEntry = {
   repoId: string
   /** 로컬 워킹 트리 경로. 없으면 DB 에 리뷰만 있고 리포 등록이 없다 */
   path?: string
+  /**
+   * 그 경로가 아직 있나. 경로를 모르면 없다.
+   *
+   * `false` 면 리뷰를 돌릴 수 없다 — 지운 클론이 목록에 남아 있는 경우다.
+   */
+  pathExists?: boolean
   trusted: boolean
   reviews: number
   lastStartedAt: number

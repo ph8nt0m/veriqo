@@ -1,7 +1,7 @@
 import type { JSX } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, Client, type FilterQuery } from './api'
-import { Banner } from './components/Banner'
+import { Banner, StaleBuildBanner } from './components/Banner'
 import { Config } from './components/Config'
 import { Detail } from './components/Detail'
 import { Empty } from './components/Empty'
@@ -644,6 +644,11 @@ export function App(): JSX.Element {
 
       <main className={selected === undefined || hideRight ? 'main' : 'main with-detail'}>
         <div className="center">
+          {/* 빌드 불일치는 **리뷰 상태보다 먼저** 알려야 한다. 아래 내용이
+              전부 옛 코드의 결과일 수 있기 때문이다.
+              `.main` 은 그리드라 여기 밖에 두면 배너가 행 하나를 통째로
+              늘려 잡는다 — 공간 먹는 것을 고치면서 더 먹는 것을 넣게 된다. */}
+          <StaleBuildBanner stale={session?.buildStale} />
           {error !== undefined && (
             <div className="error" role="alert">
               {error}

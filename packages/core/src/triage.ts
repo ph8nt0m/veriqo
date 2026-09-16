@@ -253,9 +253,31 @@ export function mergeReadiness(input: ReadinessInput): MergeReadiness {
         : '결함을 찾지 못했으나 판단 근거가 얕다 — diff 를 직접 읽으라'
       : criticals > 0
         ? `critical ${criticals}개가 머지를 막는다`
-        : `major ${majors}개를 확인해야 한다`
+        : majors > 0
+          ? `major ${majors}개를 확인해야 한다`
+          : // **major 가 0 인데 Caution 인 경우가 있다.** `worst > 0` 이면
+            // minor 이하만 있어도 Caution 이다. 예전에는 이 갈래가 없어서
+            // 화면에 `major 0개를 확인해야 한다` 가 찍혔다 — 0개인데 확인하라는
+            // 말이라 읽는 사람이 무엇을 보라는 건지 알 수 없다.
+            //
+            // 가장 높은 severity 와 **그 개수**를 말한다. 전체 개수를 쓰면
+            // minor 1 + trivial 5 일 때 `minor 6개` 가 되어 거짓이 된다.
+            `${topSeverity(input.findings)} ${countOf(input.findings, topSeverity(input.findings))}개가 남아 있다`
 
   return { band, confidence, drivers, rationale }
+}
+
+/** 가장 높은 severity. 비면 `none` */
+function topSeverity(findings: readonly ViewableFinding[]): Severity {
+  let best: Severity = 'none'
+  for (const f of findings) {
+    if (severityRank(f.severity) > severityRank(best)) best = f.severity
+  }
+  return best
+}
+
+function countOf(findings: readonly ViewableFinding[], severity: Severity): number {
+  return findings.filter((f) => f.severity === severity).length
 }
 
 /**

@@ -354,6 +354,13 @@ button {
   background: var(--card);
 }
 
+/* 옛 빌드 경고는 스크롤해도 남는다 — 아래 내용이 전부 옛 코드의 결과다 */
+.banner.stale-build {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
 .banner.bad { border-left-color: var(--bad); }
 .banner.warn { border-left-color: var(--warn); }
 .banner.muted { border-left-color: var(--fg-dim); }
@@ -552,6 +559,23 @@ button {
 
 .section {
   margin-bottom: var(--s4);
+}
+
+/* 빈 섹션은 한 줄이다. 존재는 알리되 자리는 거의 안 쓴다 */
+.section-empty {
+  margin-bottom: var(--s2);
+}
+
+.section-empty .section-head {
+  border-bottom: none;
+  margin-bottom: 0;
+  padding-bottom: 0;
+  opacity: 0.45;
+}
+
+.section-empty .section-name {
+  font-size: var(--t-meta);
+  font-weight: 400;
 }
 
 .section-head {

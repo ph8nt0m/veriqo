@@ -5,6 +5,7 @@ import type {
   LearningEntry,
   MergeReadiness,
   OrgEntry,
+  RepoEntry,
   ReviewListItem,
   StackLayer,
   StackResponse,
@@ -13,7 +14,7 @@ import type {
   ViewStatus,
 } from '../types'
 import { formatProgress } from '../useEvents'
-import { Banner } from './Banner'
+import { Banner, StaleBuildBanner } from './Banner'
 import { Detail, Diff, diffClass, splitPatchLines } from './Detail'
 import { Empty } from './Empty'
 import { Filters } from './Filters'
@@ -936,5 +937,53 @@ describe('보류 목록', () => {
     )
     expect(html).toContain('src/pay.ts')
     expect(html).toContain('42')
+  })
+})
+
+describe('리포 셀렉터 라벨', () => {
+  const repo = (over: Partial<RepoEntry> = {}): RepoEntry => ({
+    repoId: 'github.com/acme/web',
+    path: '/tmp/web',
+    trusted: false,
+    reviews: 3,
+    lastStartedAt: 0,
+    lastStatus: 'success',
+    ...over,
+  })
+
+  it('리뷰 수를 보여 준다', () => {
+    expect(optionLabel(repo())).toBe('github.com/acme/web (3)')
+  })
+
+  it('마지막 런이 success 가 아니면 그 사실을 쓴다', () => {
+    expect(optionLabel(repo({ lastStatus: 'error' }))).toContain('마지막 오류')
+  })
+
+  it('**경로가 사라졌으면 말한다** — 고르면 리뷰가 조용히 실패한다', () => {
+    expect(optionLabel(repo({ pathExists: false }))).toContain('경로 없음')
+  })
+
+  it('경로가 있으면 표시를 붙이지 않는다', () => {
+    expect(optionLabel(repo({ pathExists: true }))).not.toContain('경로 없음')
+    // 옛 데몬은 이 필드를 안 준다. 모르는 것을 "없다"로 읽으면 안 된다.
+    expect(optionLabel(repo())).not.toContain('경로 없음')
+  })
+})
+
+describe('옛 빌드 배너', () => {
+  it('낡았으면 재시작하라고 말한다', () => {
+    const html = renderToStaticMarkup(<StaleBuildBanner stale={true} />)
+    expect(html).toContain('옛 빌드로 떠 있다')
+    expect(html).toContain('재시작')
+  })
+
+  it('최신이면 아무것도 그리지 않는다', () => {
+    expect(renderToStaticMarkup(<StaleBuildBanner stale={false} />)).toBe('')
+  })
+
+  it('**모르면 그리지 않는다** — 옛 데몬은 이 필드를 주지 않는다', () => {
+    // `undefined` 를 "낡았다"로 읽으면 재시작해도 안 사라지는 배너가 되고,
+    // 그러면 그 배너를 다시는 안 믿게 된다.
+    expect(renderToStaticMarkup(<StaleBuildBanner />)).toBe('')
   })
 })

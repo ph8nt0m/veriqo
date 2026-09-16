@@ -1,8 +1,9 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { serve } from '@hono/node-server'
 import { configPreview, formatWithProvenance, loadConfig } from '@veriqo/config'
 import {
@@ -527,7 +528,24 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
   })
 
   app.get('/api/health', (c) =>
-    c.json({ ok: true, pid: process.pid, port, version: opts.version ?? 'dev' }),
+    c.json({
+      ok: true,
+      pid: process.pid,
+      port,
+      version: opts.version ?? 'dev',
+      /**
+       * 디스크의 빌드가 이 프로세스보다 새로운가.
+       *
+       * **옛 빌드로 떠 있는 데몬은 조용히 옛 화면을 준다.** 코드를 고치고
+       * `tsc -b` 를 돌려도 이미 떠 있는 데몬은 옛 코드를 쥐고 있어서, 새로
+       * 만든 화면이 안 보이는데 이유를 알 수 없다 — 실제로 오늘 이것 때문에
+       * 보류 목록이 안 나왔다.
+       *
+       * 버전 문자열로는 못 잡는다. `dev` 는 늘 `dev` 다. 그래서 **빌드 산출물의
+       * mtime 과 프로세스 시작 시각**을 비교한다 — 둘 다 사실이고 추측이 없다.
+       */
+      buildStale: buildIsNewerThanProcess(),
+    }),
   )
 
   /**
@@ -544,6 +562,9 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
       pid: process.pid,
       port,
       bundled: staticDir !== undefined,
+      // 대시보드가 시작할 때 이미 이 엔드포인트를 읽는다. 요청을 늘리지 않고
+      // 여기 얹는다.
+      buildStale: buildIsNewerThanProcess(),
     }),
   )
 
@@ -931,6 +952,15 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
           // 경로를 모르면 넣지 않는다 — 빈 문자열을 주면 UI 가 리뷰 실행
           // 버튼을 활성화하고 그 요청이 데몬에서 400 으로 죽는다.
           ...(row?.path !== undefined ? { path: row.path } : {}),
+          /**
+           * 그 경로가 아직 있나.
+           *
+           * **없어진 리포가 셀렉터에 남는다.** 임시 클론을 지웠는데도 목록에
+           * 그대로 있었고, 고르면 리뷰 실행이 실패한다. 행을 지우지는 않는다 —
+           * 리뷰 이력은 남아야 하고, 경로만 옮겼을 수도 있다. **있다/없다를
+           * 말해 주고 판단은 사용자가 한다.**
+           */
+          ...(row?.path !== undefined ? { pathExists: existsSync(row.path) } : {}),
           trusted: row?.trusted === true,
           reviews: s.reviews,
           lastStartedAt: s.lastStartedAt,
@@ -1207,4 +1237,22 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
   }
 
   return { info, close }
+}
+
+/**
+ * 이 파일의 빌드 산출물이 프로세스 시작보다 새로운가.
+ *
+ * 못 읽으면 `false` 다 — **모르는 것을 "낡았다"로 말하지 않는다.** 배너를
+ * 띄워 놓고 재시작해도 안 사라지면 그 배너를 다시는 안 믿게 된다.
+ */
+function buildIsNewerThanProcess(): boolean {
+  try {
+    const self = fileURLToPath(import.meta.url)
+    const startedMs = Date.now() - process.uptime() * 1000
+    // 초 단위 오차를 감안해 여유를 둔다. 빌드 직후 즉시 띄운 경우를
+    // 낡았다고 말하면 안 된다.
+    return statSync(self).mtimeMs > startedMs + 2000
+  } catch {
+    return false
+  }
 }
