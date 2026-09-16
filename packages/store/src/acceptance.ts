@@ -1,6 +1,6 @@
-import { and, desc, eq, inArray, ne } from 'drizzle-orm'
+import { and, desc, eq, gte, inArray, ne } from 'drizzle-orm'
 import type { Db } from './db.js'
-import { feedback, findings, reviews } from './schema.js'
+import { dismissals, feedback, findings, reviews } from './schema.js'
 
 /**
  * 수락 판정에 필요한 저장 (ADR-0008).
@@ -90,6 +90,23 @@ export function priorFindings(
     .all()
 
   return { reviewId: prev.id, findings: rows.filter((r) => r.fingerprint !== '') }
+}
+
+export type DismissalRow = { category: string; at: number }
+
+/**
+ * 무시된 finding 의 카테고리와 시각 (ADR-0008 §5 시간 감쇠).
+ *
+ * `dismissals` 와 `findings` 를 조인한다 — 무시 기록에는 카테고리가 없고,
+ * 어느 종류의 지적이 반복 무시되는지가 감쇠의 입력이다.
+ */
+export function dismissalHistory(db: Db, repoId: string, since: number): DismissalRow[] {
+  return db
+    .select({ category: findings.category, at: dismissals.createdAt })
+    .from(dismissals)
+    .innerJoin(findings, eq(dismissals.findingId, findings.id))
+    .where(and(eq(dismissals.repoId, repoId), gte(dismissals.createdAt, since)))
+    .all()
 }
 
 export type AcceptanceCounts = {

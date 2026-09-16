@@ -16,6 +16,17 @@ export {
 } from './acceptance.js'
 
 export {
+  DECAY_FLOOR,
+  DECAY_MIN_DISMISSALS,
+  DECAY_PER_DISMISSAL,
+  DECAY_WINDOW_DAYS,
+  type DecayMap,
+  type DismissalEvent,
+  decayByCategory,
+  decayedConfidence,
+  decayNote,
+} from './decay.js'
+export {
   type AddressedVerdict,
   type DetectInput,
   detectAddressed,
@@ -39,6 +50,12 @@ export {
   parseLearningCsv,
   parseLearningFile,
 } from './import.js'
+export {
+  LEARNED_FILE,
+  needsWrite,
+  type RenderOptions as LearnedFileOptions,
+  renderLearnedFile,
+} from './learned-file.js'
 export {
   type Applicability,
   type ApplicabilityInput,

@@ -1,4 +1,4 @@
-import type { Finding, Severity } from '../finding.js'
+import type { Category, Finding, Severity } from '../finding.js'
 import { severityRank } from '../finding.js'
 
 /**
@@ -39,6 +39,13 @@ export type GateConfig = {
   verificationRan?: boolean
   /** 사용자가 무시한 finding id */
   dismissed?: ReadonlySet<string>
+  /**
+   * 카테고리별 확신 감쇠량 (ADR-0008 §5).
+   *
+   * 반복 무시되는 카테고리를 조용하게 만든다. **finding 을 없애지 않고**
+   * 확신만 낮춘다 — 보류 목록에 남아 `--all` 로 볼 수 있어야 한다.
+   */
+  decay?: ReadonlyMap<Category, number>
 }
 
 /** strictness 가 정하는 기본 임계값 */
@@ -66,6 +73,20 @@ export type GateResult = {
   post: Finding[]
   /** 보류한 것과 이유. 버리지만 **왜 버렸는지는 남긴다** */
   held: HeldFinding[]
+}
+
+/**
+ * 감쇠를 반영한 확신.
+ *
+ * **바닥을 둔다.** 0 까지 내리면 그 카테고리가 영구히 침묵하고, 무시가 잦았던
+ * 영역에서 진짜 critical 이 나와도 못 보게 된다 (ADR-0008 §5).
+ */
+export const DECAY_CONFIDENCE_FLOOR = 0.6
+
+function decayedFor(f: Finding, decay: GateConfig['decay']): number {
+  const amount = decay?.get(f.category)
+  if (amount === undefined) return f.confidence
+  return Math.max(DECAY_CONFIDENCE_FLOOR, f.confidence - amount)
 }
 
 /**
@@ -98,10 +119,16 @@ export function applyGate(findings: readonly Finding[], config: GateConfig = {})
       })
       continue
     }
-    if (f.confidence < minConfidence) {
+    // 감쇠를 확신에 먼저 반영한다. **finding 의 값을 고치지 않는다** —
+    // 저장·표시되는 확신은 모델이 말한 것이어야 하고, 감쇠는 게시 판단에만 쓴다.
+    const effective = decayedFor(f, config.decay)
+    if (effective < minConfidence) {
       held.push({
         finding: f,
-        reason: `확신 ${Math.round(f.confidence * 100)}% 가 임계 ${Math.round(minConfidence * 100)}% 미만`,
+        reason:
+          effective === f.confidence
+            ? `확신 ${Math.round(f.confidence * 100)}% 가 임계 ${Math.round(minConfidence * 100)}% 미만`
+            : `확신 ${Math.round(f.confidence * 100)}% 를 반복 무시로 ${Math.round(effective * 100)}% 로 낮췄다 — 임계 ${Math.round(minConfidence * 100)}% 미만`,
       })
       continue
     }

@@ -15,6 +15,7 @@ import { formatIssue, loadConfig } from '@veriqo/config'
 import {
   applySummary,
   baseRefFor,
+  type Category,
   collectDiff,
   decideCheck,
   type Finding,
@@ -32,8 +33,23 @@ import {
   shouldWriteSummary,
   shouldWriteTitle,
 } from '@veriqo/core'
-import { approvalDelayOf, rowToLearning, selectLearnings, toRuleEntries } from '@veriqo/learnings'
-import { candidateLearnings, closeDb, isTrusted, openDb, recordUsage } from '@veriqo/store'
+import {
+  approvalDelayOf,
+  DECAY_WINDOW_DAYS,
+  decayByCategory,
+  decayNote,
+  rowToLearning,
+  selectLearnings,
+  toRuleEntries,
+} from '@veriqo/learnings'
+import {
+  candidateLearnings,
+  closeDb,
+  dismissalHistory,
+  isTrusted,
+  openDb,
+  recordUsage,
+} from '@veriqo/store'
 import { renderTouches, simulateMerge, touchesFrom } from '@veriqo/touches'
 import { recordAcceptance } from './acceptance-service.js'
 import type { CommandIo } from './review-command.js'
@@ -122,6 +138,19 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
     if (picked.selected.length > 0) {
       io.stderr(`learnings ${picked.selected.length}개 적용`)
     }
+
+    // 시간 감쇠 (ADR-0008 §5). 반복 무시되는 카테고리의 확신을 낮춰 게시
+    // 임계 아래로 내린다. **finding 을 없애지 않는다** — 보류 목록에 남는다.
+    const nowSec = Math.floor(Date.now() / 1000)
+    const decay = decayByCategory(
+      dismissalHistory(db, repoId, nowSec - DECAY_WINDOW_DAYS * 86_400).map((d) => ({
+        category: d.category as Category,
+        at: d.at,
+      })),
+      nowSec,
+    )
+    const note = decayNote(decay)
+    if (note !== undefined) io.stderr(note)
     for (const e of picked.excluded.slice(0, 5)) {
       // **왜 빠졌는지 말한다.** "내 learning 이 안 먹는다"가 흔한 질문이다.
       io.stderr(`learning #${e.id} 제외 — ${e.reason}`)
@@ -142,6 +171,7 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
       // 게시하려면 워크스루 내용이 필요하다. 차원들과 프리픽스를 공유한다.
       walkthrough: true,
       ...(picked.selected.length > 0 ? { extraRules: toRuleEntries(picked.selected) } : {}),
+      ...(decay.size > 0 ? { gate: { decay } } : {}),
       onProgress: (e: ProgressEvent) => {
         if (e.kind === 'dimension_done') {
           io.stderr(`${e.dimension} 완료 — finding ${e.findings}개`)

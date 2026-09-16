@@ -2,6 +2,7 @@
 import { parseArgs } from 'node:util'
 import { type HookFlags, hookCommand, type TrustFlags, trustCommand } from './admin-commands.js'
 import { type DaemonFlags, daemonCommand } from './daemon-command.js'
+import { type LearningsFlags, learningsCommand } from './learnings-command.js'
 import { type OrgWatchFlags, orgWatchCommand } from './org-watch-command.js'
 import { type PostFlags, postCommand } from './post-command.js'
 import { runPrCommand } from './pr-command-runner.js'
@@ -26,6 +27,7 @@ const USAGE = `veriqo — 로컬 코드 리뷰
   veriqo watch [옵션]           열린 PR 을 폴링해 자동 리뷰한다
   veriqo watch --org <조직>     조직 전체의 PR 을 감시한다
   veriqo daemon [옵션]          데몬 + 대시보드를 띄운다 (127.0.0.1 전용)
+  veriqo learnings [옵션]       learnings 를 보고 승인하고 파일로 내보낸다
 
 스코프 (ADR-0003):
   --base <브랜치>        이 브랜치와의 merge-base 부터 비교 (기본: 기본 브랜치 자동 감지)
@@ -55,6 +57,12 @@ const USAGE = `veriqo — 로컬 코드 리뷰
   --no-skip-rules        문서·락파일만 바뀐 변경도 리뷰한다
   --concurrency <n>      동시에 띄우는 claude 프로세스 수 (기본 4)
   --cwd <경로>           이 디렉터리의 리포를 리뷰한다 (기본: 현재 디렉터리)
+
+veriqo learnings 전용:
+  --export               .veriqo/learned.md 에 승인된 규약을 쓴다 (사람이 읽는 사본)
+  --approve <id>         learning 을 승인한다
+  --reject <id>          learning 을 거부한다
+  --json                 JSON 으로 출력한다
 
 veriqo daemon 전용:
   --port <n>             포트 (기본 7391, 점유 시 자동 증가)
@@ -95,7 +103,7 @@ async function main(argv: string[]): Promise<number> {
     process.stdout.write(USAGE)
     return command === undefined ? 1 : 0
   }
-  const KNOWN = ['review', 'pr', 'install-hook', 'trust', 'watch', 'daemon']
+  const KNOWN = ['review', 'pr', 'install-hook', 'trust', 'watch', 'daemon', 'learnings']
   if (!KNOWN.includes(command)) {
     process.stderr.write(`알 수 없는 커맨드: ${command}\n\n${USAGE}`)
     return 1
@@ -152,6 +160,9 @@ async function main(argv: string[]): Promise<number> {
         static: { type: 'string' },
         host: { type: 'string' },
         concurrency: { type: 'string' },
+        export: { type: 'boolean' },
+        approve: { type: 'string' },
+        reject: { type: 'string' },
       },
     })
   } catch (e) {
@@ -313,6 +324,29 @@ async function main(argv: string[]): Promise<number> {
       hookFlags.failOn = failOn as 'critical' | 'major' | 'minor'
     }
     return await hookCommand(hookFlags, io)
+  }
+
+  if (command === 'learnings') {
+    const lf: LearningsFlags = {}
+    if (flags.cwd !== undefined) lf.cwd = flags.cwd
+    if (v.export === true) lf.export = true
+    if (v.json === true) lf.json = true
+    for (const [name, key] of [
+      ['approve', 'approve'],
+      ['reject', 'reject'],
+    ] as const) {
+      const raw = v[name]
+      if (typeof raw !== 'string') continue
+      const n = Number.parseInt(raw, 10)
+      // **조용히 무시하지 않는다.** `--approve abc` 를 넘겼는데 목록만
+      // 나오면 승인된 줄 안다.
+      if (!Number.isInteger(n) || n < 1) {
+        process.stderr.write(`--${name} 은 learning id (양의 정수) 여야 한다: ${raw}\n`)
+        return 2
+      }
+      lf[key] = n
+    }
+    return await learningsCommand(lf, io)
   }
 
   if (command === 'trust') {

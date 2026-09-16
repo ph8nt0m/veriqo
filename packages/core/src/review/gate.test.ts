@@ -268,3 +268,49 @@ describe('차원 간 중복 병합', () => {
     expect(a.merged[0]?.provenance.dimension).toBe(b.merged[0]?.provenance.dimension)
   })
 })
+
+describe('시간 감쇠', () => {
+  const C = 'maintainability and code quality' as const
+
+  it('감쇠가 없으면 그대로 게시한다', () => {
+    const r = applyGate([finding({ confidence: 0.75, category: C })], { minConfidence: 0.7 })
+    expect(r.post).toHaveLength(1)
+  })
+
+  it('감쇠가 임계 아래로 내리면 보류한다', () => {
+    const r = applyGate([finding({ confidence: 0.75, category: C })], {
+      minConfidence: 0.7,
+      decay: new Map([[C, 0.1]]),
+    })
+    expect(r.post).toHaveLength(0)
+    expect(r.held[0]?.reason).toContain('반복 무시')
+  })
+
+  it('다른 카테고리는 건드리지 않는다', () => {
+    const r = applyGate([finding({ confidence: 0.75, category: 'security and privacy' })], {
+      minConfidence: 0.7,
+      decay: new Map([[C, 0.5]]),
+    })
+    expect(r.post).toHaveLength(1)
+  })
+
+  it('바닥 아래로 내리지 않는다 — 영구 침묵을 만들면 안 된다', () => {
+    // 0.95 에서 0.9 를 깎아도 바닥(0.6) 까지만 내려가므로 임계 0.6 은 통과한다.
+    const r = applyGate([finding({ confidence: 0.95, category: C })], {
+      minConfidence: 0.6,
+      decay: new Map([[C, 0.9]]),
+    })
+    expect(r.post).toHaveLength(1)
+  })
+
+  it('finding 의 확신 값 자체는 바꾸지 않는다 — 저장·표시는 모델이 말한 것이어야 한다', () => {
+    const f = finding({ confidence: 0.75, category: C })
+    applyGate([f], { minConfidence: 0.9, decay: new Map([[C, 0.1]]) })
+    expect(f.confidence).toBe(0.75)
+  })
+
+  it('감쇠로 잘린 것과 원래 낮은 것을 구분해 말한다', () => {
+    const plain = applyGate([finding({ confidence: 0.5, category: C })], { minConfidence: 0.7 })
+    expect(plain.held[0]?.reason).not.toContain('반복 무시')
+  })
+})

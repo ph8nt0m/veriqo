@@ -7,6 +7,8 @@
 export {
   type AcceptanceCounts,
   acceptanceCounts,
+  type DismissalRow,
+  dismissalHistory,
   type FeedbackKind,
   feedbackKinds,
   type PriorFindingRow,
