@@ -1145,6 +1145,24 @@ Code Peek 은 `git grep` 기반 **근사**이고 응답에 그 사실을 적는�
 
 **미완으로 남는 것**: Security 4단계(Attack Surface 5 lane / Blast Radius 그래프) — **별도 프로젝트급이며 ADR-0005를 뒤집어야 한다.** 이것 없이 "100% 패리티"를 주장할 수 없다.
 
+**완료 (2026-09-16)**: 1·2·3단계 + Issue Enrichment + Planner.
+- reachability 성립 조건(완전한 호출자 체인) · severity 조정 표 전수 ·
+  고확신 internal-only 의 low 상한 · Dismiss ≠ Resolve · Security Learnings
+  스코프 3(동작+스코프 모두 일치) · Deep Scan Map→Investigate→Verify
+- 내보내기 SARIF·CSV·JSON·`For agents`. 실물 리뷰 데이터로 확인.
+- Issue Enrichment 마크다운(형식 고정) · Plan 6섹션 · 버전 전체 보존 ·
+  `@veriqo plan`
+- 유사도 검색은 **BM25 어휘 유사도**다 (ADR-0008·0019 에 구현 차이 기록).
+  의미 유사도가 아니고, API 응답이 그 사실을 말한다.
+
+**하지 않은 것 (의도)**:
+- Attack Surface / Blast Radius 그래프 — 위에 적은 대로 별도 프로젝트급.
+- PDF 내보내기 — 렌더러 의존성이 필요하고, SARIF·CSV·JSON·Markdown 으로
+  기계·사람 소비가 모두 덮인다. 넣으려면 사용자가 의존성을 승인해야 한다.
+- 임베딩 기반 의미 유사도 — 위와 같은 이유.
+- 이슈 목록 폴링(enrichment 자동 트리거) — `ScmAdapter` 에 이슈 열거가 없다.
+  판정 로직과 렌더는 다 있으므로 어댑터에 `listIssues` 를 더하면 붙는다.
+
 ---
 
 ## Phase별 상대 규모

@@ -130,8 +130,22 @@ export const REVIEW_OUTPUT_SCHEMA = {
           estimatedReviewMinutes: { type: 'number', minimum: 0 },
           ruleSource: { type: 'string', description: '예: CLAUDE.md:44' },
           linterSource: { type: 'string', description: '예: eslint:no-floating-promises' },
-          reachability: { type: 'string', enum: [...REACHABILITY] },
-          exploitability: { type: 'string', enum: [...EXPLOITABILITY] },
+          reachability: {
+            type: 'string',
+            enum: [...REACHABILITY],
+            // **`external` 은 severity 를 그대로 두고 나머지는 깎는다** —
+            // 그래서 조건을 안 적으면 모델이 전부 external 로 올린다 (ADR-0021).
+            description:
+              '`external` 은 **명명된 public API·프레임워크 진입점에서 시작해 sink 에서 끝나는, 소스에서 확인된 완전한 호출자 체인**이 있을 때만 쓴다. ' +
+              '한 칸이라도 추론이면 `unknown` 이다. 불완전·모호·휴리스틱 증거는 external 을 성립시키지 못한다. ' +
+              '`unknown` 은 severity 를 깎지 않으므로, 모르면 `unknown` 을 쓰는 것이 안전하다.',
+          },
+          exploitability: {
+            type: 'string',
+            enum: [...EXPLOITABILITY],
+            description:
+              '도달 가능하다면 실제로 악용 가능한가. `theoretical` 과 `difficult` 는 severity 를 깎으므로 **근거가 있을 때만** 쓴다. 모르면 `unknown`.',
+          },
         },
       },
     },
