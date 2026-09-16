@@ -767,7 +767,15 @@ export function App(): JSX.Element {
                   변경 보기
                 </button>
               </div>
-              {showChanges && <Changes diff={diff} {...(unified ? {} : { split: true })} />}
+              {showChanges && (
+                <Changes
+                  diff={diff}
+                  {...(unified ? {} : { split: true })}
+                  findings={entries.map((e) => e.finding)}
+                  {...(route.findingId !== undefined ? { selectedId: route.findingId } : {})}
+                  onSelect={(id) => setRouteAndHash({ ...route, findingId: id })}
+                />
+              )}
               <Filters
                 buckets={detail.buckets}
                 total={detail.total}

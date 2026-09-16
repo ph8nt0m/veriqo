@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type {
+  DiffFile,
   HeldFindingView,
   LearningEntry,
   MergeReadiness,
@@ -15,6 +16,7 @@ import type {
 } from '../types'
 import { formatProgress } from '../useEvents'
 import { Banner, StaleBuildBanner } from './Banner'
+import { Changes, countLines, FileBlock, type FindingMark, marksFor } from './Changes'
 import { Detail, Diff, diffClass, splitPatchLines } from './Detail'
 import { Empty } from './Empty'
 import { Filters } from './Filters'
@@ -985,5 +987,129 @@ describe('옛 빌드 배너', () => {
     // `undefined` 를 "낡았다"로 읽으면 재시작해도 안 사라지는 배너가 되고,
     // 그러면 그 배너를 다시는 안 믿게 된다.
     expect(renderToStaticMarkup(<StaleBuildBanner />)).toBe('')
+  })
+})
+
+describe('변경 뷰', () => {
+  const hunk = {
+    oldStart: 1,
+    oldCount: 5,
+    newStart: 1,
+    newCount: 7,
+    heading: '',
+    lines: [
+      { kind: 'context' as const, text: 'export function sum(xs){', oldLine: 1, newLine: 1 },
+      { kind: 'del' as const, text: '  for(let i=0;i<xs.length;i++)', oldLine: 3 },
+      { kind: 'add' as const, text: '  for(let i=0;i<=xs.length;i++)', newLine: 3 },
+    ],
+  }
+  const file = (over: Partial<DiffFile> = {}): DiffFile => ({
+    path: 'a.js',
+    kind: 'modified',
+    binary: false,
+    whitespaceOnly: false,
+    rich: 'code',
+    hunks: [hunk],
+    ...over,
+  })
+  const mark = (over: Partial<FindingMark> = {}): FindingMark => ({
+    id: 'f1',
+    file: 'a.js',
+    lineStart: 3,
+    lineEnd: 3,
+    severity: 'critical',
+    shortSummary: 'off-by-one',
+    ...over,
+  })
+
+  it('**"못 준다"와 "변경 없음"을 구별한다**', () => {
+    const html = renderToStaticMarkup(
+      <Changes diff={{ available: false, reason: '비교 대상을 기록하지 않았다' }} />,
+    )
+    expect(html).toContain('보여 줄 수 없다')
+    expect(html).toContain('비교 대상을 기록하지 않았다')
+  })
+
+  it('검증에 실패하면 근거로 읽지 말라고 쓴다', () => {
+    const html = renderToStaticMarkup(
+      <Changes
+        diff={{
+          available: true,
+          verified: false,
+          reason: '워킹 트리가 바뀌었다',
+          baseSha: 'a'.repeat(40),
+          files: [file()],
+        }}
+      />,
+    )
+    expect(html).toContain('리뷰된 것과 다르다')
+    expect(html).toContain('근거로 읽지 마라')
+  })
+
+  it('검증에 성공하면 경고를 띄우지 않는다', () => {
+    const html = renderToStaticMarkup(
+      <Changes
+        diff={{ available: true, verified: true, baseSha: 'a'.repeat(40), files: [file()] }}
+      />,
+    )
+    expect(html).not.toContain('리뷰된 것과 다르다')
+  })
+
+  it('추가·삭제 줄 수를 센다', () => {
+    expect(countLines([hunk])).toEqual({ add: 1, del: 1 })
+  })
+
+  it('**공백만 바뀐 파일은 접어 둔다** — 포매터가 돌면 진짜 변경이 묻힌다', () => {
+    const open = renderToStaticMarkup(<FileBlock file={file()} split={false} />)
+    const collapsed = renderToStaticMarkup(
+      <FileBlock file={file({ whitespaceOnly: true })} split={false} />,
+    )
+    expect(open).toContain('open')
+    expect(collapsed).not.toContain('open=""')
+    expect(collapsed).toContain('공백만')
+  })
+
+  it('바이너리는 줄을 그리지 않는다', () => {
+    const html = renderToStaticMarkup(<FileBlock file={file({ binary: true })} split={false} />)
+    expect(html).toContain('바이너리')
+    expect(html).not.toContain('diff-line')
+  })
+
+  describe('지적 ↔ 줄 연결', () => {
+    it('경로 표기가 달라도 맞춘다 — 안 맞추면 지적 없는 파일처럼 보인다', () => {
+      expect(marksFor([mark({ file: './a.js' })], 'a.js')).toHaveLength(1)
+      expect(marksFor([mark({ file: 'a.js' })], './a.js')).toHaveLength(1)
+      expect(marksFor([mark({ file: 'b.js' })], 'a.js')).toEqual([])
+    })
+
+    it('**변경 후 줄 번호**에 붙는다 — 삭제된 줄에는 못 붙인다', () => {
+      const html = renderToStaticMarkup(<FileBlock file={file()} split={false} marks={[mark()]} />)
+      // 추가된 3번 줄에 표식이 하나 있다.
+      expect(html.match(/class="mark /g) ?? []).toHaveLength(1)
+    })
+
+    it('한 줄에 여럿이면 개수를 쓴다', () => {
+      const html = renderToStaticMarkup(
+        <FileBlock
+          file={file()}
+          split={false}
+          marks={[mark(), mark({ id: 'f2', shortSummary: '다른 지적' })]}
+        />,
+      )
+      expect(html).toContain('>2<')
+    })
+
+    it('고른 지적의 줄을 표시한다', () => {
+      const html = renderToStaticMarkup(
+        <FileBlock file={file()} split={false} marks={[mark()]} selectedId="f1" />,
+      )
+      expect(html).toContain('marked')
+    })
+
+    it('지적이 없으면 표식 자리만 비워 둔다 — 코드가 들쭉날쭉하면 안 된다', () => {
+      const html = renderToStaticMarkup(<FileBlock file={file()} split={false} />)
+      expect(html).toContain('mark-gap')
+      expect(html).not.toContain('class="mark ')
+    })
   })
 })

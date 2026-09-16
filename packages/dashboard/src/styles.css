@@ -1589,3 +1589,39 @@ button {
 /* 기존 split 뷰(`.split-cell.add`)와 같은 방식이다 — 색을 두 벌 만들지 않는다 */
 .diff-line.add { background: color-mix(in oklab, var(--ok) 12%, transparent); }
 .diff-line.del { background: color-mix(in oklab, var(--bad) 12%, transparent); }
+
+/* 지적이 붙은 줄 표시. 줄 번호와 코드 사이에 고정폭으로 둔다 */
+/**
+ * 표식 자리.
+ *
+ * **`rem` 으로 잡는다.** `em` 이면 `.mark` 의 `font-size: 0.8em` 이 기준폭에도
+ * 걸려 표식 있는 줄만 좁아지고, 그만큼 코드 열이 흔들린다 — 실물 화면에서
+ * 봤다.
+ */
+.mark,
+.mark-gap {
+  flex: 0 0 1.4rem;
+  text-align: center;
+  user-select: none;
+}
+
+.mark {
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  font-size: 0.8em;
+  line-height: inherit;
+}
+
+.mark.sev-critical { color: var(--critical); }
+.mark.sev-major { color: var(--major); }
+.mark.sev-minor { color: var(--minor); }
+.mark.sev-trivial { color: var(--trivial); }
+.mark.sev-info { color: var(--info); }
+
+/* 고른 지적의 줄. add/del 배경 위에 얹히므로 테두리로 구분한다 */
+.diff-line.marked {
+  outline: 1px solid var(--ring);
+  outline-offset: -1px;
+}

@@ -1,5 +1,5 @@
 import { splitRows } from '@veriqo/core/diff-view'
-import type { JSX } from 'react'
+import { type JSX, useEffect, useRef } from 'react'
 import { shortenPath } from '../format'
 import type { DiffFile, Hunk, ReviewDiff } from '../types'
 
@@ -17,10 +17,22 @@ import type { DiffFile, Hunk, ReviewDiff } from '../types'
 export function Changes({
   diff,
   split,
+  findings = [],
+  selectedId,
+  onSelect,
 }: {
   diff?: ReviewDiff | undefined
   /** unified / split. `u` 키가 바꾼다 */
   split?: boolean
+  /**
+   * 이 리뷰의 지적.
+   *
+   * **diff 와 지적이 같은 화면에 있기만 해서는 부족하다.** 어느 줄이
+   * 지적당했는지 보이지 않으면 사용자가 눈으로 줄 번호를 맞춰야 한다.
+   */
+  findings?: readonly FindingMark[]
+  selectedId?: string | undefined
+  onSelect?: (id: string) => void
 }): JSX.Element {
   if (diff === undefined) return <div className="more">변경을 읽는 중…</div>
   if (!diff.available) {
@@ -51,7 +63,14 @@ export function Changes({
         </div>
       )}
       {diff.files.map((f) => (
-        <FileBlock key={f.path} file={f} split={split === true} />
+        <FileBlock
+          key={f.path}
+          file={f}
+          split={split === true}
+          marks={marksFor(findings, f.path)}
+          {...(selectedId !== undefined ? { selectedId } : {})}
+          {...(onSelect !== undefined ? { onSelect } : {})}
+        />
       ))}
     </div>
   )
@@ -63,7 +82,19 @@ export function Changes({
  * **공백만 바뀐 파일은 접어 둔다.** 포매터가 한 번 돌면 이런 파일이 수십 개가
  * 되고, 그 사이에 진짜 변경이 묻힌다. 숨기지는 않는다 — 접고 그렇다고 쓴다.
  */
-export function FileBlock({ file, split }: { file: DiffFile; split: boolean }): JSX.Element {
+export function FileBlock({
+  file,
+  split,
+  marks = [],
+  selectedId,
+  onSelect,
+}: {
+  file: DiffFile
+  split: boolean
+  marks?: readonly FindingMark[]
+  selectedId?: string | undefined
+  onSelect?: (id: string) => void
+}): JSX.Element {
   const counts = countLines(file.hunks)
   const summary = (
     <>
@@ -89,39 +120,141 @@ export function FileBlock({ file, split }: { file: DiffFile; split: boolean }): 
     <details className="file" open={!file.whitespaceOnly}>
       <summary className="file-head">{summary}</summary>
       {file.hunks.map((h) => (
-        <HunkBlock key={`${h.oldStart}:${h.newStart}`} hunk={h} split={split} />
+        <HunkBlock
+          key={`${h.oldStart}:${h.newStart}`}
+          hunk={h}
+          split={split}
+          marks={marks}
+          {...(selectedId !== undefined ? { selectedId } : {})}
+          {...(onSelect !== undefined ? { onSelect } : {})}
+        />
       ))}
     </details>
   )
 }
 
-function HunkBlock({ hunk, split }: { hunk: Hunk; split: boolean }): JSX.Element {
+function HunkBlock({
+  hunk,
+  split,
+  marks = [],
+  selectedId,
+  onSelect,
+}: {
+  hunk: Hunk
+  split: boolean
+  marks?: readonly FindingMark[]
+  selectedId?: string | undefined
+  onSelect?: (id: string) => void
+}): JSX.Element {
   return (
     <div className="hunk">
       <div className="hunk-head mono">
         @@ -{hunk.oldStart},{hunk.oldCount} +{hunk.newStart},{hunk.newCount} @@
         {hunk.heading !== '' && <span className="hunk-context">{hunk.heading}</span>}
       </div>
-      {split ? <SplitHunk hunk={hunk} /> : <UnifiedHunk hunk={hunk} />}
+      {split ? (
+        <SplitHunk hunk={hunk} />
+      ) : (
+        <UnifiedHunk
+          hunk={hunk}
+          marks={marks}
+          {...(selectedId !== undefined ? { selectedId } : {})}
+          {...(onSelect !== undefined ? { onSelect } : {})}
+        />
+      )}
     </div>
   )
 }
 
-function UnifiedHunk({ hunk }: { hunk: Hunk }): JSX.Element {
+function UnifiedHunk({
+  hunk,
+  marks = [],
+  selectedId,
+  onSelect,
+}: {
+  hunk: Hunk
+  marks?: readonly FindingMark[]
+  selectedId?: string | undefined
+  onSelect?: (id: string) => void
+}): JSX.Element {
+  /**
+   * 고른 지적의 줄로 스크롤한다.
+   *
+   * **`block: 'center'` 를 쓴다.** 기본값(`start`)이면 그 줄이 화면 맨 위에
+   * 붙어서 **앞뒤 맥락이 안 보인다** — diff 를 보는 이유가 그 맥락인데.
+   */
+  const selectedRef = useRef<HTMLDivElement | null>(null)
+  // 이펙트 본문이 `selectedId` 를 읽지 않으니 biome 은 불필요한 의존성이라고
+  // 본다. 그러나 여기서 의존성이 **트리거 그 자체**다 — 빼면 마운트 때 한 번만
+  // 스크롤하고, 목록에서 다른 지적을 눌러도 diff 가 그대로 있어 둘이 따로 논다.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 의존성이 스크롤 트리거다
+  useEffect(() => {
+    selectedRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  }, [selectedId])
+
   return (
     <div className="code diff">
-      {hunk.lines.map((l, i) => (
-        // 줄 내용은 중복될 수 있고 번호는 add/del 중 한쪽에만 있다.
-        // hunk 안에서 유일한 것은 인덱스뿐이고, 이 목록은 재배열되지 않는다.
-        // biome-ignore lint/suspicious/noArrayIndexKey: hunk 줄은 재배열되지 않는다
-        <div className={`diff-line ${l.kind}`} key={i}>
-          <span className="ln">{l.oldLine ?? ''}</span>
-          <span className="ln">{l.newLine ?? ''}</span>
-          <span className="lt">{l.text}</span>
-        </div>
-      ))}
+      {hunk.lines.map((l, i) => {
+        // **지적은 변경 후 줄 번호를 가리킨다.** 삭제된 줄에는 붙일 수 없다.
+        const newLine = l.newLine
+        const at = newLine === undefined ? [] : marks.filter((m) => covers(m, newLine))
+        const selected = at.some((m) => m.id === selectedId)
+        const first = at[0]
+        return (
+          <div
+            className={`diff-line ${l.kind}${selected ? ' marked' : ''}`}
+            // 줄 내용은 중복될 수 있고 번호는 add/del 중 한쪽에만 있다.
+            // hunk 안에서 유일한 것은 인덱스뿐이고, 이 목록은 재배열되지 않는다.
+            // biome-ignore lint/suspicious/noArrayIndexKey: hunk 줄은 재배열되지 않는다
+            key={i}
+            ref={selected ? selectedRef : undefined}
+          >
+            <span className="ln">{l.oldLine ?? ''}</span>
+            <span className="ln">{l.newLine ?? ''}</span>
+            {first === undefined ? (
+              <span className="mark-gap" aria-hidden="true" />
+            ) : (
+              <button
+                type="button"
+                className={`mark sev-${first.severity}`}
+                aria-label={`이 줄의 지적 ${at.length}개 — ${first.shortSummary}`}
+                title={at.map((m) => m.shortSummary).join('\n')}
+                onClick={() => onSelect?.(first.id)}
+              >
+                {at.length > 1 ? at.length : '●'}
+              </button>
+            )}
+            <span className="lt">{l.text}</span>
+          </div>
+        )
+      })}
     </div>
   )
+}
+
+/** 지적 하나를 diff 줄에 붙이기 위한 최소 정보 */
+export type FindingMark = {
+  id: string
+  file: string
+  lineStart: number
+  lineEnd: number
+  severity: string
+  shortSummary: string
+}
+
+/**
+ * 이 파일의 지적.
+ *
+ * 경로 표기가 다를 수 있다 (`./a.ts` vs `a.ts`). 양쪽을 정규화해 맞춘다 —
+ * 안 맞추면 지적이 하나도 안 붙고, 그것이 "지적 없는 파일"처럼 보인다.
+ */
+export function marksFor(findings: readonly FindingMark[], path: string): FindingMark[] {
+  const norm = (p: string) => p.replace(/^\.\/+/, '')
+  return findings.filter((f) => norm(f.file) === norm(path))
+}
+
+function covers(mark: FindingMark, line: number): boolean {
+  return line >= mark.lineStart && line <= mark.lineEnd
 }
 
 /**
