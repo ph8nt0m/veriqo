@@ -185,10 +185,9 @@ export const COMMANDS: readonly CommandSpec[] = [
   },
   {
     name: 'generate sequence diagram',
-    aliases: ['generate sequence diagram'],
+    aliases: ['generate sequence diagram', 'generate diagram', 'generate diagrams'],
     sites: ALL_PR,
-    summary: '시퀀스 다이어그램을 만든다',
-    needs: 'P16 (구조 분석)',
+    summary: '변경의 다이어그램을 낸다 (변경 성격에 맞는 종류를 고른다)',
   },
   {
     name: 'approve',

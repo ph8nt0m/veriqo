@@ -65,10 +65,10 @@ describe('디스패치', () => {
   })
 
   it('핸들러가 없으면 언제 오는지 말한다 — 침묵하지 않는다', async () => {
-    const r = await run('@veriqo generate sequence diagram')
+    const r = await run('@veriqo generate project vocabulary')
     expect(r?.acted).toBe(false)
     expect(r?.reply).toContain('아직 구현되지 않았다')
-    expect(r?.reply).toContain('P16')
+    expect(r?.reply).toContain('P15')
   })
 
   it('아직 계획도 없는 명령이면 그 사실을 말한다', async () => {

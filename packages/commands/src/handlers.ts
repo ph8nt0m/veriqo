@@ -72,6 +72,13 @@ export type CommandServices = {
    * 경로 해석과 읽기는 주입된 쪽의 일이다 — 핸들러가 파일 시스템을 만지면
    * 진입 경로에 독립적이지 않게 된다.
    */
+  /**
+   * 변경의 다이어그램을 낸다 (ADR-0020).
+   *
+   * **종류를 사용자가 고르지 않는다.** 변경 성격이 정한다 — 스키마 변경에
+   * sequence 를 그리면 의미 없는 화살표가 나온다.
+   */
+  diagrams?: (prNumber: number) => Promise<DiagramReport>
   importLearnings?: (input: {
     prNumber: number
     /** 사용자가 적은 경로 원문 */
@@ -80,6 +87,13 @@ export type CommandServices = {
     format: 'text' | 'csv'
     by: string
   }) => Promise<ImportOutcome>
+}
+
+export type DiagramReport = {
+  /** 레이어별 다이어그램 */
+  diagrams: Array<{ layer: number; title: string; kind: string; mermaid: string }>
+  /** 다이어그램이 없으면 왜 없는지. **조용히 빈 응답을 주지 않는다** */
+  reason?: string
 }
 
 export type ImportOutcome = {
@@ -319,6 +333,38 @@ export function buildHandlers(services: CommandServices): HandlerMap {
     map.simplify = touch('simplify')
     map['resolve merge conflict'] = touch('resolve_merge_conflict')
     map.run = touch('recipe')
+  }
+
+  if (services.diagrams !== undefined) {
+    map['generate sequence diagram'] = async (ctx) => {
+      const r = await services.diagrams?.(ctx.prNumber)
+      if (r === undefined) return { acted: false }
+      if (r.diagrams.length === 0) {
+        return {
+          acted: false,
+          // **그릴 것이 없는 것과 실패한 것을 구분해 말한다.**
+          reply: r.reason ?? '그릴 만한 구조 변경이 없어 다이어그램을 만들지 않았다.',
+        }
+      }
+      const blocks = r.diagrams.map((d) =>
+        [
+          `### L${d.layer} ${d.title} — \`${d.kind}\``,
+          '',
+          '```mermaid',
+          d.mermaid.trim(),
+          '```',
+        ].join('\n'),
+      )
+      return {
+        acted: true,
+        reply: [
+          `다이어그램 ${r.diagrams.length}개.`,
+          '종류는 변경 성격이 정한다 — 스키마는 class, 요청/응답은 sequence, 영속화는 ER 이다.',
+          '',
+          ...blocks,
+        ].join('\n'),
+      }
+    }
   }
 
   if (services.importLearnings !== undefined) {

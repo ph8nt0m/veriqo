@@ -359,11 +359,11 @@ describe('help', () => {
 
 describe('아직 없는 기능', () => {
   it('없는 것은 없다고 말한다 — 조용히 무시하지 않는다', () => {
-    const spec = findCommand('generate sequence diagram')
+    const spec = findCommand('generate project vocabulary')
     expect(spec?.needs).toBeDefined()
     const msg = spec === undefined ? undefined : notImplementedMessage(spec)
     expect(msg).toContain('아직 구현되지 않았다')
-    expect(msg).toContain('P16')
+    expect(msg).toContain('P15')
   })
 
   it('이미 되는 명령에는 그 안내가 없다', () => {
@@ -384,6 +384,9 @@ describe('아직 없는 기능', () => {
       'resolve merge conflict',
       'local commit',
       'run',
+      'generate sequence diagram',
+      'add a learning using',
+      'import file',
     ] as CommandName[]) {
       const spec = findCommand(name)
       expect(spec?.needs, name).toBeUndefined()
@@ -394,9 +397,10 @@ describe('아직 없는 기능', () => {
   it('help 가 미구현을 표시한다', () => {
     const t = helpText()
     expect(t).toContain('아직 없다')
-    expect(t).toContain('P16 (구조 분석)')
+    expect(t).toContain('P15 (knowledge base)')
     // 붙은 기능을 미구현으로 표시하지 않는다.
     expect(t).not.toContain('P14')
+    expect(t).not.toContain('P16')
   })
 
   it('파싱은 미구현 여부와 무관하다 — 위치·별칭은 지금 검사한다', () => {

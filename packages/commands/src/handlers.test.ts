@@ -417,3 +417,54 @@ describe('learnings 임포트', () => {
     expect(r?.reply).toContain('<details>')
   })
 })
+
+describe('다이어그램', () => {
+  const one = {
+    layer: 1,
+    title: '세션 검증',
+    kind: 'sequence',
+    mermaid: 'sequenceDiagram\n A->>B: x',
+  }
+
+  it('mermaid 블록으로 낸다', async () => {
+    const r = await run('@veriqo generate sequence diagram', {
+      diagrams: vi.fn(async (_n: number) => ({ diagrams: [one] })),
+    })
+    expect(r?.acted).toBe(true)
+    expect(r?.reply).toContain('```mermaid')
+    expect(r?.reply).toContain('sequenceDiagram')
+    expect(r?.reply).toContain('L1 세션 검증')
+  })
+
+  it('종류를 표시한다 — 변경 성격이 정한다는 것을 말한다', async () => {
+    const r = await run('@veriqo generate sequence diagram', {
+      diagrams: vi.fn(async (_n: number) => ({ diagrams: [{ ...one, kind: 'class' }] })),
+    })
+    expect(r?.reply).toContain('`class`')
+    expect(r?.reply).toContain('변경 성격이 정한다')
+  })
+
+  it('그릴 것이 없으면 이유를 말한다 — 빈 응답을 주지 않는다', async () => {
+    const r = await run('@veriqo generate sequence diagram', {
+      diagrams: vi.fn(async (_n: number) => ({
+        diagrams: [],
+        reason: '테스트·설정 변경뿐이라 만들지 않았다',
+      })),
+    })
+    expect(r?.acted).toBe(false)
+    expect(r?.reply).toBe('테스트·설정 변경뿐이라 만들지 않았다')
+  })
+
+  it('이유가 없어도 침묵하지 않는다', async () => {
+    const r = await run('@veriqo generate sequence diagram', {
+      diagrams: vi.fn(async (_n: number) => ({ diagrams: [] })),
+    })
+    expect(r?.reply).toContain('그릴 만한 구조 변경이 없어')
+  })
+
+  it('별칭을 받는다', async () => {
+    const f = vi.fn(async (_n: number) => ({ diagrams: [one] }))
+    await run('@veriqo generate diagrams', { diagrams: f })
+    expect(f).toHaveBeenCalled()
+  })
+})

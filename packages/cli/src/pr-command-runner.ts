@@ -39,12 +39,14 @@ import {
   markProcessed,
   openDb,
   processedIds,
+  recentReviews,
   recordFeedback,
   setPrState,
 } from '@veriqo/store'
 import { buildChatService, buildImportService } from './learning-service.js'
 import { ownerRepoFrom } from './post-command.js'
 import type { CommandIo } from './review-command.js'
+import { stackDiagrams } from './stack-service.js'
 import { buildTouchService } from './touch-service.js'
 
 /**
@@ -69,6 +71,8 @@ export type ServiceDeps = {
   importLearnings?: CommandServices['importLearnings']
   /** PR 이 아직 열려 있나. 소스 PR 스코핑이 본다 */
   prOpen?: boolean
+  /** 현재 스냅샷(`patchId`). 다이어그램 명령이 읽는다 */
+  snapshotId?: string
   /** 관리 클론은 detached HEAD 다. PR 의 진짜 head 브랜치 이름 */
   prBranch?: string
   dryRun?: boolean
@@ -217,6 +221,18 @@ export function buildServices(deps: ServiceDeps): CommandServices {
   // Finishing Touches 는 **쓰기 세션**이다. 관문 네 개는 `executeTouch` 안에
   // 있고, 여기서는 조립만 한다 (ADR-0018 Part 5).
   services.importLearnings = deps.importLearnings ?? buildImportService(learningDeps(deps))
+  // 다이어그램은 **이미 만든 레이어에서 읽는다.** 명령마다 다시 생성하면
+  // 같은 스냅샷에 다른 그림이 나와 사용자가 무엇을 믿을지 알 수 없다.
+  services.diagrams = async () => {
+    // **호출자가 스냅샷을 넘기게 하지 않는다.** 명령은 리뷰와 다른 경로로
+    // 들어오므로 호출자가 patchId 를 들고 있으리라 기대할 수 없다. 이 PR 의
+    // 마지막 성공 리뷰가 곧 현재 스냅샷이다.
+    const snapshot = deps.snapshotId ?? latestSnapshot(deps)
+    if (snapshot === undefined) {
+      return { diagrams: [], reason: '이 PR 을 아직 리뷰하지 않았다 — 리뷰를 먼저 돌려라.' }
+    }
+    return stackDiagrams(deps.db, snapshot)
+  }
   services.touch =
     deps.touch ??
     buildTouchService({
@@ -231,6 +247,13 @@ export function buildServices(deps: ServiceDeps): CommandServices {
       ...(deps.onLog !== undefined ? { onLog: deps.onLog } : {}),
     })
   return services
+}
+
+/** 이 PR 의 마지막 성공 리뷰의 스냅샷 */
+function latestSnapshot(deps: ServiceDeps): string | undefined {
+  return recentReviews(deps.db, deps.repoId, 50).find(
+    (r) => r.prNumber === deps.pr.number && r.status === 'success',
+  )?.patchId
 }
 
 /** 세 learnings 경로가 같은 의존성을 쓴다 */

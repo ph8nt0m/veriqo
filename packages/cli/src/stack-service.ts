@@ -40,6 +40,43 @@ export type StackInput = {
   onLog?: (line: string) => void
 }
 
+/**
+ * 이 PR 의 다이어그램 (ADR-0020 · `generate sequence diagram`).
+ *
+ * **레이어가 없으면 왜 없는지 말한다.** 빈 응답을 주면 사용자는 명령이
+ * 먹었는지조차 알 수 없다.
+ */
+export function stackDiagrams(
+  db: Db,
+  snapshotId: string,
+): {
+  diagrams: Array<{ layer: number; title: string; kind: string; mermaid: string }>
+  reason?: string
+} {
+  const row = findStack(db, snapshotId)
+  if (row === undefined) {
+    return { diagrams: [], reason: '이 스냅샷의 레이어가 아직 없다 — 리뷰를 먼저 돌려라.' }
+  }
+  const layers = row.layers as ChangeStack['layers']
+  const diagrams = layers
+    .filter((l) => l.diagram !== undefined)
+    .map((l) => ({
+      layer: l.number,
+      title: l.title,
+      kind: l.diagram?.kind ?? 'flowchart',
+      mermaid: l.diagram?.mermaid ?? '',
+    }))
+  if (diagrams.length > 0) return { diagrams }
+
+  return {
+    diagrams: [],
+    reason:
+      row.origin === 'synthetic'
+        ? '레이어 생성이 실패해 다이어그램이 없다. 리뷰를 다시 돌리면 만들어진다.'
+        : `레이어 ${layers.length}개 모두 그릴 만한 구조 변경이 없었다 — 테스트·설정·문서 변경에는 다이어그램을 만들지 않는다.`,
+  }
+}
+
 export type StackOutcome = {
   stack: ChangeStack
   /** 새로 만들었나. 기존 스냅샷을 재사용했으면 false */

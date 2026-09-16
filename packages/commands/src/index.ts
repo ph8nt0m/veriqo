@@ -48,6 +48,7 @@ export { type Flags, parseFlags, tokenize, unknownFlagMessage } from './flags.js
 export {
   buildHandlers,
   type CommandServices,
+  type DiagramReport,
   formatQuota,
   type ImportOutcome,
   importPath,
