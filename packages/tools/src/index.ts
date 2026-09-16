@@ -16,6 +16,14 @@ export {
   stripYamlComments,
 } from './ci.js'
 export {
+  type CiError,
+  DEFAULT_CI_ERROR_LIMIT,
+  normalizePath as normalizeCiPath,
+  type ParseOptions as CiParseOptions,
+  parseCiLog,
+  stripAnsi,
+} from './ci-log.js'
+export {
   type ChangedLines,
   type Diagnostic,
   dedupeDiagnostics,

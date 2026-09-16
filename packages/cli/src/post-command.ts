@@ -52,6 +52,7 @@ import {
 } from '@veriqo/store'
 import { renderTouches, simulateMerge, touchesFrom } from '@veriqo/touches'
 import { recordAcceptance } from './acceptance-service.js'
+import { ciFindings, mergeCiFindings } from './ci-analysis.js'
 import type { CommandIo } from './review-command.js'
 import { ensureStack } from './stack-service.js'
 
@@ -275,19 +276,26 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
             requestedReviewersOnly: requestedReviewersOnly(config.config),
           })
 
+    // **CI 실패를 관련 라인 옆에 놓는다** (CI/CD Pipeline Analysis).
+    //
+    // 로그 전체를 코멘트로 붙이면 사용자가 스크롤해서 직접 찾아야 하고, 그럴
+    // 거면 CI 탭을 보면 된다. 파일·라인을 짚어야 의미가 있다.
+    const failingChecks = (await gh.fetchFailingChecks?.(pr).catch(() => [])) ?? []
+    const ci = ciFindings({ checks: failingChecks, files: diffForChecks, patchId: result.patchId })
+    if (ci.length > 0) io.stderr(`CI 실패 ${ci.length}건을 인라인으로 옮긴다`)
+
     // ✨ Finishing Touches 체크박스 (ADR-0018 Part 4).
     //
     // **조건이 맞을 때만 낸다.** 보이는데 안 되면 고장으로 읽히고, 사용자는
     // 체크해 놓고 기다린다 — 미해결 지적이 없으면 Autofix 를, 실패 체크가
     // 없으면 Fix CI 를, 충돌이 없으면 충돌 해결을 내지 않는다.
     const sim = await simulateMerge({ repoRoot: root, base: baseRefFor(meta.baseRef) })
-    const failing = await gh.fetchFailingChecks?.(pr).catch(() => [])
     const touchesSection = renderTouches({
       config: touchesFrom(config.config),
       hasUnresolved: result.findings.length > 0,
       // **모르면 내지 않는다.** 조회가 실패했을 때 체크박스를 내면 눌러도
       // "실패한 체크가 없다"가 돌아온다.
-      hasFailingChecks: (failing ?? []).some((c) => !c.own),
+      hasFailingChecks: failingChecks.some((c) => !c.own),
       hasConflicts: sim.ok && !sim.clean,
     })
 
@@ -325,7 +333,13 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
 
     // `quiet` 은 낮은 심각도를 인라인에서 워크스루의 접힌 섹션으로 **옮긴다**.
     // 버리는 것이 아니므로 인라인 대상만 줄인다 (ADR-0009).
-    const { inline } = partitionByProfile(result.findings, profileOf(config.config))
+    // CI finding 을 합친다. **같은 줄이면 리뷰 쪽을 남기되 버리지 않는다** —
+    // CI 가 독립적으로 같은 곳을 짚었다는 사실을 리뷰 finding 에 적는다.
+    const withCi = mergeCiFindings(result.findings, ci)
+    if (withCi.suppressed > 0) {
+      io.stderr(`CI 실패 ${withCi.suppressed}건이 리뷰 지적과 같은 줄이라 합쳤다`)
+    }
+    const { inline } = partitionByProfile(withCi.merged, profileOf(config.config))
     // diff 를 넘겨 **앵커를 미리 검증한다.** 안 넘기면 범위가 diff 밖인 지적
     // 하나가 배치 전체를 422 로 떨어뜨린다.
     const posted = await gh.postInlineComments(pr, inline, diffForChecks)

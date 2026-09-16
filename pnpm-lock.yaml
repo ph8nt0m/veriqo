@@ -77,6 +77,9 @@ importers:
       '@veriqo/store':
         specifier: workspace:*
         version: link:../store
+      '@veriqo/tools':
+        specifier: workspace:*
+        version: link:../tools
 
   packages/commands:
     dependencies:

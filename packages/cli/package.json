@@ -23,7 +23,8 @@
     "@veriqo/daemon": "workspace:*",
     "@veriqo/store": "workspace:*",
     "@veriqo/learnings": "workspace:*",
-    "@veriqo/stack": "workspace:*"
+    "@veriqo/stack": "workspace:*",
+    "@veriqo/tools": "workspace:*"
   },
   "bin": {
     "veriqo": "./dist/cli.js"
