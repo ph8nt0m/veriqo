@@ -685,7 +685,20 @@ export class GithubAdapter implements ScmAdapter {
         'api',
         `repos/${owner}/${repo}/commits?path=${encodeURIComponent(path)}&per_page=${limit}`,
       ])
-    } catch {
+    } catch (e) {
+      /**
+       * **조용히 빈 배열을 주지 않는다.**
+       *
+       * 이 엔드포인트는 `Contents: read` 를 요구한다. GitHub App 명의로 돌면서
+       * 그 권한을 안 준 경우(ADR-0013 개정의 기본 권장)가 정상적으로 있는데,
+       * 그때 빈 배열을 조용히 돌려주면 "최근 기여자가 없다"로 읽힌다 —
+       * 사실은 "물어볼 권한이 없다"다.
+       */
+      this.opts.onLog?.(
+        `${path} 의 기여자를 읽지 못했다 (Contents 권한이 없을 수 있다): ${
+          maskCredentials(e instanceof Error ? e.message : String(e)).split('\n')[0] ?? ''
+        }`,
+      )
       return []
     }
     if (!Array.isArray(rows)) return []
