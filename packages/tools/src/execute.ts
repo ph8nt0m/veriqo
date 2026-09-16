@@ -38,6 +38,14 @@ export async function resolveRunner(
   toolId: string,
   repoRoot: string,
   pathEnv = process.env.PATH ?? '',
+  /**
+   * 프로비저닝 캐시 (ADR-0005 2계층).
+   *
+   * **마지막에 본다.** 프로젝트가 고정한 버전 > 시스템 설치 > 우리가 받은 것.
+   * 순서를 뒤집으면 리포의 설정·suppression 과 안 맞는 버전이 돌아 엉뚱한
+   * 진단이 나온다 — 우리 버전을 우선하는 것이 더 "정확해" 보이지만 틀렸다.
+   */
+  cacheDir?: string,
 ): Promise<string | undefined> {
   const local = join(repoRoot, 'node_modules', '.bin', toolId)
   if (await isExecutable(local)) return local
@@ -46,6 +54,10 @@ export async function resolveRunner(
     const candidate = join(dir, toolId)
     if (await isExecutable(candidate)) return candidate
   }
+  if (cacheDir !== undefined) {
+    const cached = join(cacheDir, toolId)
+    if (await isExecutable(cached)) return cached
+  }
   return undefined
 }
 
@@ -53,11 +65,13 @@ export async function resolveRunner(
 export async function availableRunners(
   toolIds: readonly string[],
   repoRoot: string,
+  cacheDir?: string,
 ): Promise<Set<string>> {
   const found = new Set<string>()
   await Promise.all(
     toolIds.map(async (id) => {
-      if ((await resolveRunner(id, repoRoot)) !== undefined) found.add(id)
+      const at = await resolveRunner(id, repoRoot, process.env.PATH ?? '', cacheDir)
+      if (at !== undefined) found.add(id)
     }),
   )
   return found

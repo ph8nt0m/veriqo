@@ -55,6 +55,7 @@ import { NO_SELF_LOGIN, recordAcceptance, recordMissed } from './acceptance-serv
 import { ciFindings, mergeCiFindings } from './ci-analysis.js'
 import type { CommandIo } from './review-command.js'
 import { ensureStack } from './stack-service.js'
+import { toolsCacheDir } from './tools-command.js'
 import { currentLogin } from './watch-command.js'
 
 /**
@@ -173,6 +174,8 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
       ...(flags.effort !== undefined ? { effort: flags.effort as never } : {}),
       // 게시하려면 워크스루 내용이 필요하다. 차원들과 프리픽스를 공유한다.
       walkthrough: true,
+      // 사용자가 `veriqo tools --install --yes` 로 받아 둔 것이 있으면 쓴다.
+      toolsCacheDir: toolsCacheDir(),
       ...(picked.selected.length > 0 ? { extraRules: toRuleEntries(picked.selected) } : {}),
       ...(decay.size > 0 ? { gate: { decay } } : {}),
       onProgress: (e: ProgressEvent) => {

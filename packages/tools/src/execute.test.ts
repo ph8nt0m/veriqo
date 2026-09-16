@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -228,6 +228,49 @@ describe('명령 구성', () => {
   it('레지스트리에 있는 툴만 명령을 가진다', () => {
     for (const id of Object.keys(COMMANDS)) {
       expect(toolById(id), id).toBeDefined()
+    }
+  })
+})
+
+describe('프로비저닝 캐시 우선순위', () => {
+  it('프로젝트 > 시스템 > 캐시 순으로 본다 — 뒤집으면 엉뚱한 진단이 나온다', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'veriqo-runner-'))
+    try {
+      const local = join(dir, 'node_modules', '.bin')
+      const cache = join(dir, 'cache')
+      await mkdir(local, { recursive: true })
+      await mkdir(cache, { recursive: true })
+      await writeFile(join(local, 'mytool'), '#!/bin/sh\n')
+      await chmod(join(local, 'mytool'), 0o755)
+      await writeFile(join(cache, 'mytool'), '#!/bin/sh\n')
+      await chmod(join(cache, 'mytool'), 0o755)
+
+      // 프로젝트 것이 이긴다.
+      expect(await resolveRunner('mytool', dir, '', cache)).toBe(join(local, 'mytool'))
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('프로젝트에 없으면 캐시를 쓴다', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'veriqo-runner-'))
+    try {
+      const cache = join(dir, 'cache')
+      await mkdir(cache, { recursive: true })
+      await writeFile(join(cache, 'mytool'), '#!/bin/sh\n')
+      await chmod(join(cache, 'mytool'), 0o755)
+      expect(await resolveRunner('mytool', dir, '', cache)).toBe(join(cache, 'mytool'))
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('캐시를 안 주면 캐시를 보지 않는다 — 설치하지 않은 것처럼 동작한다', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'veriqo-runner-'))
+    try {
+      expect(await resolveRunner('mytool', dir, '')).toBeUndefined()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
     }
   })
 })

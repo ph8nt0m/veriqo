@@ -60,6 +60,21 @@ export {
   parseYamllint,
 } from './parse.js'
 export {
+  type Availability,
+  binaryUrl,
+  consentText,
+  MANIFESTS,
+  manifestFor,
+  type OsArch,
+  type PlanInput as ProvisionPlanInput,
+  planProvision,
+  RUNNERS,
+  type RunCommand,
+  type Runner,
+  runCommandFor,
+  type ToolManifest,
+} from './provision.js'
+export {
   matchesTool,
   type Profile,
   TOOLS,

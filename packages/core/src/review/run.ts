@@ -127,6 +127,13 @@ export type ReviewRequest = {
   /** 문서·락파일만 바뀐 변경도 리뷰한다 */
   noSkipRules?: boolean
   /**
+   * 프로비저닝된 툴의 캐시 경로 (ADR-0005 2계층).
+   *
+   * **주지 않으면 캐시를 보지 않는다.** 사용자가 설치하지 않았으면 우리도
+   * 없는 것처럼 동작한다 — 리뷰가 몰래 받아 쓰는 일은 없다.
+   */
+  toolsCacheDir?: string
+  /**
    * learnings 에서 온 규약 (ADR-0008).
    *
    * **path instructions 뒤에 붙는다.** 둘이 충돌하면 path instructions 가
@@ -347,6 +354,7 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
           files,
           config: req.config,
           ...(req.concurrency !== undefined ? { concurrency: req.concurrency } : {}),
+          ...(req.toolsCacheDir !== undefined ? { toolsCacheDir: req.toolsCacheDir } : {}),
           onProgress: (line) => req.onProgress?.({ kind: 'analysis', line }),
         })
   if (analysis !== undefined) {

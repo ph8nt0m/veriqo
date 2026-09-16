@@ -121,6 +121,13 @@ export type AnalyzeOptions = {
   config: CodeRabbitConfig
   /** 동시 실행 한도. 리뷰어와 예산을 나눠 쓴다 */
   concurrency?: number
+  /**
+   * 프로비저닝 캐시 경로 (ADR-0005 2계층).
+   *
+   * **없으면 캐시를 보지 않는다** — 사용자가 `veriqo tools --install --yes`
+   * 를 치지 않았으면 우리도 없는 것처럼 동작해야 한다.
+   */
+  toolsCacheDir?: string
   onProgress?: (line: string) => void
 }
 
@@ -151,6 +158,10 @@ export async function runStaticAnalysis(opts: AnalyzeOptions): Promise<StaticAna
     availableRunners(
       TOOLS.map((t) => t.id),
       opts.repoRoot,
+      // 프로비저닝 캐시를 **마지막 순위로** 본다 (ADR-0005 2계층).
+      // 사용자가 `veriqo tools --install --yes` 로 받아 둔 것만 여기 있다 —
+      // 우리가 리뷰 중에 받는 일은 없다.
+      opts.toolsCacheDir,
     ),
   ])
 

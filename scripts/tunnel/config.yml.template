@@ -1,6 +1,6 @@
 # cloudflared named tunnel — Veriqo 대시보드 공개 (ADR-0002, ADR-0012)
 #
-# `scripts/tunnel/setup.sh` 가 __TUNNEL_ID__ 를 채워 ~/.cloudflared/config.yml 로 쓴다.
+# `scripts/tunnel/setup.sh` 가 터널 id 자리를 채워 ~/.cloudflared/config.yml 로 쓴다.
 # 직접 고칠 때는 ~/.cloudflared/config.yml 을 고치고 cloudflared 를 재시작한다.
 tunnel: __TUNNEL_ID__
 credentials-file: __CREDENTIALS_FILE__

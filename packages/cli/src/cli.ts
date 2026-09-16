@@ -8,6 +8,7 @@ import { type PostFlags, postCommand } from './post-command.js'
 import { runPrCommand } from './pr-command-runner.js'
 import { formatError, type ReviewFlags, reviewCommand } from './review-command.js'
 import { type SecurityFlags, securityCommand } from './security-command.js'
+import { type ToolsFlags, toolsCommand } from './tools-command.js'
 import { type WatchFlags, watchCommand } from './watch-command.js'
 
 /**
@@ -30,6 +31,7 @@ const USAGE = `veriqo — 로컬 코드 리뷰
   veriqo daemon [옵션]          데몬 + 대시보드를 띄운다 (127.0.0.1 전용)
   veriqo learnings [옵션]       learnings 를 보고 승인하고 파일로 내보낸다
   veriqo security --format <형식>  결과를 SARIF·CSV·JSON·agents 로 내보낸다
+  veriqo tools [id...]          프로비저닝 가능한 정적분석 툴을 보고 설치한다
 
 스코프 (ADR-0003):
   --base <브랜치>        이 브랜치와의 merge-base 부터 비교 (기본: 기본 브랜치 자동 감지)
@@ -59,6 +61,11 @@ const USAGE = `veriqo — 로컬 코드 리뷰
   --no-skip-rules        문서·락파일만 바뀐 변경도 리뷰한다
   --concurrency <n>      동시에 띄우는 claude 프로세스 수 (기본 4)
   --cwd <경로>           이 디렉터리의 리포를 리뷰한다 (기본: 현재 디렉터리)
+
+veriqo tools 전용:
+  --install              설치한다 (--yes 가 함께 있어야 실제로 받는다)
+  --yes                  동의. **없으면 무엇이 생기는지 보여주기만 한다**
+  --json                 JSON 으로 출력한다
 
 veriqo security 전용:
   --format <형식>        sarif · csv · json · agents (기본 sarif)
@@ -124,6 +131,7 @@ async function main(argv: string[]): Promise<number> {
     'daemon',
     'learnings',
     'security',
+    'tools',
   ]
   if (!KNOWN.includes(command)) {
     process.stderr.write(`알 수 없는 커맨드: ${command}\n\n${USAGE}`)
@@ -140,7 +148,7 @@ async function main(argv: string[]): Promise<number> {
     parsed = parseArgs({
       args: argv.slice(1),
       // `pr` 과 `trust` 는 대상을 positional 로 받는다.
-      allowPositionals: command === 'pr' || command === 'trust',
+      allowPositionals: command === 'pr' || command === 'trust' || command === 'tools',
       options: {
         base: { type: 'string' },
         'base-commit': { type: 'string' },
@@ -190,6 +198,8 @@ async function main(argv: string[]): Promise<number> {
         format: { type: 'string' },
         out: { type: 'string' },
         'security-only': { type: 'boolean' },
+        install: { type: 'boolean' },
+        yes: { type: 'boolean' },
         approve: { type: 'string' },
         reject: { type: 'string' },
       },
@@ -355,6 +365,15 @@ async function main(argv: string[]): Promise<number> {
       hookFlags.failOn = failOn as 'critical' | 'major' | 'minor'
     }
     return await hookCommand(hookFlags, io)
+  }
+
+  if (command === 'tools') {
+    const tf: ToolsFlags = {}
+    if (parsed.positionals.length > 0) tf.ids = parsed.positionals
+    if (v.install === true) tf.install = true
+    if (v.yes === true) tf.yes = true
+    if (v.json === true) tf.json = true
+    return await toolsCommand(tf, io)
   }
 
   if (command === 'security') {
