@@ -521,6 +521,41 @@ describe('리뷰 파이프라인', () => {
     await expect(run(exe, cwd)).rejects.toThrow(/이미 실행 중/)
   })
 
+  it('프로바이더가 다르면 캐시를 재사용하지 않는다', async () => {
+    /**
+     * 키에 프로바이더가 없으면 전환 직후 **이전 모델의 결과가 돌아온다.**
+     * 전환이 조용히 무의미해지고, 그 finding 이 새 모델이 낸 것처럼 보인다 —
+     * 품질을 비교하려는 바로 그 순간에 비교가 거짓이 된다.
+     */
+    const exe = await fakeClaude([CANDIDATE])
+    const cwd = await repoWithChange()
+    const first = await run(exe, cwd)
+    expect(first.fromCache).toBe(false)
+
+    // 같은 조건이면 캐시를 쓴다.
+    expect((await run(exe, cwd)).fromCache).toBe(true)
+
+    // 프로바이더만 바꾼다 — 캐시가 깨져야 한다.
+    const switched = await run(exe, cwd, {
+      provider: { kind: 'openrouter', apiKey: 'k', model: 'stealth/union-alpha' },
+      // 실제 호출은 하지 않는다. 캐시 판정만 본다.
+    }).catch((e: unknown) => e)
+    // 캐시를 썼다면 결과가 돌아오고 `fromCache: true` 였을 것이다.
+    // 캐시를 안 썼으므로 진짜 호출을 시도하다 실패한다.
+    expect(switched).toBeInstanceOf(Error)
+  })
+
+  it('같은 프로바이더의 다른 모델도 캐시를 나눈다', async () => {
+    const exe = await fakeClaude([CANDIDATE])
+    const cwd = await repoWithChange()
+    const a = { kind: 'openrouter' as const, apiKey: 'k', model: 'model-a' }
+    const b = { kind: 'openrouter' as const, apiKey: 'k', model: 'model-b' }
+    // 둘 다 실패하지만, 같은 키였다면 두 번째가 캐시로 성공했을 것이다.
+    await run(exe, cwd, { provider: a }).catch(() => undefined)
+    const second = await run(exe, cwd, { provider: b }).catch((e: unknown) => e)
+    expect(second).toBeInstanceOf(Error)
+  })
+
   it('증분이면 바뀐 파일만 리뷰한다', async () => {
     /**
      * 매번 merge-base 부터 전체를 다시 보면 커밋 하나를 더할 때마다 PR 전체

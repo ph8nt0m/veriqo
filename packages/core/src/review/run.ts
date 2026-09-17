@@ -386,6 +386,16 @@ function rateLimitError(
   )
 }
 
+/**
+ * 캐시 키에 들어갈 프로바이더 표기.
+ *
+ * 모델 id 까지 넣는다 — 같은 OpenRouter 라도 모델이 다르면 결과가 다르다.
+ */
+function providerKey(p: ProviderChoice | undefined): string {
+  if (p === undefined || p.kind === 'claude') return 'claude'
+  return `openrouter:${p.model}`
+}
+
 /** `reviews.path_instructions` 를 변경 파일에 매칭해 룰로 만든다 */
 function rulesFromConfig(config: CodeRabbitConfig, files: readonly string[]): RuleEntry[] {
   const declared = (config.reviews?.path_instructions ?? []) as PathInstruction[]
@@ -549,8 +559,15 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     patchId: pid,
     configHash: configHash(req.config),
     rulesHash: stableHash(rules),
-    // 차원 집합이 바뀌면 결과도 달라진다 — 캐시 키에 들어가야 한다.
-    engineVersion: `${ENGINE_VERSION}:${[...dimensions].sort().join('+')}`,
+    /**
+     * 차원 집합이 바뀌면 결과도 달라진다 — 캐시 키에 들어가야 한다.
+     *
+     * **모델도 마찬가지다.** 프로바이더를 바꿨는데 키가 같으면 `findReusable`
+     * 이 **이전 모델의 결과를 돌려준다.** 그러면 전환이 조용히 무의미해지고,
+     * 더 나쁘게는 그 finding 이 새 모델이 낸 것처럼 보인다 — 품질을 비교하려는
+     * 바로 그 순간에 비교가 거짓이 된다.
+     */
+    engineVersion: `${ENGINE_VERSION}:${[...dimensions].sort().join('+')}:${providerKey(req.provider)}`,
   })
 
   // **값싼 경로를 먼저 쓴다** (ADR-0005). 진단을 컨텍스트에 넣어 리뷰어가
