@@ -75,6 +75,15 @@ export function parsePrUrl(url: string): PrRef | undefined {
   return { owner, repo, number: Number.parseInt(num, 10) }
 }
 
+/**
+ * 명의가 바뀌어 버려진 워크스루에 남기는 안내.
+ *
+ * **마커를 넣지 않는다.** 넣으면 다음 리뷰가 이 코멘트를 다시 워크스루
+ * 후보로 집는다.
+ */
+const STALE_WALKTHROUGH =
+  '_이 워크스루는 Veriqo 가 GitHub App 명의로 옮겨 가기 전에 올린 것이다. 최신 내용은 아래의 새 워크스루 코멘트에 있다._'
+
 /** 우리가 다는 상태 체크의 context. 우리 실패를 고치라고 시키면 안 된다 */
 export const VERIQO_CHECK_CONTEXT = 'veriqo/review'
 
@@ -292,23 +301,62 @@ export class GithubAdapter implements ScmAdapter {
 
     const base = `repos/${pr.owner}/${pr.repo}`
     const existing = await this.fetchExistingComments(pr)
-    // 마커가 있는 우리 코멘트를 찾는다. reviewKey 가 달라도 **같은 코멘트를
-    // 갱신한다** — PR 하나에 워크스루는 하나다.
-    const mine = existing.find(
+    const marked = existing.filter(
       (c) => c.kind === 'issue' && readMarker(c.body, WALKTHROUGH_MARKER) !== undefined,
     )
+
+    /**
+     * **작성자가 우리여야 갱신한다.**
+     *
+     * 예전에는 마커만 보고 고쳤다. 그런데 **GitHub 은 코멘트를 언제나 최초
+     * 작성자에게 귀속시킨다** — 수정해도 이름이 바뀌지 않는다. 그래서 사용자
+     * 토큰으로 돌던 시절에 만든 워크스루를 App 이 이어받아 고치면, 봇으로
+     * 옮긴 뒤에도 요약은 영원히 사람 이름으로 남는다. 실제로 그렇게 됐고,
+     * 인라인 코멘트만 봇이고 워크스루만 사람인 이상한 PR 이 나왔다.
+     *
+     * 로그인 이름을 묻지 않고 **봇이냐 사람이냐**로 가른다. 설치 토큰으로는
+     * `/app` 을 부를 수 없고(JWT 가 필요하다), 마커가 이미 우리 것이므로
+     * 종류만 맞으면 우리 코멘트다.
+     */
+    const postingAsApp = this.opts.appToken !== undefined
+    const mine = marked.find((c) => (c.authorIsBot === true) === postingAsApp)
 
     if (mine !== undefined) {
       await this.write(
         ['api', '--method', 'PATCH', `${base}/issues/comments/${mine.id}`, '-f', `body=${body}`],
         `워크스루 갱신 (코멘트 ${mine.id})`,
       )
-      return
+    } else {
+      await this.write(
+        ['api', '--method', 'POST', `${base}/issues/${pr.number}/comments`, '-f', `body=${body}`],
+        postingAsApp && marked.length > 0
+          ? '워크스루 신규 게시 — 기존 것은 다른 명의라 이어받지 않는다'
+          : '워크스루 신규 게시',
+      )
     }
-    await this.write(
-      ['api', '--method', 'POST', `${base}/issues/${pr.number}/comments`, '-f', `body=${body}`],
-      '워크스루 신규 게시',
-    )
+
+    /**
+     * 남의 명의로 된 옛 워크스루를 **비석으로 바꾼다.**
+     *
+     * 지우지 않는다 — 남의 코멘트를 삭제하는 것은 되돌릴 수 없다. 그대로 두면
+     * 한 PR 에 워크스루가 둘이라 어느 쪽이 최신인지 알 수 없으므로, 내용만
+     * 짧은 안내로 바꾼다. **마커를 남기지 않는다** — 남기면 다음 리뷰가 이것을
+     * 다시 후보로 집는다.
+     */
+    for (const stale of marked) {
+      if (stale === mine) continue
+      await this.write(
+        [
+          'api',
+          '--method',
+          'PATCH',
+          `${base}/issues/comments/${stale.id}`,
+          '-f',
+          `body=${STALE_WALKTHROUGH}`,
+        ],
+        `옛 워크스루 정리 (코멘트 ${stale.id}, 작성자 ${stale.author ?? '알 수 없음'})`,
+      )
+    }
   }
 
   async updatePrBody(pr: PrRef, body: string): Promise<void> {

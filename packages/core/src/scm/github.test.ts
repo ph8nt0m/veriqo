@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { Finding } from '../finding.js'
 import { decideCheck, GithubAdapter, parsePrUrl } from './github.js'
-import { findingMarker, walkthroughMarker } from './render.js'
+import { findingMarker, WALKTHROUGH_MARKER, walkthroughMarker } from './render.js'
 import type { PrRef } from './types.js'
 
 const PR: PrRef = { owner: 'acme', repo: 'app', number: 7 }
@@ -183,6 +183,108 @@ describe('워크스루 upsert', () => {
     const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
     await gh.upsertWalkthrough(PR, 'k', `본문\n${walkthroughMarker('k')}`)
     expect(await readLog(argsLog)).toContain('issues/comments/99')
+  })
+
+  /**
+   * 인자 로그를 `{메서드, 경로}` 로 쪼갠다.
+   *
+   * **`toContain('issues/7/comments')` 로는 못 가른다** — 그 경로는 기존
+   * 코멘트를 **조회**할 때도 쓰인다. 메서드를 안 보면 새로 달았는지 읽기만
+   * 했는지 구별되지 않아서, 옛 동작으로 되돌려도 통과하는 테스트가 된다.
+   */
+  const calls = (log: string): Array<{ method: string; path: string }> =>
+    log
+      .split('\n')
+      .filter((l) => l.startsWith('api '))
+      .map((l) => {
+        const parts = l.split(' ')
+        const mi = parts.indexOf('--method')
+        return {
+          method: mi >= 0 ? (parts[mi + 1] ?? 'GET') : 'GET',
+          path: parts.find((x) => x.startsWith('repos/')) ?? '',
+        }
+      })
+
+  const humanWalkthrough = (id: number) => ({
+    id,
+    body: `옛 워크스루\n${walkthroughMarker('old')}`,
+    user: { login: 'ph8nt0m', type: 'User' },
+  })
+  const botWalkthrough = (id: number) => ({
+    id,
+    body: `봇 워크스루\n${walkthroughMarker('old')}`,
+    user: { login: 'veriqo-acme[bot]', type: 'Bot' },
+  })
+
+  it('App 명의일 때 사람이 쓴 워크스루를 이어받지 않는다', async () => {
+    // GitHub 은 코멘트를 **최초 작성자**에게 귀속시킨다. 수정해도 이름이
+    // 안 바뀌므로, 사용자 토큰 시절 코멘트를 App 이 고치면 요약만 영원히
+    // 사람 이름으로 남는다. 실제로 그렇게 됐다.
+    const { exe, argsLog } = await fakeGh({ issueComments: [humanWalkthrough(555)] })
+    const gh = new GithubAdapter({
+      repoRoot: '/tmp',
+      executable: exe,
+      appToken: async () => 'tok',
+    })
+    // **한 줄짜리 본문을 쓴다.** 가짜 `gh` 가 `echo "$@"` 로 기록하므로 본문에
+    // 개행이 있으면 로그 한 줄에 마커가 안 잡힌다 — 마커가 빠진 것과 구별되지 않는다.
+    await gh.upsertWalkthrough(PR, 'k', `새 본문 ${walkthroughMarker('k')}`)
+    const log = await readLog(argsLog)
+    expect(calls(log), '새 코멘트를 만들어야 한다').toContainEqual({
+      method: 'POST',
+      path: 'repos/acme/app/issues/7/comments',
+    })
+    // **새 본문이 어디로 갔는지**가 핵심이다. 555 에도 PATCH 가 가지만 그건
+    // 비석이고, 워크스루 내용이 거기 들어가면 이름이 사람으로 남는다.
+    const lines = log.split('\n')
+    const posted = lines.find((l) => l.includes('--method POST'))
+    const patched = lines.find((l) => l.includes('issues/comments/555'))
+    expect(posted).toContain(walkthroughMarker('k'))
+    expect(patched, '옛 코멘트에 새 워크스루를 넣으면 안 된다').not.toContain(
+      walkthroughMarker('k'),
+    )
+  })
+
+  it('App 명의일 때 봇이 쓴 워크스루는 이어받는다', async () => {
+    const { exe, argsLog } = await fakeGh({ issueComments: [botWalkthrough(777)] })
+    const gh = new GithubAdapter({
+      repoRoot: '/tmp',
+      executable: exe,
+      appToken: async () => 'tok',
+    })
+    await gh.upsertWalkthrough(PR, 'k', `새 본문\n${walkthroughMarker('k')}`)
+    const c = calls(await readLog(argsLog))
+    expect(c).toContainEqual({ method: 'PATCH', path: 'repos/acme/app/issues/comments/777' })
+    expect(c, '중복을 만들면 안 된다').not.toContainEqual({
+      method: 'POST',
+      path: 'repos/acme/app/issues/7/comments',
+    })
+  })
+
+  it('사용자 명의일 때 봇이 쓴 워크스루를 이어받지 않는다', async () => {
+    // 반대 방향도 같다 — 사용자 토큰으로 봇 코멘트를 고쳐도 이름은 봇이다.
+    const { exe, argsLog } = await fakeGh({ issueComments: [botWalkthrough(888)] })
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    await gh.upsertWalkthrough(PR, 'k', `새 본문\n${walkthroughMarker('k')}`)
+    expect(calls(await readLog(argsLog))).toContainEqual({
+      method: 'POST',
+      path: 'repos/acme/app/issues/7/comments',
+    })
+  })
+
+  it('버려진 워크스루를 비석으로 바꾸되 마커는 남기지 않는다', async () => {
+    // 마커를 남기면 다음 리뷰가 이 코멘트를 다시 워크스루 후보로 집는다.
+    const { exe, argsLog } = await fakeGh({ issueComments: [humanWalkthrough(555)] })
+    const gh = new GithubAdapter({
+      repoRoot: '/tmp',
+      executable: exe,
+      appToken: async () => 'tok',
+    })
+    await gh.upsertWalkthrough(PR, 'k', `새 본문\n${walkthroughMarker('k')}`)
+    const line = (await readLog(argsLog)).split('\n').find((l) => l.includes('issues/comments/555'))
+    expect(line, '옛 코멘트를 정리해야 한다').toBeDefined()
+    expect(line).toContain('PATCH')
+    expect(line, '비석에 마커가 있으면 안 된다').not.toContain(WALKTHROUGH_MARKER)
   })
 
   it('본문에 마커가 없으면 거부한다', async () => {
