@@ -1,5 +1,6 @@
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
+import { appCredentialsFrom, applyCredentials, loadCredentialsFile } from '@veriqo/core'
 import { baseUrl, configDir, type DaemonInfo, discoverDaemon, startDaemon } from '@veriqo/daemon'
 import { orgWatchCommand } from './org-watch-command.js'
 import type { CommandIo } from './review-command.js'
@@ -65,6 +66,23 @@ export async function daemonCommand(flags: DaemonFlags, io: CommandIo): Promise<
   }
 
   const password = flags.publicUrl === undefined ? undefined : await resolvePassword(flags)
+
+  /**
+   * 자격증명 파일을 env 에 채운다 — **env 가 이긴다.**
+   *
+   * 예전에는 env 뿐이어서, 데몬을 띄울 때 빼먹으면 웹훅이 올바른 서명까지
+   * 막고(실제로 겪었다) App 자격증명은 **조용히 사용자 토큰으로 떨어졌다.**
+   * 둘째가 특히 나쁘다 — 리뷰가 봇이 아니라 사람 명의로 올라가는데 아무
+   * 표시가 없다.
+   */
+  try {
+    applyCredentials(process.env, loadCredentialsFile())
+  } catch (e) {
+    // **깨진 설정으로 돌지 않는다.** 여기서 계속 가면 사용자 명의로 리뷰가 올라간다.
+    io.stderr(e instanceof Error ? e.message : String(e))
+    return 1
+  }
+
   /**
    * 웹훅 시크릿.
    *
@@ -130,6 +148,19 @@ export async function daemonCommand(flags: DaemonFlags, io: CommandIo): Promise<
     webhookSecret === undefined
       ? '웹훅: 꺼짐 — `VERIQO_WEBHOOK_SECRET` 이 없다 (폴링만 돈다)'
       : `웹훅: ${flags.publicUrl ?? baseUrl(handle.info)}/api/webhook/github`,
+  )
+  /**
+   * **누구 명의로 리뷰가 올라가는지 시작할 때 말한다.**
+   *
+   * App 자격증명이 없으면 사용자 토큰으로 떨어지는데, 그것이 조용하면
+   * 동료가 봇의 지적을 사람이 쓴 것으로 읽는다. 기본값이 무엇인지가 아니라
+   * **지금 이 프로세스가 무엇을 쓸 것인지**를 적는다.
+   */
+  const appCreds = appCredentialsFrom(process.env)
+  io.stdout(
+    appCreds === undefined
+      ? '리뷰 명의: 내 GitHub 계정 — GitHub App 자격증명이 없다'
+      : `리뷰 명의: GitHub App (app ${appCreds.appId}, installation ${appCreds.installationId})`,
   )
   io.stdout('브라우저에서 위 주소를 열면 대시보드가 뜬다.')
   if (flags.publicUrl !== undefined) {

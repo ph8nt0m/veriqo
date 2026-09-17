@@ -270,6 +270,13 @@ export {
   parseCodeowners,
 } from './scm/codeowners.js'
 export {
+  applyCredentials,
+  CredentialsError,
+  defaultCredentialsPath,
+  loadCredentialsFile,
+  type StoredCredentials,
+} from './scm/credentials-file.js'
+export {
   applySummary,
   DEFAULT_SUMMARY_PLACEHOLDER,
   DEFAULT_TITLE_PLACEHOLDER,
