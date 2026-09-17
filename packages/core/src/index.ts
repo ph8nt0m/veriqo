@@ -154,6 +154,17 @@ export {
   type RetryCategory,
 } from './provider/events.js'
 export {
+  DEVIN_READ_ONLY,
+  DEVIN_TIMEOUT_MS,
+  DevinError,
+  type DevinOptions,
+  extractJson,
+  normalizeOutput,
+  normalizeSeverity,
+  runDevin,
+  stripRepoConfig,
+} from './provider/devin.js'
+export {
   MAX_TURNS as OPENROUTER_MAX_TURNS,
   OpenRouterError,
   type OpenRouterOptions,

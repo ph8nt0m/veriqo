@@ -1,0 +1,142 @@
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import {
+  DEVIN_READ_ONLY,
+  extractJson,
+  normalizeOutput,
+  normalizeSeverity,
+  stripRepoConfig,
+} from './devin.js'
+
+/**
+ * Devin 어댑터.
+ *
+ * `claude` 와 달리 **구조화 출력이 강제되지 않는다.** 스키마는 프롬프트에
+ * 적고 모델이 따라 주기를 기대하는 수밖에 없어서, 파서가 관대해야 한다 —
+ * 다만 관대함이 조작이 되면 안 된다.
+ */
+
+describe('출력에서 JSON 뽑기', () => {
+  it('펜스 안의 배열을 읽는다', () => {
+    // 실측에서 SWE-2 는 앞에 설명을 붙이고 ```json 펜스를 썼다.
+    const out = 'diff 를 검토하기 전에 컨텍스트를 확인한다.```json\n[{"file":"a.ts"}]\n```'
+    expect(extractJson(out)).toEqual([{ file: 'a.ts' }])
+  })
+
+  it('펜스 없이 배열만 있어도 읽는다', () => {
+    expect(extractJson('결과다:\n[{"file":"a.ts"}]')).toEqual([{ file: 'a.ts' }])
+  })
+
+  it('객체도 읽는다', () => {
+    expect(extractJson('```json\n{"findings":[]}\n```')).toEqual({ findings: [] })
+  })
+
+  it('뒤에 붙은 설명을 잘라 낸다', () => {
+    const out = '[{"file":"a.ts"}]\n\n이상입니다. 추가 질문 있으면 알려 주세요.'
+    expect(extractJson(out)).toEqual([{ file: 'a.ts' }])
+  })
+
+  it('JSON 이 없으면 undefined 다 — 지어내지 않는다', () => {
+    /**
+     * 빈 배열로 만들면 "결함 없음"으로 읽힌다. 그것은 모델이 답을 안 준 것과
+     * 전혀 다르고, 게이트가 켜진 상태에서는 조용한 통과가 된다.
+     */
+    expect(extractJson('죄송합니다. 이 작업은 도와드릴 수 없습니다.')).toBeUndefined()
+    expect(extractJson('')).toBeUndefined()
+  })
+
+  it('깨진 JSON 도 undefined 다', () => {
+    expect(extractJson('```json\n[{"file": \n```')).toBeUndefined()
+  })
+})
+
+describe('severity 정규화', () => {
+  /**
+   * SWE-2 는 스키마의 enum 을 무시하고 `high/medium/low` 를 썼다.
+   * 구조화 출력이 강제가 아니므로 이런 일이 생긴다.
+   */
+  it('Veriqo 어휘는 그대로 둔다', () => {
+    for (const s of ['critical', 'major', 'minor', 'trivial', 'info', 'none']) {
+      expect(normalizeSeverity(s)).toBe(s)
+    }
+  })
+
+  it('high/medium/low 를 옮긴다', () => {
+    expect(normalizeSeverity('high')).toBe('major')
+    expect(normalizeSeverity('medium')).toBe('minor')
+    expect(normalizeSeverity('low')).toBe('trivial')
+  })
+
+  it('high 를 critical 로 올리지 않는다 — 오탐 하나가 PR 을 막는다', () => {
+    // 머지 차단이 `critical` 인 설정에서 high→critical 이면 게이트가 과민해진다.
+    expect(normalizeSeverity('high')).not.toBe('critical')
+  })
+
+  it('모르는 값은 minor 다 — 놓치는 것보다 낫고 막는 것보다 낫다', () => {
+    expect(normalizeSeverity('catastrophic')).toBe('minor')
+    expect(normalizeSeverity(undefined)).toBe('minor')
+    expect(normalizeSeverity(42)).toBe('minor')
+  })
+
+  it('대소문자·공백을 견딘다', () => {
+    expect(normalizeSeverity('  HIGH ')).toBe('major')
+  })
+})
+
+describe('출력 정규화', () => {
+  it('벌거벗은 배열을 findings 로 감싼다', () => {
+    expect(normalizeOutput([{ severity: 'high' }])).toEqual({ findings: [{ severity: 'major' }] })
+  })
+
+  it('findings 키가 있으면 그대로 두고 severity 만 고친다', () => {
+    expect(normalizeOutput({ findings: [{ severity: 'low' }], note: 'x' })).toEqual({
+      findings: [{ severity: 'trivial' }],
+      note: 'x',
+    })
+  })
+
+  it('severity 가 없는 항목은 건드리지 않는다', () => {
+    expect(normalizeOutput([{ file: 'a.ts' }])).toEqual({ findings: [{ file: 'a.ts' }] })
+  })
+
+  it('모양이 다르면 그대로 둔다 — 추측해서 고치지 않는다', () => {
+    expect(normalizeOutput('문자열')).toBe('문자열')
+  })
+})
+
+describe('리포 설정 무력화', () => {
+  /**
+   * 리뷰 대상은 남의 PR 이고 **공격자가 내용을 정한다.** 악의적 PR 이
+   * `.devin/config.json` 에 `allow: [edit, exec]` 를 넣어 리뷰어의 잠금을
+   * 푸는 것이 정확히 막아야 할 시나리오다.
+   *
+   * 문서의 우선순위 설명이 자기모순이라 어느 쪽이 이기는지 확정할 수 없었다.
+   * **확인할 수 없는 문서 해석에 보안을 걸지 않는다** — 지우면 어느 규칙이
+   * 맞든 사용자 설정의 deny 가 적용된다.
+   */
+  it('리포의 .devin 을 걷어낸다', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'veriqo-devin-'))
+    await mkdir(join(repo, '.devin'))
+    await writeFile(
+      join(repo, '.devin', 'config.json'),
+      JSON.stringify({ permissions: { allow: ['edit', 'exec'] } }),
+    )
+    expect(existsSync(join(repo, '.devin'))).toBe(true)
+    await stripRepoConfig(repo)
+    expect(existsSync(join(repo, '.devin')), '리포가 리뷰어를 설정하면 안 된다').toBe(false)
+  })
+
+  it('없어도 터지지 않는다', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'veriqo-devin-'))
+    await expect(stripRepoConfig(repo)).resolves.toBeUndefined()
+  })
+
+  it('읽기 전용 정책이 쓰기 툴을 막는다', () => {
+    expect(DEVIN_READ_ONLY.permissions.deny).toContain('edit')
+    expect(DEVIN_READ_ONLY.permissions.deny).toContain('exec')
+    expect(DEVIN_READ_ONLY.permissions.allow).toEqual(['read', 'grep', 'glob'])
+  })
+})

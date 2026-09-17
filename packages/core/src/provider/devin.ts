@@ -1,0 +1,298 @@
+import { type ChildProcess, spawn } from 'node:child_process'
+import { rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import { sanitizeArg } from './claude.js'
+import type { ProviderEvent } from './events.js'
+
+/**
+ * Devin CLI 프로바이더 (SWE-2 Max 등).
+ *
+ * `claude` CLI 와 같은 모양이다 — `-p` 로 단일 턴을 돌리고 출력을 받는다.
+ * 그래서 프로세스 관리는 비슷하지만 **두 가지가 근본적으로 다르다.**
+ *
+ * ## 1. 구조화 출력이 강제되지 않는다
+ *
+ * `--json-schema` 에 해당하는 플래그가 없다. 스키마는 프롬프트에 적고 모델이
+ * 따라 주기를 기대하는 수밖에 없다. 실측에서 SWE-2 Max 는 잘 따랐지만
+ * **앞에 잡소리를 붙였고**(`diff 를 검토하기 전에…`) severity 값도 스키마의
+ * enum 이 아니라 `high/medium/low` 를 썼다.
+ *
+ * 그래서 파서가 관대해야 한다. 다만 **관대함이 조작이 되면 안 된다** —
+ * JSON 을 못 찾으면 지어내지 않고 실패한다.
+ *
+ * ## 2. 리뷰 대상 리포가 리뷰어를 설정할 수 있다
+ *
+ * Devin 은 `.devin/config.json`(프로젝트) 과 `~/.config/devin/config.json`
+ * (사용자) 을 읽는다. 문서의 우선순위 설명이 자기모순이라 어느 쪽이 이기는지
+ * 확정할 수 없었다.
+ *
+ * **확인할 수 없는 문서 해석에 보안을 걸지 않는다.** 리뷰 전에 클론에서
+ * `.devin/` 를 걷어낸다 — 그러면 프로젝트 설정이 아예 존재하지 않으므로
+ * 어느 우선순위 규칙이 맞든 사용자 설정의 deny 가 적용된다.
+ *
+ * 리뷰 대상은 남의 PR 이고 **공격자가 내용을 정한다.** 악의적 PR 이
+ * `.devin/config.json` 에 `allow: [edit, exec]` 를 넣어 리뷰어의 잠금을 푸는
+ * 것이 정확히 막아야 할 시나리오다.
+ */
+
+/** 리뷰가 쓰는 툴. Devin 의 툴 이름은 소문자다 */
+export const DEVIN_READ_ONLY = {
+  permissions: { deny: ['edit', 'exec'], allow: ['read', 'grep', 'glob'] },
+} as const
+
+export type DevinOptions = {
+  /** 리뷰 대상 리포 */
+  cwd: string
+  /** 예: `swe-2-max` */
+  model: string
+  executable?: string
+  /**
+   * 한 호출의 상한.
+   *
+   * 실측으로 차원당 7.5분이 걸렸다. 그보다 한참 길면 무언가 잘못된 것이고,
+   * 영원히 매달려 있으면 리뷰가 끝나지 않는다.
+   */
+  timeoutMs?: number
+}
+
+/** 실측 7.5분 × 여유. 넘으면 그 호출을 실패로 본다 */
+export const DEVIN_TIMEOUT_MS = 20 * 60 * 1000
+
+export type DevinHandle = {
+  events: AsyncIterableIterator<ProviderEvent>
+  cancel: () => Promise<void>
+}
+
+export class DevinError extends Error {
+  constructor(
+    message: string,
+    readonly stderr?: string,
+  ) {
+    super(message)
+    this.name = 'DevinError'
+  }
+}
+
+/**
+ * 리뷰 대상 리포가 리뷰어를 설정하지 못하게 한다.
+ *
+ * **지우는 것이 맞다.** 이 클론은 우리가 만든 것이고 매 리뷰마다
+ * `checkout --force` 로 다시 세운다. 워킹 트리가 더러워져도 diff 는 git
+ * 리비전에서 뜨므로(`base..head`) 리뷰 범위가 달라지지 않는다.
+ */
+export async function stripRepoConfig(cwd: string): Promise<void> {
+  await rm(join(cwd, '.devin'), { recursive: true, force: true })
+}
+
+/**
+ * 출력에서 JSON 을 뽑는다.
+ *
+ * 모델이 앞뒤에 설명을 붙인다. 펜스(```json)가 있으면 그 안을, 없으면 첫
+ * 배열/객체를 찾는다.
+ *
+ * **못 찾으면 undefined 다.** 지어내거나 빈 배열로 만들지 않는다 — 빈 결과는
+ * "결함 없음"으로 읽히고, 그것이 모델이 답을 안 준 것과 같아지면 조용한 통과가
+ * 된다.
+ */
+export function extractJson(text: string): unknown {
+  const fenced = /```(?:json)?\s*\n([\s\S]*?)```/.exec(text)
+  const candidates: string[] = []
+  if (fenced?.[1] !== undefined) candidates.push(fenced[1])
+
+  // 펜스가 없거나 그 안이 JSON 이 아닐 수 있다. 원문에서도 찾는다.
+  const start = text.search(/[[{]/)
+  if (start >= 0) candidates.push(text.slice(start))
+
+  for (const c of candidates) {
+    const parsed = tryParse(c)
+    if (parsed !== undefined) return parsed
+  }
+  return undefined
+}
+
+/** 뒤에 붙은 잡소리를 잘라 가며 파싱해 본다 */
+function tryParse(s: string): unknown {
+  const trimmed = s.trim()
+  try {
+    return JSON.parse(trimmed)
+  } catch {
+    // 닫는 괄호까지만 잘라 본다 — 뒤에 설명이 붙은 경우다.
+    const last = Math.max(trimmed.lastIndexOf(']'), trimmed.lastIndexOf('}'))
+    if (last <= 0) return undefined
+    try {
+      return JSON.parse(trimmed.slice(0, last + 1))
+    } catch {
+      return undefined
+    }
+  }
+}
+
+/**
+ * severity 를 Veriqo 어휘로 옮긴다.
+ *
+ * SWE-2 는 스키마의 enum 을 무시하고 `high/medium/low` 를 썼다. 구조화 출력이
+ * 강제가 아니므로 이런 일이 생긴다.
+ *
+ * **높은 쪽으로 올려 잡지 않는다.** `high → critical` 로 매핑하면 머지 차단이
+ * `critical` 인 설정에서 오탐 하나가 PR 을 막는다. 모르는 값도 `minor` 로
+ * 떨어뜨린다 — 놓치는 것보다 낫고, 막는 것보다 낫다.
+ */
+export function normalizeSeverity(raw: unknown): string {
+  const v = String(raw ?? '')
+    .toLowerCase()
+    .trim()
+  const known = ['critical', 'major', 'minor', 'trivial', 'info', 'none']
+  if (known.includes(v)) return v
+  if (v === 'high') return 'major'
+  if (v === 'medium') return 'minor'
+  if (v === 'low') return 'trivial'
+  return 'minor'
+}
+
+/** finding 배열의 severity 를 정규화한다. 구조가 다르면 그대로 둔다 */
+export function normalizeOutput(parsed: unknown): unknown {
+  const fix = (f: unknown): unknown =>
+    f !== null && typeof f === 'object' && 'severity' in f
+      ? {
+          ...(f as Record<string, unknown>),
+          severity: normalizeSeverity((f as { severity: unknown }).severity),
+        }
+      : f
+
+  if (Array.isArray(parsed)) return { findings: parsed.map(fix) }
+  if (parsed !== null && typeof parsed === 'object') {
+    const o = parsed as Record<string, unknown>
+    if (Array.isArray(o.findings)) return { ...o, findings: o.findings.map(fix) }
+  }
+  return parsed
+}
+
+/** Devin CLI 를 돌리고 이벤트를 낸다. `runClaude` 와 같은 모양이다 */
+export function runDevin(prompt: string, opts: DevinOptions): DevinHandle {
+  let child: ChildProcess | undefined
+  let cancelled = false
+  return {
+    events: iterate(prompt, opts, {
+      setChild: (c) => {
+        child = c
+      },
+      isCancelled: () => cancelled,
+    }),
+    cancel: async () => {
+      cancelled = true
+      // **SIGINT 다.** SIGTERM 은 쓰지 않는다 (ADR-0010).
+      if (child?.pid !== undefined) {
+        try {
+          process.kill(-child.pid, 'SIGINT')
+        } catch {
+          child.kill('SIGINT')
+        }
+      }
+    },
+  }
+}
+
+async function* iterate(
+  prompt: string,
+  opts: DevinOptions,
+  hooks: { setChild: (c: ChildProcess) => void; isCancelled: () => boolean },
+): AsyncIterableIterator<ProviderEvent> {
+  // 리뷰 대상이 리뷰어를 설정하지 못하게 한다.
+  await stripRepoConfig(opts.cwd)
+
+  yield {
+    type: 'init',
+    sessionId: `devin-${Date.now()}`,
+    model: opts.model,
+    // 우리가 허용한 것만 적는다. 실제 잠금은 사용자 설정의 deny 가 한다.
+    tools: ['read', 'grep', 'glob'],
+    capabilities: [],
+    mcpServers: [],
+    mcpServerErrors: [],
+    pluginErrors: [],
+  }
+
+  const args = [
+    '--model',
+    opts.model,
+    // CI 스크립트용. 대화형 신뢰 확인을 건너뛴다.
+    '--respect-workspace-trust',
+    'false',
+    '-p',
+    sanitizeArg(prompt),
+  ]
+
+  const child = spawn(opts.executable ?? 'devin', args, {
+    cwd: opts.cwd,
+    env: { ...process.env, PAGER: 'cat' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    detached: true,
+  })
+  hooks.setChild(child)
+
+  let stdout = ''
+  let stderr = ''
+  child.stdout?.setEncoding('utf8')
+  child.stderr?.setEncoding('utf8')
+  child.stdout?.on('data', (d: string) => {
+    stdout += d
+  })
+  child.stderr?.on('data', (d: string) => {
+    stderr += d
+  })
+
+  const timeoutMs = opts.timeoutMs ?? DEVIN_TIMEOUT_MS
+  const exitCode = await new Promise<number | null>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      try {
+        if (child.pid !== undefined) process.kill(-child.pid, 'SIGINT')
+      } catch {
+        child.kill('SIGINT')
+      }
+      reject(new DevinError(`${Math.round(timeoutMs / 60000)}분 안에 끝나지 않았다`, stderr))
+    }, timeoutMs)
+    child.on('error', (e) => {
+      clearTimeout(timer)
+      reject(new DevinError(`devin 을 실행하지 못했다: ${e.message}`))
+    })
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      resolve(code)
+    })
+  })
+
+  if (hooks.isCancelled()) return
+
+  if (exitCode !== 0 && exitCode !== null) {
+    throw new DevinError(
+      `devin 이 비정상 종료했다 (exit ${exitCode}): ${stderr.trim() || '(stderr 없음)'}`,
+      stderr,
+    )
+  }
+
+  /**
+   * **빈 출력을 성공으로 만들지 않는다.**
+   *
+   * 실측에서 exit 0 인데 출력이 0자인 경우를 봤다. 그대로 넘기면 "결함 없음"
+   * 으로 읽히는데, 그것은 모델이 답을 안 준 것과 전혀 다르다.
+   */
+  if (stdout.trim() === '') {
+    throw new DevinError(`devin 이 아무 출력도 내지 않았다 (exit ${exitCode})`, stderr)
+  }
+
+  const parsed = extractJson(stdout)
+  if (parsed === undefined) {
+    throw new DevinError(`출력에서 JSON 을 찾지 못했다: ${stdout.slice(0, 200)}`, stderr)
+  }
+
+  yield {
+    type: 'result',
+    subtype: 'success',
+    structuredOutput: normalizeOutput(parsed),
+    text: stdout,
+    // Devin CLI 는 토큰·비용을 알려 주지 않는다. **0 을 지어내지 않고 비운다** —
+    // 0 으로 채우면 비용 집계가 실제 지출을 0 으로 본다.
+    numTurns: 1,
+    isError: false,
+  }
+}

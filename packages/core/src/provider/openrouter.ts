@@ -249,8 +249,13 @@ async function* iterate(
 export function providerFromEnv(env: Record<string, string | undefined>): ProviderChoiceLike {
   const kind = env.VERIQO_PROVIDER?.trim()
   if (kind === undefined || kind === '' || kind === 'claude') return { kind: 'claude' }
+  if (kind === 'devin') {
+    const model = env.VERIQO_DEVIN_MODEL?.trim()
+    if (!model) throw new OpenRouterError('VERIQO_DEVIN_MODEL 이 없다 (예: swe-2-max)')
+    return { kind: 'devin', model }
+  }
   if (kind !== 'openrouter') {
-    throw new OpenRouterError(`모르는 프로바이더다: ${kind} (claude | openrouter)`)
+    throw new OpenRouterError(`모르는 프로바이더다: ${kind} (claude | openrouter | devin)`)
   }
   const apiKey = env.VERIQO_OPENROUTER_API_KEY?.trim()
   const model = env.VERIQO_OPENROUTER_MODEL?.trim()
@@ -262,4 +267,5 @@ export function providerFromEnv(env: Record<string, string | undefined>): Provid
 /** `ProviderChoice` 와 같은 모양. 순환 import 를 피하려고 여기 둔다 */
 export type ProviderChoiceLike =
   | { kind: 'claude' }
+  | { kind: 'devin'; model: string; timeoutMs?: number }
   | { kind: 'openrouter'; apiKey: string; model: string; baseUrl?: string; maxTurns?: number }

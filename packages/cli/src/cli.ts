@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util'
+import { applyCredentials, loadCredentialsFile } from '@veriqo/core'
 import { type HookFlags, hookCommand, type TrustFlags, trustCommand } from './admin-commands.js'
 import { type DaemonFlags, daemonCommand } from './daemon-command.js'
 import { type LearningsFlags, learningsCommand } from './learnings-command.js'
@@ -121,6 +122,23 @@ async function main(argv: string[]): Promise<number> {
   if (command === undefined || command === '--help' || command === '-h' || command === 'help') {
     process.stdout.write(USAGE)
     return command === undefined ? 1 : 0
+  }
+
+  /**
+   * 자격증명 파일을 env 에 채운다 — **모든 커맨드가 지나는 자리다.**
+   *
+   * 예전에는 `daemon` 안에서만 읽었다. 그래서 `veriqo review` 를
+   * `VERIQO_PROVIDER=openrouter` 로 돌리면 키를 못 찾아 그대로 죽었다.
+   * 자격증명은 프로세스 전체의 관심사이고, 커맨드마다 배선하면 **먼저
+   * 시험하는 경로가 틀린다** — 실제로 그렇게 됐다.
+   *
+   * 깨진 파일이면 던진다. 조용히 넘기면 설정했다고 믿는 채로 안 된다.
+   */
+  try {
+    applyCredentials(process.env, loadCredentialsFile())
+  } catch (e) {
+    process.stderr.write(`${e instanceof Error ? e.message : String(e)}\n`)
+    return 1
   }
   const KNOWN = [
     'review',

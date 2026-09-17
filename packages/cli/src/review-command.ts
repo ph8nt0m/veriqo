@@ -3,6 +3,7 @@ import {
   DIMENSIONS,
   type Dimension,
   type ProgressEvent,
+  providerFromEnv,
   ReviewError,
   renderJson,
   renderText,
@@ -201,6 +202,15 @@ export async function reviewCommand(flags: ReviewFlags, io: CommandIo): Promise<
       repoId,
       scope,
       config: config.config,
+      /**
+       * **`pr` 경로와 같은 프로바이더를 쓴다.**
+       *
+       * 여기 빠뜨렸더니 `VERIQO_PROVIDER=openrouter` 로 돌린 비교 리뷰가
+       * 조용히 `claude` 로 갔다 — 아끼려던 한도를 그대로 태우면서, 결과는
+       * 새 모델이 낸 것처럼 보였다. 진입점이 둘인데 한쪽만 배선하면
+       * 덜 쓰이는 쪽이 아니라 **먼저 시험하는 쪽**이 틀린다.
+       */
+      provider: providerFromEnv(process.env),
       ...(flags.dryRun === true ? { dryRun: true } : {}),
       ...(flags.force === true ? { force: true } : {}),
       ...(flags.noVerify === true ? { verify: false } : {}),

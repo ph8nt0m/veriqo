@@ -35,6 +35,7 @@ import {
 } from '../prompt/assemble.js'
 import { formatMaskHits, maskAll, maskFileDiffs } from '../prompt/mask.js'
 import { REVIEW_TOOL_POLICY, runClaude } from '../provider/claude.js'
+import { runDevin } from '../provider/devin.js'
 import { didNoWork, isRateLimitBlocking, type ProviderEvent } from '../provider/events.js'
 import { runOpenRouter } from '../provider/openrouter.js'
 import type { WalkthroughData } from '../scm/walkthrough.js'
@@ -213,6 +214,7 @@ export type LinkLookups = {
 /** 리뷰를 돌릴 곳. 기본은 로컬 `claude` CLI */
 export type ProviderChoice =
   | { kind: 'claude' }
+  | { kind: 'devin'; model: string; timeoutMs?: number }
   | {
       kind: 'openrouter'
       apiKey: string
@@ -393,7 +395,7 @@ function rateLimitError(
  */
 function providerKey(p: ProviderChoice | undefined): string {
   if (p === undefined || p.kind === 'claude') return 'claude'
-  return `openrouter:${p.model}`
+  return `${p.kind}:${p.model}`
 }
 
 /** `reviews.path_instructions` 를 변경 파일에 매칭해 룰로 만든다 */
@@ -769,26 +771,32 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
      * 는 우리 `tools.ts` 가 맡는다.
      */
     const choice = req.provider ?? { kind: 'claude' as const }
-    const handle =
-      choice.kind === 'openrouter'
-        ? runOpenRouter(prompt.full, {
+    const handle: { events: AsyncIterableIterator<ProviderEvent> } =
+      choice.kind === 'devin'
+        ? runDevin(prompt.full, {
             cwd: req.cwd,
-            apiKey: choice.apiKey,
             model: choice.model,
-            jsonSchema,
-            ...(choice.baseUrl !== undefined ? { baseUrl: choice.baseUrl } : {}),
-            ...(choice.maxTurns !== undefined ? { maxTurns: choice.maxTurns } : {}),
-            title: 'Veriqo',
+            ...(choice.timeoutMs !== undefined ? { timeoutMs: choice.timeoutMs } : {}),
           })
-        : runClaude(prompt.full, {
-            cwd: req.cwd,
-            ...REVIEW_TOOL_POLICY,
-            jsonSchema,
-            // effort 로 차원이나 모델을 낮추지 않는다 (ADR-0014).
-            model: req.model ?? REVIEW_MODEL,
-            effort: req.effort ?? REVIEW_EFFORT,
-            ...(req.executable !== undefined ? { executable: req.executable } : {}),
-          })
+        : choice.kind === 'openrouter'
+          ? runOpenRouter(prompt.full, {
+              cwd: req.cwd,
+              apiKey: choice.apiKey,
+              model: choice.model,
+              jsonSchema,
+              ...(choice.baseUrl !== undefined ? { baseUrl: choice.baseUrl } : {}),
+              ...(choice.maxTurns !== undefined ? { maxTurns: choice.maxTurns } : {}),
+              title: 'Veriqo',
+            })
+          : runClaude(prompt.full, {
+              cwd: req.cwd,
+              ...REVIEW_TOOL_POLICY,
+              jsonSchema,
+              // effort 로 차원이나 모델을 낮추지 않는다 (ADR-0014).
+              model: req.model ?? REVIEW_MODEL,
+              effort: req.effort ?? REVIEW_EFFORT,
+              ...(req.executable !== undefined ? { executable: req.executable } : {}),
+            })
 
     let result: ResultEvent | undefined
     /**
