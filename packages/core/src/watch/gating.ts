@@ -56,7 +56,23 @@ export function gatingFrom(config: CodeRabbitConfig): GatingConfig {
   return out
 }
 
-export type GateDecision = { review: true } | { review: false; reason: string }
+export type GateDecision =
+  | { review: true }
+  | {
+      review: false
+      reason: string
+      /**
+       * 이 PR 을 **영영 리뷰하지 않는다**.
+       *
+       * `false` 면 조건이 바뀌면 리뷰된다 (draft → ready 처럼).
+       *
+       * 상태 체크를 필수로 걸어 두면 이 구별이 곧 **PR 이 풀리느냐**가 된다.
+       * 영영 안 볼 PR 에 아무것도 보고하지 않으면 GitHub 은 무한정 기다리고,
+       * 아무도 그것을 풀 수 없다 — 리뷰가 올 리가 없으니까. 실제로 그렇게
+       * 됐다: 게이트를 켜자 dependabot PR 이 영구 교착에 빠졌다.
+       */
+      permanent: boolean
+    }
 
 /** base 브랜치 패턴 매칭. 정규식 문자열도 허용한다 (CodeRabbit 이 그렇게 쓴다) */
 function matchesBase(baseRef: string, patterns: readonly string[]): boolean {
@@ -78,30 +94,48 @@ function matchesBase(baseRef: string, patterns: readonly string[]): boolean {
  * draft 는 "아직 보지 마라"는 명시적 신호이고, 라벨보다 강하다.
  */
 export function shouldReview(pr: PrSnapshot, config: GatingConfig = {}): GateDecision {
+  // **draft 는 일시적이다.** `ready_for_review` 가 오면 그때 본다. 그때까지는
+  // 머지할 수도 없으므로 무한 대기가 사람을 막지 않는다.
   if (pr.draft && config.includeDraft !== true) {
-    return { review: false, reason: 'draft PR (--include-draft 로 켤 수 있다)' }
+    return { review: false, reason: 'draft PR (--include-draft 로 켤 수 있다)', permanent: false }
   }
   if (isBotAuthor(pr.authorLogin) && config.includeBots !== true) {
-    return { review: false, reason: `봇이 연 PR (${pr.authorLogin})` }
+    return { review: false, reason: `봇이 연 PR (${pr.authorLogin})`, permanent: true }
   }
   if (config.onlyAuthors !== undefined && config.onlyAuthors.length > 0) {
     if (!config.onlyAuthors.includes(pr.authorLogin)) {
-      return { review: false, reason: `작성자 ${pr.authorLogin} 가 대상 목록에 없다` }
+      return {
+        review: false,
+        reason: `작성자 ${pr.authorLogin} 가 대상 목록에 없다`,
+        permanent: true,
+      }
     }
   }
+  // 라벨과 base 는 사람이 바꿀 수 있지만, **바꾸라고 요구할 근거가 없다.**
+  // 설정이 "보지 않는다"고 정한 PR 이므로 우리 쪽에서 통과를 보고한다.
   if (config.ignoreLabels !== undefined) {
     const hit = pr.labels.find((l) => config.ignoreLabels?.includes(l))
-    if (hit !== undefined) return { review: false, reason: `제외 라벨 \`${hit}\`` }
+    if (hit !== undefined) {
+      return { review: false, reason: `제외 라벨 \`${hit}\``, permanent: true }
+    }
   }
   if (config.onlyLabels !== undefined && config.onlyLabels.length > 0) {
     const hit = pr.labels.find((l) => config.onlyLabels?.includes(l))
     if (hit === undefined) {
-      return { review: false, reason: `필요 라벨(${config.onlyLabels.join(', ')})이 없다` }
+      return {
+        review: false,
+        reason: `필요 라벨(${config.onlyLabels.join(', ')})이 없다`,
+        permanent: true,
+      }
     }
   }
   if (config.baseBranches !== undefined && config.baseBranches.length > 0) {
     if (!matchesBase(pr.baseRef, config.baseBranches)) {
-      return { review: false, reason: `base ${pr.baseRef} 가 대상 브랜치가 아니다` }
+      return {
+        review: false,
+        reason: `base ${pr.baseRef} 가 대상 브랜치가 아니다`,
+        permanent: true,
+      }
     }
   }
   return { review: true }

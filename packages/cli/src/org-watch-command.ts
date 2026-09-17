@@ -1,5 +1,7 @@
 import { loadConfig } from '@veriqo/config'
 import {
+  AppTokenSource,
+  appCredentialsFrom,
   baseRefFor,
   defaultWorkspaceRoot,
   detectPushCluster,
@@ -7,6 +9,7 @@ import {
   GithubAdapter,
   gatingFrom,
   listOrgOpenPrs,
+  maskCredentials,
   type OrgPr,
   preparePr,
   shouldReview,
@@ -65,15 +68,59 @@ export function prKey(pr: OrgPr): string {
  *
  * 순서는 **싼 것부터**다. 게이팅이 거르는 것을 위해 클론하지 않는다.
  */
+/**
+ * 영영 리뷰하지 않을 PR 에 **통과를 보고한다.**
+ *
+ * `veriqo/review` 를 필수 체크로 걸어 두면, 보고하지 않은 PR 은 GitHub 이
+ * 무한정 기다린다. 그런데 우리가 안 보기로 한 PR 은 **리뷰가 올 리가 없다** —
+ * 아무도 그것을 풀 수 없고, 고칠 결함도 없다. 게이트를 켜자 dependabot PR 이
+ * 실제로 그렇게 묶였다.
+ *
+ * 남는 선택지는 둘뿐이다: 통과를 보고하거나, 사람이 매번 우회하거나.
+ * **후자는 게이트를 무시하는 습관을 만든다** — 우회가 일상이 되면 진짜 차단도
+ * 같이 우회된다. 그래서 통과를 보고하되 **왜 통과인지 적는다.** "지적할 결함을
+ * 찾지 못했다"와 "리뷰하지 않았다"가 화면에서 구별되어야 한다.
+ *
+ * 실패해도 던지지 않는다. 상태 하나를 못 달았다고 감시 루프가 멈추면, 그
+ * 회차의 다른 PR 들이 통째로 리뷰되지 않는다.
+ */
+async function reportSkipped(
+  pr: OrgPr,
+  reason: string,
+  io: CommandIo,
+  dryRun: boolean,
+): Promise<void> {
+  try {
+    const appCreds = appCredentialsFrom(process.env)
+    const gh = new GithubAdapter({
+      // 상태 체크는 `gh api` 만 쓴다. cwd 는 리포와 무관해도 된다.
+      repoRoot: process.cwd(),
+      ...(dryRun ? { dryRun: true } : {}),
+      ...(appCreds !== undefined ? { appToken: () => new AppTokenSource(appCreds).token() } : {}),
+      onLog: (l) => io.stderr(`게시: ${l}`),
+    })
+    await gh.setStatusCheck({ owner: pr.owner, repo: pr.repo, number: pr.number }, pr.headSha, {
+      state: 'success',
+      description: `리뷰하지 않았다 — ${reason}`,
+    })
+  } catch (e) {
+    io.stderr(
+      `${prKey(pr)} 건너뜀 상태를 달지 못했다: ${maskCredentials(
+        e instanceof Error ? e.message : String(e),
+      )}`,
+    )
+  }
+}
+
 export function planCycle(
   prs: readonly OrgPr[],
   state: Map<string, PrState>,
   gating: GatingConfig,
   now: number,
   maxPerCycle: number,
-): { review: OrgPr[]; skipped: Array<{ pr: OrgPr; reason: string }> } {
+): { review: OrgPr[]; skipped: Array<{ pr: OrgPr; reason: string; permanent: boolean }> } {
   const review: OrgPr[] = []
-  const skipped: Array<{ pr: OrgPr; reason: string }> = []
+  const skipped: Array<{ pr: OrgPr; reason: string; permanent: boolean }> = []
 
   for (const pr of prs) {
     const key = prKey(pr)
@@ -91,14 +138,21 @@ export function planCycle(
     const decision = shouldReview(pr, gating)
     if (!decision.review) {
       // 매 회차 같은 이유를 반복하지 않는다 — 처음 볼 때만 알린다.
-      if (prev === undefined) skipped.push({ pr, reason: decision.reason })
+      if (prev === undefined) {
+        skipped.push({ pr, reason: decision.reason, permanent: decision.permanent })
+      }
       continue
     }
     if (st.reviewedHead === pr.headSha) continue
 
     const cluster = detectPushCluster(st.pushTimes, now)
     if (cluster.clustered) {
-      skipped.push({ pr, reason: `5분 내 푸시 ${cluster.recentCount}회 — 멈추면 리뷰한다` })
+      // **일시적이다.** 푸시가 멈추면 리뷰한다 — 통과를 보고하면 안 된다.
+      skipped.push({
+        pr,
+        reason: `5분 내 푸시 ${cluster.recentCount}회 — 멈추면 리뷰한다`,
+        permanent: false,
+      })
       continue
     }
     review.push(pr)
@@ -179,7 +233,10 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
           ...(flags.onlyAuthors !== undefined ? { onlyAuthors: flags.onlyAuthors } : {}),
         }
         const plan = planCycle(prs, state, baseGating, Date.now(), maxPerCycle)
-        for (const s of plan.skipped) io.stderr(`${prKey(s.pr)} 건너뜀: ${s.reason}`)
+        for (const s of plan.skipped) {
+          io.stderr(`${prKey(s.pr)} 건너뜀: ${s.reason}`)
+          if (s.permanent) await reportSkipped(s.pr, s.reason, io, flags.dryRun === true)
+        }
 
         for (const pr of plan.review) {
           const key = prKey(pr)
@@ -202,7 +259,9 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
             const decision = shouldReview(pr, full)
             if (!decision.review) {
               io.stderr(`${key} 건너뜀: ${decision.reason}`)
-              state.get(key)?.pushTimes.length
+              if (decision.permanent) {
+                await reportSkipped(pr, decision.reason, io, flags.dryRun === true)
+              }
               continue
             }
 
@@ -260,10 +319,19 @@ async function sweepAll(
 ): Promise<void> {
   for (const pr of prs) {
     try {
+      /**
+       * **명령 응답도 App 명의로 올린다.**
+       *
+       * 이 경로만 App 토큰 배선이 빠져 있어서, 워크스루·인라인은 봇인데
+       * `@veriqo` 에 대한 답만 사용자 계정으로 올라갔다. 한 PR 안에서 같은
+       * 도구가 두 사람인 것처럼 보인다.
+       */
+      const appCreds = appCredentialsFrom(process.env)
       const gh = new GithubAdapter({
         // 명령 처리는 `gh api` 만 쓴다. cwd 는 리포와 무관해도 된다.
         repoRoot: process.cwd(),
         ...(deps.dryRun ? { dryRun: true } : {}),
+        ...(appCreds !== undefined ? { appToken: () => new AppTokenSource(appCreds).token() } : {}),
       })
       const r = await sweepPrCommands({
         gh,

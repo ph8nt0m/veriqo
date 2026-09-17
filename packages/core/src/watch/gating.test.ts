@@ -158,3 +158,51 @@ describe('superseded 판정', () => {
     expect(isSuperseded('abc', 'abc')).toBe(false)
   })
 })
+
+describe('영구 건너뛰기 — 게이트를 교착시키면 안 된다', () => {
+  const pr = (over: Partial<PrSnapshot> = {}): PrSnapshot => ({
+    number: 1,
+    headSha: 'abc1234',
+    authorLogin: 'alice',
+    baseRef: 'main',
+    draft: false,
+    labels: [],
+    ...over,
+  })
+
+  /**
+   * `veriqo/review` 를 필수 체크로 걸면 이 플래그가 곧 **PR 이 풀리느냐**가
+   * 된다. 영영 안 볼 PR 에 아무것도 보고하지 않으면 GitHub 은 무한정 기다리고,
+   * 리뷰가 올 리 없으니 아무도 풀 수 없다. 실제로 dependabot PR 이 그렇게 묶였다.
+   */
+  it('봇 PR 은 영구다 — 리뷰가 올 리 없다', () => {
+    const d = shouldReview(pr({ authorLogin: 'dependabot[bot]' }))
+    expect(d.review).toBe(false)
+    expect(d.review === false && d.permanent).toBe(true)
+  })
+
+  it('draft 는 일시적이다 — ready 가 되면 리뷰한다', () => {
+    const d = shouldReview(pr({ draft: true }))
+    expect(d.review).toBe(false)
+    // 통과를 보고하면 **리뷰도 안 하고 초록**이 된다. draft 는 머지도 안 되므로
+    // 기다리게 두는 것이 맞다.
+    expect(d.review === false && d.permanent).toBe(false)
+  })
+
+  it('라벨·작성자·base 로 걸러진 것은 영구다', () => {
+    const cases: Array<[string, ReturnType<typeof shouldReview>]> = [
+      ['제외 라벨', shouldReview(pr({ labels: ['skip'] }), { ignoreLabels: ['skip'] })],
+      ['필요 라벨 없음', shouldReview(pr(), { onlyLabels: ['review-me'] })],
+      ['작성자 아님', shouldReview(pr(), { onlyAuthors: ['bob'] })],
+      ['base 아님', shouldReview(pr({ baseRef: 'dev' }), { baseBranches: ['main'] })],
+    ]
+    for (const [label, d] of cases) {
+      expect(d.review, label).toBe(false)
+      expect(d.review === false && d.permanent, label).toBe(true)
+    }
+  })
+
+  it('리뷰하기로 했으면 permanent 자체가 없다', () => {
+    expect(shouldReview(pr())).toEqual({ review: true })
+  })
+})
