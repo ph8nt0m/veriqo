@@ -1434,6 +1434,83 @@ describe('웹훅 경로', () => {
     }
   })
 
+  it('감시를 끄면 웹훅도 멈춘다', async () => {
+    /**
+     * 예전에는 `enabled` 를 보지 않아서, 대시보드에서 감시를 꺼도 웹훅이 오면
+     * 리뷰가 그대로 돌았다. 사용자는 껐다고 믿는데 계속 도는 것이고, 리뷰 한
+     * 건이 $10 이므로 조용한 지출이 된다.
+     */
+    const port = await findFreePort(DEFAULT_PORT + 806)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const secret = 'test-secret-value'
+    const seen: string[] = []
+    const handle = await startDaemon({
+      port,
+      webhookSecret: secret,
+      onWebhook: async (a) => {
+        seen.push(a.kind)
+      },
+    })
+    try {
+      await post(port, handle.info.token, '/api/orgs', { org: 'acme', enabled: false })
+      const body = JSON.stringify({
+        action: 'opened',
+        repository: { name: 'web', owner: { login: 'acme' } },
+        pull_request: { number: 7 },
+      })
+      const res = await fetch(`http://${HOST}:${port}/api/webhook/github`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-GitHub-Event': 'pull_request',
+          'X-GitHub-Delivery': 'd-off',
+          'X-Hub-Signature-256': `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`,
+        },
+        body,
+      })
+      // 서명은 맞으므로 200 이되 **실행하지 않는다.**
+      expect(res.status).toBe(200)
+      expect(seen, '꺼져 있으면 리뷰가 돌면 안 된다').toEqual([])
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('등록되지 않은 조직은 막지 않는다 — 껐다고 말한 적이 없다', async () => {
+    const port = await findFreePort(DEFAULT_PORT + 807)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const secret = 'test-secret-value'
+    const seen: string[] = []
+    const handle = await startDaemon({
+      port,
+      webhookSecret: secret,
+      onWebhook: async (a) => {
+        seen.push(a.kind)
+      },
+    })
+    try {
+      const body = JSON.stringify({
+        action: 'opened',
+        repository: { name: 'web', owner: { login: 'never-registered' } },
+        pull_request: { number: 7 },
+      })
+      const res = await fetch(`http://${HOST}:${port}/api/webhook/github`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-GitHub-Event': 'pull_request',
+          'X-GitHub-Delivery': 'd-unreg',
+          'X-Hub-Signature-256': `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`,
+        },
+        body,
+      })
+      expect(res.status).toBe(202)
+      expect(seen).toEqual(['review'])
+    } finally {
+      await handle.close()
+    }
+  })
+
   it('서명이 맞으면 받는다 — CSRF 토큰 없이도', async () => {
     const port = await findFreePort(DEFAULT_PORT + 802)
     if (port === undefined) throw new Error('포트를 찾지 못했다')

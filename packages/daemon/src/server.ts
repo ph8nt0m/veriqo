@@ -631,6 +631,23 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
     )
     // 폴링과 **같은 설정**으로 돈다. 감시 대상이 아닌 조직이면 기본값이다.
     const watched = getWatchedOrg(db, plan.owner)
+
+    /**
+     * **감시를 끄면 웹훅도 멈춘다.**
+     *
+     * 예전에는 `enabled` 를 보지 않아서, 대시보드에서 감시를 꺼도 웹훅이
+     * 오면 리뷰가 그대로 돌았다. 사용자는 껐다고 믿는데 계속 도는 것이고,
+     * 리뷰 한 건이 $10 이므로 조용한 지출이 된다. 실제로 "리뷰를 멈춰라"는
+     * 요청에 감시를 껐지만 웹훅 경로는 살아 있었다.
+     *
+     * **등록되지 않은 조직은 막지 않는다.** `veriqo pr` 로 수동 등록만 하고
+     * 감시 목록에는 없는 리포가 있을 수 있고, 그것까지 막으면 웹훅을 켠
+     * 의미가 없다. 막는 것은 **명시적으로 꺼 둔** 조직뿐이다.
+     */
+    if (watched !== undefined && !watched.enabled) {
+      log(`웹훅 무시: ${plan.owner} 감시가 꺼져 있다`)
+      return c.json({ ok: true, ignored: '조직 감시가 꺼져 있다' })
+    }
     const cfg = {
       commands: watched?.commands ?? true,
       ...(watched?.failOn != null ? { failOn: watched.failOn } : {}),
