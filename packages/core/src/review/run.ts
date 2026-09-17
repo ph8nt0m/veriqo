@@ -655,7 +655,26 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
 
   const verifyEnabled = req.verify !== false
   const survivors: Finding[] = []
-  const verifyTasks: Array<Promise<void>> = []
+  /**
+   * 검증 작업. **거부를 즉시 붙잡아 둔 형태로만 담는다.**
+   *
+   * 이 프로미스들은 차원이 도는 **중에** 만들어지는데, 예전에는 핸들러가
+   * 차원이 전부 끝난 뒤에야(`await Promise.allSettled(verifyTasks)`) 붙었다.
+   * 그 사이에 하나가 거부되면 핸들러 없는 거부가 되고, **Node 는 프로세스를
+   * 죽인다.**
+   *
+   * 실제로 그렇게 됐다: diff 의 널 바이트 하나가 `spawn` 을 던지게 했고,
+   * 데몬이 통째로 내려갔다. 게이트가 켜진 지금 데몬이 죽으면 **조직 전체
+   * 머지가 선다** — 리뷰 하나의 실패가 그런 결과로 번지면 안 된다.
+   */
+  const verifyTasks: Array<Promise<PromiseSettledResult<void>>> = []
+
+  /** 거부를 **만드는 그 자리에서** 값으로 바꾼다 — 대기 창을 없앤다 */
+  const settled = (p: Promise<void>): Promise<PromiseSettledResult<void>> =>
+    p.then(
+      (value) => ({ status: 'fulfilled' as const, value }),
+      (reason: unknown) => ({ status: 'rejected' as const, reason }),
+    )
   /** 집계 결과. try 안에서 채우고 아래 return 에서 쓴다 */
   let finalFindings: Finding[] = []
   let rejectedTotal = 0
@@ -769,7 +788,7 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     // **파이프라이닝**: 이 차원이 끝나는 즉시 검증을 건다. 다른 차원이 아직
     // 돌고 있어도 세마포어에 빈 자리가 생기면 검증이 시작된다 (ADR-0004).
     if (verifyEnabled) {
-      for (const f of fresh) verifyTasks.push(sem.run(async () => await verifyOne(f)))
+      for (const f of fresh) verifyTasks.push(settled(sem.run(async () => await verifyOne(f))))
     } else {
       survivors.push(...fresh)
     }
@@ -797,7 +816,8 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
       ...(req.walkthrough === true ? [sem.run(async () => await runWalkthrough())] : []),
     ])
     // 검증은 차원 실행 중에 이미 시작되었다. 여기서 마무리만 기다린다.
-    const verifySettled = await Promise.allSettled(verifyTasks)
+    // 이미 `settled` 를 지났으므로 이 프로미스들은 **거부하지 않는다.**
+    const verifySettled = await Promise.all(verifyTasks)
 
     const firstError = [...dimSettled, ...verifySettled].find(
       (r): r is PromiseRejectedResult => r.status === 'rejected',

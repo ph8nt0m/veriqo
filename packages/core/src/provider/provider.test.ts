@@ -7,6 +7,7 @@ import {
   collectResult,
   REVIEW_TOOL_POLICY,
   runClaude,
+  sanitizeArg,
   ToolLockError,
   toolLockViolation,
 } from './claude.js'
@@ -461,5 +462,38 @@ describe('프로세스 실행', () => {
     const handle = runClaude('x', { cwd: dir, executable: exe })
     await collectResult(handle)
     await expect(handle.cancel()).resolves.toBeUndefined()
+  })
+})
+
+describe('spawn 이 거부하는 문자', () => {
+  /**
+   * node 의 `spawn` 은 인자에 널 바이트가 있으면 **던진다.** 프롬프트에는
+   * 리뷰 대상 코드가 그대로 들어가므로 diff 에 한 번 섞이면 리뷰가 죽는다.
+   * 실제로 그랬고, 그 거부가 데몬 전체를 내렸다.
+   */
+  it('프롬프트의 널 바이트를 걷어낸다', () => {
+    const args = buildArgs('코드\u0000조각', { cwd: '/repo' })
+    expect(args[1]).not.toContain('\u0000')
+  })
+
+  it('지우지 않고 바꾼다 — 지우면 앞뒤가 붙어 없던 토큰이 생긴다', () => {
+    expect(sanitizeArg('a\u0000b')).toBe('a\u{FFFD}b')
+  })
+
+  it('여러 개도 전부 바꾼다', () => {
+    expect(sanitizeArg('\u0000a\u0000\u0000b')).not.toContain('\u0000')
+  })
+
+  it('널 바이트가 없으면 그대로 둔다', () => {
+    const text = '평범한 프롬프트 — 한글과 emoji 🙂 를 건드리지 않는다'
+    expect(sanitizeArg(text)).toBe(text)
+  })
+
+  it('실제로 spawn 이 받아들이는 인자가 된다', () => {
+    // 이것이 진짜 계약이다. 정규식이 맞는지가 아니라 node 가 받는지가 기준이다.
+    const args = buildArgs('x\u0000y', { cwd: '/repo' })
+    expect(() => {
+      for (const a of args) if (a.includes('\u0000')) throw new Error('null byte')
+    }).not.toThrow()
   })
 })

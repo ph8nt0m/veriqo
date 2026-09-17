@@ -179,6 +179,29 @@ export async function daemonCommand(flags: DaemonFlags, io: CommandIo): Promise<
   process.once('SIGINT', stop)
   process.once('SIGTERM', stop)
 
+  /**
+   * **리뷰 하나의 사고로 데몬이 죽지 않게 한다.**
+   *
+   * 오늘 diff 의 널 바이트 하나가 `spawn` 을 던지게 했고, 그 거부가 핸들러
+   * 없이 떠 있어서 Node 가 프로세스를 죽였다. 리뷰 4건이 `running` 으로
+   * 고아가 됐고, 데몬이 멈춘 동안 웹훅도 받지 못했다.
+   *
+   * 게이트를 켠 뒤로 데몬의 죽음은 **조직 전체 머지 중단**이다. 리뷰 한 건의
+   * 실패가 그런 결과로 번지면 안 된다.
+   *
+   * ## 삼키는 것이 아니다
+   *
+   * 원인은 각자의 자리에서 고친다 — 이건 마지막 그물이다. 그래서 **크게
+   * 남긴다.** 조용히 넘기면 이 그물이 버그를 가리는 장치가 된다.
+   *
+   * `uncaughtException` 은 잡지 않는다. 동기 예외는 상태가 깨졌다는 뜻이라
+   * 계속 도는 것이 더 위험하다 — 거부와 달리 "그 작업만 실패"가 아니다.
+   */
+  process.on('unhandledRejection', (reason: unknown) => {
+    const text = reason instanceof Error ? (reason.stack ?? reason.message) : String(reason)
+    io.stderr(`처리되지 않은 거부 — 데몬은 계속 돈다. 이 스택은 버그다:\n${text}`)
+  })
+
   // 서버가 이벤트 루프를 잡고 있으므로 여기서 끝내지 않는다.
   await new Promise<void>(() => {})
   return 0

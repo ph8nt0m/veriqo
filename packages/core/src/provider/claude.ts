@@ -90,10 +90,27 @@ export type RunHandle = {
   exitCode: Promise<number | null>
 }
 
+/**
+ * `spawn` 이 거부하는 문자를 걷어낸다.
+ *
+ * node 의 `spawn` 은 인자에 **널 바이트가 있으면 던진다.** 프롬프트에는 리뷰
+ * 대상 코드가 그대로 들어가므로, diff 에 널 바이트가 한 번 섞이면 그 리뷰가
+ * 죽는다. 실제로 그렇게 됐고 — 더 나쁜 것은 그 예외가 데몬 전체를 내렸다는
+ * 것이다. 게이트가 켜진 상태에서 데몬이 죽으면 **조직 전체 머지가 선다.**
+ *
+ * 텍스트로 취급하기로 한 파일에 널 바이트가 있다는 것은 그 자체로 이상 신호
+ * 이지만, **리뷰를 멈출 이유는 아니다.** 모델에게 보여 줄 수 없는 바이트일
+ * 뿐이므로 눈에 보이는 기호로 바꿔 둔다 — 지워 버리면 앞뒤가 붙어 없던
+ * 토큰이 생긴다.
+ */
+export function sanitizeArg(text: string): string {
+  return text.replace(/\0/g, '\u{FFFD}')
+}
+
 export function buildArgs(prompt: string, opts: ClaudeOptions): string[] {
   const args: string[] = [
     '-p',
-    prompt,
+    sanitizeArg(prompt),
     '--output-format',
     'stream-json',
     '--include-partial-messages',
