@@ -12,9 +12,12 @@ import {
   maskCredentials,
   type OrgPr,
   preparePr,
+  repoLockKey,
+  Semaphore,
   shouldReview,
   syncMergeQueue,
   validateOrg,
+  withRepoLock,
 } from '@veriqo/core'
 import { closeDb, dataDir, openDb } from '@veriqo/store'
 import { postCommand } from './post-command.js'
@@ -52,9 +55,23 @@ export type OrgWatchFlags = {
   selfLogin?: string
   /** 한 회차에 리뷰할 최대 PR 수. 조직이 크면 한 번에 다 돌리면 안 된다 */
   maxPerCycle?: number
+  /** 동시에 리뷰할 리포 수. 같은 리포는 어차피 순차다 */
+  concurrentRepos?: number
 }
 
 export const DEFAULT_MAX_PER_CYCLE = 5
+
+/**
+ * 동시에 리뷰할 **리포 수** 상한.
+ *
+ * 같은 리포는 클론이 하나라 어차피 순차다(`withRepoLock`). 이 값이 정하는
+ * 것은 서로 다른 리포를 몇 개까지 한꺼번에 도느냐다.
+ *
+ * 3 인 이유는 **돈과 기계**다. 리뷰 하나가 10분에 $10 쯤이고 각 리뷰가
+ * 내부적으로 `claude` 를 4-way 로 돌리므로, 3이면 최대 12개 프로세스가
+ * 동시에 뜬다. 더 올리면 노트북이 먼저 지치고 비용이 한꺼번에 나간다.
+ */
+export const DEFAULT_CONCURRENT_REPOS = 3
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
@@ -173,6 +190,7 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
   const workspace = flags.workspace ?? defaultWorkspaceRoot(dataDir())
   const intervalMs = (flags.intervalSeconds ?? 60) * 1000
   const maxPerCycle = flags.maxPerCycle ?? DEFAULT_MAX_PER_CYCLE
+  const concurrentRepos = flags.concurrentRepos ?? DEFAULT_CONCURRENT_REPOS
 
   const commandsOn = flags.noCommands !== true
   const selfLogin = flags.selfLogin ?? (commandsOn ? await currentLogin(process.cwd()) : undefined)
@@ -238,13 +256,27 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
           if (s.permanent) await reportSkipped(s.pr, s.reason, io, flags.dryRun === true)
         }
 
-        for (const pr of plan.review) {
+        /**
+         * PR 을 **리포끼리는 병렬로, 같은 리포 안에서는 순차로** 돈다.
+         *
+         * 예전에는 `for` 안에서 `await` 해 전부 순차였다. 리포가 12개인데
+         * 한 번에 하나만 도니 큐가 밀렸고, 게이트를 켠 뒤로는 **밀린 PR =
+         * 머지 불가**가 됐다.
+         *
+         * 그렇다고 전부 병렬로 풀 수는 없다. 리포마다 관리 클론이 하나라
+         * 같은 리포의 두 리뷰가 겹치면 한쪽이 다른 쪽이 읽는 파일을
+         * 갈아치운다 — `withRepoLock` 이 그것을 막는다.
+         *
+         * 상한을 두는 이유는 돈이다. 리뷰 하나가 10분에 $10 쯤이므로, 조직에
+         * PR 이 쏟아지는 날 전부 동시에 돌면 그만큼이 한꺼번에 나간다.
+         */
+        const reviewOne = async (pr: OrgPr): Promise<void> => {
           const key = prKey(pr)
           try {
             const blocked = autoReviewBlocked(db, `github.com/${pr.owner}/${pr.repo}`, pr.number)
             if (blocked !== undefined) {
               io.stderr(`${key} 건너뜀: ${blocked}`)
-              continue
+              return
             }
 
             io.stderr(`${key} 준비 (head ${pr.headSha.slice(0, 8)})`)
@@ -262,7 +294,7 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
               if (decision.permanent) {
                 await reportSkipped(pr, decision.reason, io, flags.dryRun === true)
               }
-              continue
+              return
             }
 
             io.stderr(`${key} 리뷰 시작`)
@@ -287,6 +319,20 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
             io.stderr(`${key} 실패: ${e instanceof Error ? e.message : String(e)}`)
           }
         }
+
+        const pool = new Semaphore(concurrentRepos)
+        // **거부가 뜨지 않게 `reviewOne` 이 스스로 삼킨다** — 위 `catch` 가
+        // 그 일을 한다. 그래서 여기서는 `Promise.all` 로 충분하다.
+        await Promise.all(
+          plan.review.map(async (pr) =>
+            pool.run(
+              async () =>
+                await withRepoLock(repoLockKey(pr.owner, pr.repo), async () => {
+                  await reviewOne(pr)
+                }),
+            ),
+          ),
+        )
       } catch (e) {
         // 네트워크·API 실패로 감시가 죽으면 안 된다.
         io.stderr(`폴링 실패: ${e instanceof Error ? e.message : String(e)}`)

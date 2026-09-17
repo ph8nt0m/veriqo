@@ -19,6 +19,70 @@ import { OrgError } from './org.js'
 
 const run = promisify(execFile)
 
+/**
+ * 한 클론에서 **한 번에 하나만** 일한다.
+ *
+ * 리포마다 관리 클론이 하나이고, `preparePr` 는 거기에
+ * `checkout --detach --force` 와 `clean -fdx` 를 건다. 같은 리포의 두 리뷰가
+ * 겹치면 한쪽이 다른 쪽이 **읽는 중인 파일을 갈아치운다** — 리뷰어는 자기가
+ * 보는 코드가 바뀐 줄 모르고 엉뚱한 PR 을 리뷰한다. 조용히 틀린다.
+ *
+ * 실제로 겹쳤다. 2026-09-17 하루에만 두 번이다:
+ *
+ *     37/39  acme-infra     12분 겹침
+ *     45/48  acme-auth-api  28분 겹침
+ *
+ * 순차 루프가 막고 있는 줄 알았지만, 웹훅은 `void onWebhook(...)` 로 기다리지
+ * 않고 던진다 — 같은 리포에 두 개가 오면 그대로 겹친다.
+ *
+ * ## 락은 리뷰가 끝날 때까지 잡는다
+ *
+ * `preparePr` 만 감싸면 안 된다. 리뷰어는 리뷰 **내내** 그 클론에서 파일을
+ * 읽으므로, 준비가 끝났다고 놓아 주면 읽는 도중에 갈아치워진다.
+ *
+ * ## 프로세스 안에서만 유효하다
+ *
+ * 관리 클론을 쓰는 것은 데몬의 조직 감시뿐이고 그것은 한 프로세스다.
+ * `veriqo review` 는 사용자의 작업 클론을 쓰므로 여기 걸리지 않는다.
+ * **데몬을 두 개 띄우면 이 락은 무력하다** — 그래서 데몬이 자기 중복 실행을
+ * 거부한다(`discoverDaemon`).
+ */
+const repoLocks = new Map<string, Promise<unknown>>()
+
+export function repoLockKey(owner: string, repo: string): string {
+  return `${owner}/${repo}`.toLowerCase()
+}
+
+/** 대기 중인 작업 수. 관측용 — 큐가 밀리는지 보려면 필요하다 */
+export function lockedRepos(): number {
+  return repoLocks.size
+}
+
+export async function withRepoLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  // 앞 작업이 실패해도 **줄은 계속 나아간다.** 한 번의 실패가 그 리포를
+  // 영구히 잠그면 안 된다.
+  const prev = repoLocks.get(key) ?? Promise.resolve()
+  const mine = prev.then(fn, fn)
+  /**
+   * 꼬리는 **성공/실패를 지운 형태**로 맵에 둔다.
+   *
+   * 원본 `mine` 을 그대로 두면, 다음 작업이 체인을 붙이기 전에 거부가 뜨는
+   * 순간 핸들러 없는 거부가 된다 — 오늘 데몬을 죽인 것과 같은 모양이다.
+   */
+  const tail = mine.then(
+    () => undefined,
+    () => undefined,
+  )
+  repoLocks.set(key, tail)
+  try {
+    return await mine
+  } finally {
+    // **내 꼬리가 아직 맵에 있으면** 뒤에 아무도 안 붙은 것이다. 남의 것을
+    // 지우면 그 작업의 다음 주자가 락 없이 들어간다.
+    if (repoLocks.get(key) === tail) repoLocks.delete(key)
+  }
+}
+
 /** PR head 를 두는 로컬 ref 네임스페이스. 남의 브랜치와 섞이지 않는다 */
 export const PR_REF_PREFIX = 'refs/veriqo/pr'
 

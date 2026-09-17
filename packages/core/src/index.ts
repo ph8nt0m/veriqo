@@ -399,9 +399,12 @@ export {
   baseRefFor,
   defaultWorkspaceRoot,
   ensureRepo,
+  lockedRepos,
   PR_REF_PREFIX,
   preparePr,
   repoDir,
+  repoLockKey,
+  withRepoLock,
   type WorkspaceOptions,
 } from './scm/workspace.js'
 export {
