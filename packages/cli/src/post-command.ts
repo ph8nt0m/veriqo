@@ -588,10 +588,27 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
      */
     if (pendingPosted) {
       await pendingWrite
+      /**
+       * **"볼 것이 없었다"를 `failure` 로 내지 않는다.**
+       *
+       * 상태 체크를 필수로 걸면 이 구별이 곧 머지 가능 여부가 된다. diff 가
+       * 비었거나 경로 필터가 전부 걷어낸 PR 을 막으면 **아무도 풀 수 없다** —
+       * 고칠 결함이 없으니까. 실제로 머지된 PR 에 `리뷰가 실패했다: 변경된
+       * 파일이 없다` 가 붙었다.
+       *
+       * 대신 **왜 통과인지 적는다.** 경로 필터가 전부 걷어낸 것과 진짜로
+       * 변경이 없는 것은 다르고, 앞의 것은 리포 설정이 게이트를 비운 상태다.
+       */
+      const code = e instanceof ReviewError ? e.code : undefined
+      const benign: Record<string, string> = {
+        'no-changes': '리뷰할 변경이 없다',
+        'all-filtered': '경로 필터가 변경을 전부 걷어냈다 — 리뷰한 것이 없다',
+      }
+      const reason = code === undefined ? undefined : benign[code]
       await gh
         .setStatusCheck(pr, pendingSha, {
-          state: 'failure',
-          description: `리뷰가 실패했다: ${asMessage(e).slice(0, 100)}`,
+          state: reason !== undefined ? 'success' : 'failure',
+          description: reason ?? `리뷰가 실패했다: ${asMessage(e).slice(0, 100)}`,
         })
         // 여기서 또 던지면 원래 오류가 가려진다 — 그쪽이 훨씬 중요하다.
         .catch((e2) => io.stderr(`대기 상태를 걷어내지 못했다: ${maskCredentials(asMessage(e2))}`))

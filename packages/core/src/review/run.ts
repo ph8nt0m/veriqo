@@ -263,11 +263,30 @@ export class ReviewError extends Error {
   /** 실패 시점까지 실제로 쓴 양. 실패해도 돈은 나갔다 */
   usage?: ReviewUsage
 
-  constructor(message: string) {
+  /**
+   * **"못 했다"와 "볼 것이 없었다"를 구별한다.**
+   *
+   * 둘 다 예외로 던지지만 뜻이 정반대다. 상태 체크를 필수로 걸어 두면
+   * 이 구별이 곧 머지 가능 여부가 된다 — 볼 것이 없었던 PR 을 `failure` 로
+   * 막으면 아무도 고칠 수 없는 상태가 된다 (고칠 결함이 없으니까).
+   *
+   * 메시지 문자열로 분기하지 않는다. 문구를 다듬는 순간 조용히 깨진다.
+   */
+  code?: ReviewErrorCode
+
+  constructor(message: string, code?: ReviewErrorCode) {
     super(message)
     this.name = 'ReviewError'
+    if (code !== undefined) this.code = code
   }
 }
+
+/** 리뷰가 끝나지 못한 이유 중 **결함 때문이 아닌** 것들 */
+export type ReviewErrorCode =
+  /** diff 가 비었다. 볼 것이 없다 */
+  | 'no-changes'
+  /** 변경은 있었는데 경로 필터가 전부 걷어냈다 */
+  | 'all-filtered'
 
 /** `reviews.path_instructions` 를 변경 파일에 매칭해 룰로 만든다 */
 function rulesFromConfig(config: CodeRabbitConfig, files: readonly string[]): RuleEntry[] {
@@ -339,7 +358,7 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
   const dimensions = req.dimensions ?? DIMENSIONS
   const collected = await collectDiffWithScope(req.cwd, req.scope ?? {})
   const all = collected.files
-  if (all.length === 0) throw new ReviewError('변경된 파일이 없다')
+  if (all.length === 0) throw new ReviewError('변경된 파일이 없다', 'no-changes')
 
   // 경로 필터를 patchId 계산 **전에** 적용한다. 걸러낸 파일이 patchId 에 들어가면
   // 필터를 고쳐도 캐시가 무효화되지 않는다.
@@ -353,7 +372,10 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
   req.onProgress?.({ kind: 'scope', files: files.length, excluded: excluded.length })
   if (files.length === 0) {
     const patterns = [...new Set(excluded.map((e) => e.pattern))].join(', ')
-    throw new ReviewError(`변경된 파일 ${all.length}개가 모두 경로 필터에 걸렸다: ${patterns}`)
+    throw new ReviewError(
+      `변경된 파일 ${all.length}개가 모두 경로 필터에 걸렸다: ${patterns}`,
+      'all-filtered',
+    )
   }
 
   // 문서·락파일만 바뀌면 리뷰할 것이 없다 (ADR-0009 §1).

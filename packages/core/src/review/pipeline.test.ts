@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { activeFindings, type Db, openDb } from '@veriqo/store'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { git } from '../git/run.js'
-import { runReview } from './run.js'
+import { ReviewError, runReview } from './run.js'
 import type { CandidateFinding } from './schema.js'
 
 /**
@@ -501,6 +501,32 @@ describe('리뷰 파이프라인', () => {
     const first = await run(exe, cwd)
     db.$client.prepare("update reviews set status='running' where id=?").run(first.reviewId)
     await expect(run(exe, cwd)).rejects.toThrow(/이미 실행 중/)
+  })
+
+  it('볼 것이 없는 경우에 코드를 붙인다 — 실패와 구별되어야 한다', async () => {
+    /**
+     * 상태 체크를 필수로 걸면 이 구별이 곧 머지 가능 여부가 된다. "볼 것이
+     * 없었다"를 `failure` 로 내면 **아무도 풀 수 없는 PR** 이 된다 — 고칠
+     * 결함이 없으니까. 실제로 머지된 PR 에 그런 상태가 붙었다.
+     */
+    const exe = await fakeClaude([CANDIDATE])
+    const cwd = await repoWithChange()
+
+    // 경로 필터가 전부 걷어낸 경우.
+    const filtered = await run(exe, cwd, {
+      config: { reviews: { path_filters: ['!**'] } },
+    }).catch((e: unknown) => e)
+    expect(filtered).toBeInstanceOf(ReviewError)
+    expect((filtered as ReviewError).code).toBe('all-filtered')
+  })
+
+  it('진짜 실패에는 코드가 없다 — 조용히 통과시키면 안 된다', async () => {
+    // 코드가 붙으면 호출자가 `success` 로 낸다. 설정 오류가 초록이 되면 안 된다.
+    const exe = await fakeClaude([CANDIDATE])
+    const cwd = await repoWithChange()
+    const err = await run(exe, cwd, { concurrency: 0 }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(Error)
+    expect((err as { code?: unknown }).code).toBeUndefined()
   })
 
   it('started 는 락을 잡은 뒤에만 나간다 — 남의 리뷰 상태를 덮으면 안 된다', async () => {

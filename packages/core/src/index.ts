@@ -211,6 +211,7 @@ export {
   REVIEW_EFFORT,
   REVIEW_MODEL,
   ReviewError,
+  type ReviewErrorCode,
   type ReviewRequest,
   type ReviewResult,
   type ReviewUsage,
