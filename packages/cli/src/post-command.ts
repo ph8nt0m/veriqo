@@ -39,6 +39,7 @@ import {
   profileOf,
   ReviewError,
   renderFullWalkthrough,
+  renderRateLimitComment,
   repoIdentity,
   repoRoot,
   runReview,
@@ -586,6 +587,20 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
      * 리뷰가 실패했다는 것과 리뷰가 아직 안 끝났다는 것은 다르고, 사람이
      * 구별할 수 있어야 한다.
      */
+    const code = e instanceof ReviewError ? e.code : undefined
+    /**
+     * **한도는 체크를 통과시킨다** (research/04 §rate-limits).
+     *
+     * 보호된 브랜치의 머지를 막지 않는다 — 코드에는 아무 문제가 없고, PR
+     * 작성자가 고칠 수 있는 것도 아니다. 주간 한도에 걸리면 해제가 며칠 뒤일
+     * 수 있는데 그동안 조직 전체가 서는 것은 받아들일 수 없다.
+     *
+     * **대신 조용하지 않다.** 아래에서 코멘트를 올린다 — 체크만 보면 "이상
+     * 없음"으로 오해하므로, 그 코멘트가 리뷰가 돌지 않았다는 권위 있는 신호다.
+     */
+    const limited = code === 'rate-limited'
+    const retryAt = e instanceof ReviewError ? e.retryAt : undefined
+
     if (pendingPosted) {
       await pendingWrite
       /**
@@ -599,19 +614,57 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
        * 대신 **왜 통과인지 적는다.** 경로 필터가 전부 걷어낸 것과 진짜로
        * 변경이 없는 것은 다르고, 앞의 것은 리포 설정이 게이트를 비운 상태다.
        */
-      const code = e instanceof ReviewError ? e.code : undefined
       const benign: Record<string, string> = {
         'no-changes': '리뷰할 변경이 없다',
         'all-filtered': '경로 필터가 변경을 전부 걷어냈다 — 리뷰한 것이 없다',
       }
       const reason = code === undefined ? undefined : benign[code]
+
+      const when =
+        retryAt === undefined ? '' : ` (${new Date(retryAt * 1000).toLocaleString('ko-KR')} 해제)`
       await gh
         .setStatusCheck(pr, pendingSha, {
-          state: reason !== undefined ? 'success' : 'failure',
-          description: reason ?? `리뷰가 실패했다: ${asMessage(e).slice(0, 100)}`,
+          state: limited || reason !== undefined ? 'success' : 'failure',
+          description: limited
+            ? `한도 초과로 리뷰하지 못했다 — 코멘트를 보라${when}`
+            : (reason ?? `리뷰가 실패했다: ${asMessage(e).slice(0, 100)}`),
         })
         // 여기서 또 던지면 원래 오류가 가려진다 — 그쪽이 훨씬 중요하다.
         .catch((e2) => io.stderr(`대기 상태를 걷어내지 못했다: ${maskCredentials(asMessage(e2))}`))
+    }
+
+    /**
+     * 한도 코멘트를 올린다.
+     *
+     * 체크를 통과시키므로 **이 코멘트가 유일한 신호다.** 렌더러는 예전부터
+     * 있었는데 아무도 부르지 않았다 — 한도에 걸린 PR 은 조용히 통과했다는 뜻이다.
+     *
+     * 워크스루 자리를 쓴다(같은 마커). 리뷰가 나중에 성공하면 그 워크스루가
+     * 이 코멘트를 **덮어쓴다** — 한도 안내가 낡은 채로 남지 않는다.
+     */
+    if (limited) {
+      /**
+       * 마커 키는 **일관성만 있으면 된다.**
+       *
+       * 진짜 `reviewKey` 는 patchId·configHash 로 만드는데, 여기서는 그것을
+       * 재구성할 수 없고 재구성할 이유도 없다. `upsertWalkthrough` 는 마커가
+       * **있는지**로 기존 코멘트를 찾고 키는 본문과의 일치만 검사한다 —
+       * 나중에 진짜 워크스루가 이 코멘트를 덮어쓴다.
+       */
+      const key = `${repoId}:rate-limit:${meta.headSha}`
+      await gh
+        .upsertWalkthrough(
+          pr,
+          key,
+          renderRateLimitComment({
+            reviewKey: key,
+            detail: asMessage(e),
+            ...(retryAt !== undefined
+              ? { retryAfter: new Date(retryAt * 1000).toLocaleString('ko-KR') }
+              : {}),
+          }),
+        )
+        .catch((e2) => io.stderr(`한도 코멘트를 올리지 못했다: ${maskCredentials(asMessage(e2))}`))
     }
     throw e
   } finally {

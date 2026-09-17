@@ -48,6 +48,27 @@ export type ProviderEvent =
     }
   | { type: 'permission_denied'; tool: string }
   | {
+      /**
+       * 계정 사용 한도 상태 (`rate_limit_event`).
+       *
+       * **CLI 가 이걸 주지만 우리는 버리고 있었다.** 한도에 걸리면 `claude` 는
+       * `exit 1` 에 **stderr 도 없이** 죽는데, 그러면 우리 쪽에는 단서가
+       * 남지 않는다 — 실제로 하루에 8건이 그렇게 `error` 로 기록됐고
+       * 원인을 알 수 없었다.
+       */
+      type: 'rate_limit'
+      /** `allowed` · `allowed_warning` · 그 외(차단) */
+      status: string
+      /** 0~1. 이 창에서 얼마나 썼나 */
+      utilization?: number
+      /** 한도가 풀리는 시각 (epoch 초). **되돌아올 시점을 정확히 안다** */
+      resetsAt?: number
+      /** `five_hour` · `seven_day` 등 */
+      window?: string
+      /** 초과분 과금 중인가 */
+      usingOverage?: boolean
+    }
+  | {
       type: 'result'
       subtype: string
       /** 구조화 출력. `--json-schema` 를 쓰면 채워진다 */
@@ -139,6 +160,24 @@ export function parseEventLine(line: string): ProviderEvent | undefined {
     }
   }
 
+  if (type === 'rate_limit_event') {
+    const info = obj(e.rate_limit_info)
+    return {
+      type: 'rate_limit',
+      // 모르는 모양이면 **차단으로 읽지 않는다.** 한도 정보를 못 읽었다는
+      // 이유로 리뷰를 멈추면, 형식이 바뀌는 날 전부가 선다.
+      status: str(info?.status) ?? 'unknown',
+      ...(num(info?.utilization) !== undefined
+        ? { utilization: num(info?.utilization) as number }
+        : {}),
+      ...(num(info?.resetsAt) !== undefined ? { resetsAt: num(info?.resetsAt) as number } : {}),
+      ...(str(info?.rateLimitType) !== undefined
+        ? { window: str(info?.rateLimitType) as string }
+        : {}),
+      ...(info?.isUsingOverage === true ? { usingOverage: true } : {}),
+    }
+  }
+
   if (type === 'system' && subtype === 'permission_denied') {
     return { type: 'permission_denied', tool: str(e.tool_name) ?? str(e.tool) ?? 'unknown' }
   }
@@ -221,6 +260,19 @@ export function parseEventLine(line: string): ProviderEvent | undefined {
  * 재시도 카테고리가 사용자 개입을 요구하는지.
  * `rate_limit` 은 기다리면 풀리지만 인증·과금 문제는 사람이 고쳐야 한다 (ADR-0014 §4).
  */
+/**
+ * 이 한도 상태가 **지금 호출을 막는가.**
+ *
+ * `allowed*` 는 통과다 — `allowed_warning` 은 "많이 썼다"는 경고일 뿐
+ * 호출은 된다. 경고를 차단으로 읽으면 멀쩡한 리뷰를 스스로 멈춘다.
+ *
+ * 모르는 값은 **막지 않는다.** 형식이 바뀌었을 때 전부 서는 것보다,
+ * 한 번 더 시도해 보고 CLI 가 실패하면 그때 판정하는 편이 안전하다.
+ */
+export function isRateLimitBlocking(status: string): boolean {
+  return status !== 'unknown' && !status.startsWith('allowed')
+}
+
 export function needsUserAction(c: RetryCategory): boolean {
   return (
     c === 'authentication_failed' ||

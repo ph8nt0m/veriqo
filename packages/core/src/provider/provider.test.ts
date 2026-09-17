@@ -11,7 +11,13 @@ import {
   ToolLockError,
   toolLockViolation,
 } from './claude.js'
-import { didNoWork, needsUserAction, type ProviderEvent, parseEventLine } from './events.js'
+import {
+  didNoWork,
+  isRateLimitBlocking,
+  needsUserAction,
+  type ProviderEvent,
+  parseEventLine,
+} from './events.js'
 
 /** init 이벤트 픽스처. 툴 락 검증용 */
 const initEvent = (
@@ -495,5 +501,65 @@ describe('spawn 이 거부하는 문자', () => {
     expect(() => {
       for (const a of args) if (a.includes('\u0000')) throw new Error('null byte')
     }).not.toThrow()
+  })
+})
+
+describe('계정 사용 한도', () => {
+  /**
+   * CLI 는 한도에 걸리면 **`exit 1` 에 stderr 도 없이** 죽는다. 그 전에 흘러온
+   * `rate_limit_event` 가 유일한 단서인데 우리는 그것을 버리고 있었다 —
+   * 하루에 8건이 원인 불명의 `error` 로 기록됐다.
+   */
+  it('rate_limit_event 를 파싱한다', () => {
+    const ev = parseEventLine(
+      JSON.stringify({
+        type: 'rate_limit_event',
+        rate_limit_info: {
+          status: 'allowed_warning',
+          resetsAt: 1790197200,
+          rateLimitType: 'seven_day',
+          utilization: 0.33,
+          isUsingOverage: false,
+        },
+      }),
+    )
+    expect(ev).toEqual({
+      type: 'rate_limit',
+      status: 'allowed_warning',
+      utilization: 0.33,
+      resetsAt: 1790197200,
+      window: 'seven_day',
+    })
+  })
+
+  it('초과 과금 중이면 표시한다', () => {
+    const ev = parseEventLine(
+      JSON.stringify({
+        type: 'rate_limit_event',
+        rate_limit_info: { status: 'allowed', isUsingOverage: true },
+      }),
+    )
+    expect(ev).toMatchObject({ type: 'rate_limit', usingOverage: true })
+  })
+
+  it('경고는 차단이 아니다 — 경고에 멈추면 멀쩡한 리뷰를 스스로 막는다', () => {
+    expect(isRateLimitBlocking('allowed')).toBe(false)
+    expect(isRateLimitBlocking('allowed_warning')).toBe(false)
+  })
+
+  it('그 외는 차단이다', () => {
+    expect(isRateLimitBlocking('rejected')).toBe(true)
+    expect(isRateLimitBlocking('blocked')).toBe(true)
+    expect(isRateLimitBlocking('retry')).toBe(true)
+  })
+
+  it('모르는 값은 막지 않는다 — 형식이 바뀌는 날 전부 서면 안 된다', () => {
+    // 한 번 더 시도해 보고 CLI 가 실패하면 그때 판정하는 편이 안전하다.
+    expect(isRateLimitBlocking('unknown')).toBe(false)
+  })
+
+  it('한도 정보가 없어도 터지지 않는다', () => {
+    const ev = parseEventLine(JSON.stringify({ type: 'rate_limit_event' }))
+    expect(ev).toEqual({ type: 'rate_limit', status: 'unknown' })
   })
 })

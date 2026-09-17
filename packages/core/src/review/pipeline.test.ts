@@ -36,6 +36,24 @@ const CANDIDATE: CandidateFinding = {
  * 구분 방법: 검증 스키마에만 `verdict` 가 있으므로 `--json-schema` 인자를 본다.
  * 이렇게 해야 Stage 2 경로까지 쿼터 없이 검증된다.
  */
+/**
+ * 한도에 걸린 `claude` 를 흉내 낸다.
+ *
+ * 실제 동작: `rate_limit_event` 를 흘린 뒤 **`exit 1` 에 stderr 도 없이** 죽는다.
+ * result 이벤트가 오지 않는다 — 그래서 우리 쪽에 단서가 없었다.
+ */
+async function fakeRateLimited(status = 'rejected', resetsAt = 1790197200): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'veriqo-fake-limited-'))
+  const exe = join(dir, 'claude')
+  const ev = JSON.stringify({
+    type: 'rate_limit_event',
+    rate_limit_info: { status, resetsAt, rateLimitType: 'seven_day', utilization: 1 },
+  })
+  await writeFile(exe, ['#!/bin/sh', `echo '${ev}'`, 'exit 1', ''].join('\n'))
+  await chmod(exe, 0o755)
+  return exe
+}
+
 async function fakeClaude(
   findings: CandidateFinding[],
   verify: { verdict: string; rebuttal: string } | 'invalid' = {
@@ -501,6 +519,44 @@ describe('리뷰 파이프라인', () => {
     const first = await run(exe, cwd)
     db.$client.prepare("update reviews set status='running' where id=?").run(first.reviewId)
     await expect(run(exe, cwd)).rejects.toThrow(/이미 실행 중/)
+  })
+
+  it('한도는 실패가 아니라 rate-limited 로 분류한다', async () => {
+    /**
+     * 게이트가 켜진 상태에서 한도를 일반 실패로 기록하면 PR 이 **작성자가
+     * 고칠 수 없는 이유로** 막힌다. `rate_limited` 는 스키마에도 승인 로직에도
+     * 이미 있었는데 아무도 설정하지 않아 전부 `error` 였다.
+     */
+    const exe = await fakeRateLimited()
+    const cwd = await repoWithChange()
+    const err = await run(exe, cwd).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(ReviewError)
+    expect((err as ReviewError).code).toBe('rate-limited')
+  })
+
+  it('언제 풀리는지 들고 온다 — 추측하지 않는다', async () => {
+    const exe = await fakeRateLimited('rejected', 1790197200)
+    const cwd = await repoWithChange()
+    const err = await run(exe, cwd).catch((e: unknown) => e)
+    expect((err as ReviewError).retryAt).toBe(1790197200)
+  })
+
+  it('경고는 한도로 치지 않는다 — 호출은 되는 상태다', async () => {
+    // `allowed_warning` 에 멈추면 멀쩡한 리뷰를 스스로 막는다.
+    const exe = await fakeRateLimited('allowed_warning')
+    const cwd = await repoWithChange()
+    const err = await run(exe, cwd).catch((e: unknown) => e)
+    expect((err as ReviewError).code).not.toBe('rate-limited')
+  })
+
+  it('한도 리뷰는 rate_limited 로 저장된다', async () => {
+    const exe = await fakeRateLimited()
+    const cwd = await repoWithChange()
+    await run(exe, cwd).catch(() => undefined)
+    const row = db.$client.prepare('select status from reviews order by id desc limit 1').get() as {
+      status: string
+    }
+    expect(row.status).toBe('rate_limited')
   })
 
   it('볼 것이 없는 경우에 코드를 붙인다 — 실패와 구별되어야 한다', async () => {

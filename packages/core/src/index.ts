@@ -404,8 +404,8 @@ export {
   preparePr,
   repoDir,
   repoLockKey,
-  withRepoLock,
   type WorkspaceOptions,
+  withRepoLock,
 } from './scm/workspace.js'
 export {
   applyFilter,

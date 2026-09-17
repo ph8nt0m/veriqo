@@ -35,7 +35,7 @@ import {
 } from '../prompt/assemble.js'
 import { formatMaskHits, maskAll, maskFileDiffs } from '../prompt/mask.js'
 import { REVIEW_TOOL_POLICY, runClaude } from '../provider/claude.js'
-import { didNoWork, type ProviderEvent } from '../provider/events.js'
+import { didNoWork, isRateLimitBlocking, type ProviderEvent } from '../provider/events.js'
 import type { WalkthroughData } from '../scm/walkthrough.js'
 import { runStaticAnalysis } from './analyze.js'
 import {
@@ -199,6 +199,19 @@ export type ProgressEvent =
    */
   | { kind: 'started'; reviewId: number; headSha?: string }
   | { kind: 'scope'; files: number; excluded: number }
+  /**
+   * 계정 사용 한도 상태가 흘러왔다.
+   *
+   * **경고도 낸다.** 차단되기 전에 보이는 것이 중요하다 — 한도에 걸린 뒤에
+   * 알면 이미 그 창의 리뷰가 전부 실패한 뒤다.
+   */
+  | {
+      kind: 'rate_limit'
+      status: string
+      utilization?: number
+      resetsAt?: number
+      window?: string
+    }
   | { kind: 'cached'; reviewId: number; findings: number }
   | { kind: 'dimension_start'; dimension: Dimension; prefixHash: string }
   | { kind: 'tool'; dimension: Dimension; name: string }
@@ -274,10 +287,19 @@ export class ReviewError extends Error {
    */
   code?: ReviewErrorCode
 
-  constructor(message: string, code?: ReviewErrorCode) {
+  /**
+   * 다시 시도해도 되는 시각 (epoch 초).
+   *
+   * 한도 이벤트의 `resetsAt` 이다. **추측하지 않는다** — CLI 가 정확한 시각을
+   * 주므로, 그때까지는 새 리뷰를 시작하지 않으면 된다.
+   */
+  retryAt?: number
+
+  constructor(message: string, code?: ReviewErrorCode, retryAt?: number) {
     super(message)
     this.name = 'ReviewError'
     if (code !== undefined) this.code = code
+    if (retryAt !== undefined) this.retryAt = retryAt
   }
 }
 
@@ -287,6 +309,35 @@ export type ReviewErrorCode =
   | 'no-changes'
   /** 변경은 있었는데 경로 필터가 전부 걷어냈다 */
   | 'all-filtered'
+  /**
+   * 계정 사용 한도에 걸렸다.
+   *
+   * **코드의 문제가 아니다.** 기다리면 풀리므로 실패로 기록하면 안 되고,
+   * 머지를 막아서도 안 된다 — PR 작성자가 고칠 수 있는 것이 아니다.
+   */
+  | 'rate-limited'
+
+/**
+ * 한도 오류를 만든다. **언제 풀리는지 사람이 읽을 수 있게 적는다.**
+ *
+ * 상태 문자열만 남기면 "한도 초과"까지는 알아도 기다릴지 포기할지 정할 수
+ * 없다. CLI 가 정확한 시각(`resetsAt`)을 주므로 추측하지 않는다.
+ */
+function rateLimitError(
+  label: string,
+  info: { status: string; resetsAt?: number; window?: string; utilization?: number },
+): ReviewError {
+  const when =
+    info.resetsAt === undefined
+      ? '해제 시각을 알 수 없다'
+      : `${new Date(info.resetsAt * 1000).toLocaleString('ko-KR')} 에 풀린다`
+  const window = info.window === undefined ? '' : ` (${info.window})`
+  return new ReviewError(
+    `${label}: 계정 사용 한도${window} — ${when}`,
+    'rate-limited',
+    info.resetsAt,
+  )
+}
 
 /** `reviews.path_instructions` 를 변경 파일에 매칭해 룰로 만든다 */
 function rulesFromConfig(config: CodeRabbitConfig, files: readonly string[]): RuleEntry[] {
@@ -616,11 +667,49 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     })
 
     let result: ResultEvent | undefined
-    for await (const ev of handle.events) {
-      if (ev.type === 'tool_use') onTool?.(ev.name)
-      if (ev.type === 'result') result = ev
+    /**
+     * 마지막으로 본 한도 상태.
+     *
+     * CLI 는 한도에 걸리면 **`exit 1` 에 stderr 도 없이** 죽는다. 그러면
+     * 우리 쪽에 단서가 없어서 일반 오류로 기록되고, 게이트가 켜진 지금은
+     * PR 이 "리뷰 실패"로 막힌다 — 작성자가 고칠 수 없는 이유로.
+     *
+     * 그래서 죽기 **전에** 흘러온 한도 정보를 들고 있는다.
+     */
+    let rateLimit: Extract<ProviderEvent, { type: 'rate_limit' }> | undefined
+    try {
+      for await (const ev of handle.events) {
+        if (ev.type === 'tool_use') onTool?.(ev.name)
+        if (ev.type === 'rate_limit') {
+          rateLimit = ev
+          req.onProgress?.({
+            kind: 'rate_limit',
+            status: ev.status,
+            ...(ev.utilization !== undefined ? { utilization: ev.utilization } : {}),
+            ...(ev.resetsAt !== undefined ? { resetsAt: ev.resetsAt } : {}),
+            ...(ev.window !== undefined ? { window: ev.window } : {}),
+          })
+        }
+        // API 재시도가 한도 때문이면 그것도 신호다.
+        if (ev.type === 'retry' && ev.category === 'rate_limit' && rateLimit === undefined) {
+          rateLimit = { type: 'rate_limit', status: 'retry' }
+        }
+        if (ev.type === 'result') result = ev
+      }
+    } catch (e) {
+      // **한도를 일반 오류로 기록하지 않는다.** 기다리면 풀리는 것과
+      // 사람이 고쳐야 하는 것은 다르게 다뤄야 한다.
+      if (rateLimit !== undefined && isRateLimitBlocking(rateLimit.status)) {
+        throw rateLimitError(label, rateLimit)
+      }
+      throw e
     }
-    if (result === undefined) throw new ReviewError(`${label}: result 이벤트 없이 끝났다`)
+    if (result === undefined) {
+      if (rateLimit !== undefined && isRateLimitBlocking(rateLimit.status)) {
+        throw rateLimitError(label, rateLimit)
+      }
+      throw new ReviewError(`${label}: result 이벤트 없이 끝났다`)
+    }
 
     // **결과 판정보다 먼저 회계한다.** 오류로 끝난 호출도 돈은 나갔다.
     usage.inputTokens += result.usage?.inputTokens ?? 0
@@ -877,7 +966,15 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     // **실패해도 usage 는 기록한다** — 실패 전에 완료된 차원은 실제로 돈을 썼다.
     // 비우면 DB 기반 비용 집계가 실제 지출을 0 으로 본다.
     finishReview(db, review.id, {
-      status: 'error',
+      /**
+       * **한도는 실패가 아니다.** 기다리면 풀린다.
+       *
+       * `rate_limited` 는 스키마에도 승인 로직에도 이미 있었는데 **아무도
+       * 설정하지 않아** 전부 `error` 로 기록됐다. 그래서 대시보드가 "리뷰가
+       * 깨졌다"로 보이고, 승인 로직의 `hold('rate_limited')` 분기는 한 번도
+       * 닿지 않았다.
+       */
+      status: e instanceof ReviewError && e.code === 'rate-limited' ? 'rate_limited' : 'error',
       statusDetail: e instanceof Error ? e.message : String(e),
       costUsdMicros: Math.round(usage.costUsd * 1_000_000),
       inputTokens: usage.inputTokens,

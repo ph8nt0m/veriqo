@@ -12,6 +12,7 @@ import {
   maskCredentials,
   type OrgPr,
   preparePr,
+  ReviewError,
   repoLockKey,
   Semaphore,
   shouldReview,
@@ -315,24 +316,58 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
             const st = state.get(key)
             if (st !== undefined) st.reviewedHead = pr.headSha
           } catch (e) {
+            if (e instanceof ReviewError && e.code === 'rate-limited') {
+              // **남은 PR 을 시도하지 않는다.** 어차피 전부 같은 이유로 죽는다.
+              limitedUntil = e.retryAt ?? Math.floor(Date.now() / 1000) + 300
+              io.stderr(`${key} 보류: ${e.message}`)
+              return
+            }
             // 한 PR 의 실패가 나머지를 막으면 안 된다.
             io.stderr(`${key} 실패: ${e instanceof Error ? e.message : String(e)}`)
           }
         }
+
+        /**
+         * 한도에 걸리면 **그 회차를 접는다.**
+         *
+         * 없으면 남은 PR 을 전부 시도하면서 각각 즉시 실패한다 — 큐를
+         * 훑어 내려가며 아무것도 리뷰하지 못하고, 계정만 계속 두드린다.
+         * 실제로 하루에 8건이 그렇게 탔다.
+         *
+         * 값은 `resetsAt` 이다. **추측하지 않는다** — CLI 가 정확한 시각을 준다.
+         */
+        let limitedUntil: number | undefined
 
         const pool = new Semaphore(concurrentRepos)
         // **거부가 뜨지 않게 `reviewOne` 이 스스로 삼킨다** — 위 `catch` 가
         // 그 일을 한다. 그래서 여기서는 `Promise.all` 로 충분하다.
         await Promise.all(
           plan.review.map(async (pr) =>
-            pool.run(
-              async () =>
-                await withRepoLock(repoLockKey(pr.owner, pr.repo), async () => {
-                  await reviewOne(pr)
-                }),
-            ),
+            pool.run(async () => {
+              // 이미 한도에 걸렸으면 **시작조차 하지 않는다.** 시작하면 그
+              // PR 도 `pending` 으로 표시됐다가 즉시 실패한다.
+              if (limitedUntil !== undefined) return
+              await withRepoLock(repoLockKey(pr.owner, pr.repo), async () => {
+                await reviewOne(pr)
+              })
+            }),
           ),
         )
+
+        if (limitedUntil !== undefined) {
+          const waitMs = Math.max(0, limitedUntil * 1000 - Date.now())
+          io.stderr(
+            `계정 사용 한도 — ${new Date(limitedUntil * 1000).toLocaleString('ko-KR')} 까지` +
+              ` 새 리뷰를 시작하지 않는다 (${Math.ceil(waitMs / 60000)}분)`,
+          )
+          // **폴링 주기보다 길면 그만큼 더 잔다.** 짧으면 평소 주기를 쓴다 —
+          // 한도가 곧 풀리는데 굳이 더 기다릴 이유가 없다.
+          if (waitMs > intervalMs) {
+            if (flags.once === true) return 0
+            await sleep(waitMs)
+            continue
+          }
+        }
       } catch (e) {
         // 네트워크·API 실패로 감시가 죽으면 안 된다.
         io.stderr(`폴링 실패: ${e instanceof Error ? e.message : String(e)}`)
