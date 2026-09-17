@@ -651,6 +651,9 @@ export class GithubAdapter implements ScmAdapter {
   async setStatusCheck(pr: PrRef, sha: string, check: CheckState): Promise<void> {
     // commit status API 를 쓴다 — 사용자 토큰으로 동작하고 브랜치 보호에 걸 수 있다.
     // check runs 는 GitHub App 토큰을 요구한다 (ADR-0013 의 프라이버시 경계).
+    //
+    // `neutral` 은 GitHub commit status 에 없어서 `success` 로 보낸다.
+    // `pending` 은 **있다** — 그대로 보낸다.
     const state = check.state === 'neutral' ? 'success' : check.state
     const args = [
       'api',

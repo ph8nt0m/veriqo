@@ -459,6 +459,17 @@ describe('상태 체크', () => {
     expect(log).toContain('context=veriqo/review')
   })
 
+  it('pending 은 그대로 보낸다 — 리뷰가 도는 중이라는 뜻이다', async () => {
+    // `neutral` 과 달리 GitHub commit status 에 `pending` 이 있다. success 로
+    // 바꿔 보내면 리뷰가 끝나기도 전에 초록이 되어 머지를 부른다.
+    const { exe, argsLog } = await fakeGh({})
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    await gh.setStatusCheck(PR, 'sha1', { state: 'pending', description: '리뷰 중…' })
+    const log = await readLog(argsLog)
+    expect(log).toContain('state=pending')
+    expect(log, 'success 로 둔갑하면 안 된다').not.toContain('state=success')
+  })
+
   it('failure 는 그대로 보낸다', async () => {
     const { exe, argsLog } = await fakeGh({})
     const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })

@@ -31,6 +31,7 @@ import {
   ghLinkLookups,
   headSha,
   labelRulesFrom,
+  maskCredentials,
   type ProgressEvent,
   type PrRef,
   parsePrUrl,
@@ -151,6 +152,33 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
   io.stderr(
     `PR #${meta.number} "${meta.title}" (base ${meta.baseRef}, head ${meta.headSha.slice(0, 8)})`,
   )
+
+  /**
+   * **리뷰가 시작됐다는 것을 먼저 알린다.**
+   *
+   * 예전에는 상태 체크를 끝에 한 번만 달았다. 그래서 리뷰가 도는 13~26분 동안
+   * 커밋에는 `veriqo/review` 가 **아예 없었고**, PR 화면에 리뷰 중이라는 표시도
+   * 없었다. 그 사이 누가 머지하면 막을 것도 알릴 것도 없다.
+   *
+   * GitHub 은 필수 체크가 **보고되지 않은 상태**를 통과로 치지 않고 대기로
+   * 둔다. 그래서 `veriqo/review` 를 필수로 걸어 두면 이 `pending` 이 곧
+   * 머지 게이트가 된다 — 달아 두지 않으면 게이트 자체가 성립하지 않는다.
+   *
+   * **끝나기 전에 반드시 끝 상태로 덮는다** (아래 `catch`). 안 그러면 실패한
+   * 리뷰가 PR 을 영원히 대기로 묶는다.
+   */
+  const pendingSha = meta.headSha
+  let pendingPosted = false
+  try {
+    await gh.setStatusCheck(pr, pendingSha, {
+      state: 'pending',
+      description: '리뷰 중…',
+    })
+    pendingPosted = true
+  } catch (e) {
+    // **리뷰를 막지 않는다.** 표시를 못 단 것이 리뷰를 못 하는 이유는 아니다.
+    io.stderr(`시작 상태 체크를 달지 못했다: ${maskCredentials(asMessage(e))}`)
+  }
 
   const db = openDb()
   try {
@@ -542,9 +570,32 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
       ].join('\n'),
     )
     return 0
+  } catch (e) {
+    /**
+     * **대기 상태를 남기고 죽지 않는다.**
+     *
+     * `veriqo/review` 가 필수 체크면 `pending` 하나가 PR 을 영원히 묶는다.
+     * 리뷰가 실패했다는 것과 리뷰가 아직 안 끝났다는 것은 다르고, 사람이
+     * 구별할 수 있어야 한다.
+     */
+    if (pendingPosted) {
+      await gh
+        .setStatusCheck(pr, pendingSha, {
+          state: 'failure',
+          description: `리뷰가 실패했다: ${asMessage(e).slice(0, 100)}`,
+        })
+        // 여기서 또 던지면 원래 오류가 가려진다 — 그쪽이 훨씬 중요하다.
+        .catch((e2) => io.stderr(`대기 상태를 걷어내지 못했다: ${maskCredentials(asMessage(e2))}`))
+    }
+    throw e
   } finally {
     closeDb(db)
   }
+}
+
+/** 오류에서 사람이 읽을 한 줄을 뽑는다 */
+function asMessage(e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
 }
 
 /**

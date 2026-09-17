@@ -80,7 +80,14 @@ export type ExistingComment = {
  * 리뷰 도구가 기본으로 머지를 막으면 사람들이 도구를 끈다.
  */
 export type CheckState = {
-  state: 'success' | 'neutral' | 'failure'
+  /**
+   * `pending` 은 **리뷰가 도는 중**이라는 뜻이다.
+   *
+   * 없을 때는 리뷰가 13~26분 도는 동안 커밋에 아무 체크도 없었고, 그 사이
+   * 누가 머지해도 막을 것도 알릴 것도 없었다. GitHub 은 "보고되지 않은 필수
+   * 체크"를 대기로 취급하므로, **시작할 때 달아 둬야** 게이트가 성립한다.
+   */
+  state: 'pending' | 'success' | 'neutral' | 'failure'
   /** 체크 목록에 보이는 한 줄 */
   description: string
   /** 상세로 연결할 URL. 대시보드가 있으면 그쪽 */
