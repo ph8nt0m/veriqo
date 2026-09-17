@@ -18,6 +18,8 @@ export type WatchedOrgInput = {
   intervalSeconds?: number
   maxPerCycle?: number
   commands?: boolean
+  /** `null` 을 주면 **끈다**. `undefined` 는 "건드리지 않는다"이다 */
+  failOn?: 'critical' | 'major' | 'minor' | null
 }
 
 export function listWatchedOrgs(db: Db): WatchedOrgRow[] {
@@ -45,6 +47,8 @@ export function upsertWatchedOrg(db: Db, input: WatchedOrgInput): WatchedOrgRow 
     ...(input.intervalSeconds !== undefined ? { intervalSeconds: input.intervalSeconds } : {}),
     ...(input.maxPerCycle !== undefined ? { maxPerCycle: input.maxPerCycle } : {}),
     ...(input.commands !== undefined ? { commands: input.commands } : {}),
+    // `null` 과 `undefined` 를 구별한다 — 끄는 것과 안 건드리는 것은 다르다.
+    ...(input.failOn !== undefined ? { failOn: input.failOn } : {}),
   }
   const values = {
     org: input.org,
@@ -52,6 +56,7 @@ export function upsertWatchedOrg(db: Db, input: WatchedOrgInput): WatchedOrgRow 
     intervalSeconds: input.intervalSeconds ?? 60,
     maxPerCycle: input.maxPerCycle ?? 5,
     commands: input.commands ?? true,
+    failOn: input.failOn ?? null,
   }
 
   // 바꿀 것이 없으면 `DO NOTHING` 이다. 빈 `set` 을 주면 drizzle 이 거부하는데,

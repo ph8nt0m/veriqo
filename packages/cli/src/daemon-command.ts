@@ -106,6 +106,7 @@ export async function daemonCommand(flags: DaemonFlags, io: CommandIo): Promise<
           once: true,
           maxPerCycle: cfg.maxPerCycle,
           ...(cfg.commands ? {} : { noCommands: true }),
+          ...(cfg.failOn !== undefined ? { failOn: cfg.failOn } : {}),
         },
         io,
       )
@@ -117,7 +118,7 @@ export async function daemonCommand(flags: DaemonFlags, io: CommandIo): Promise<
      * **폴링과 같은 코드를 부른다.** 웹훅 전용 경로를 따로 만들면 두 경로가
      * 갈라지고, 갈라진 쪽은 덜 쓰이므로 덜 고쳐진다.
      */
-    onWebhook: async (action) => {
+    onWebhook: async (action, cfg) => {
       if (action.kind === 'ignore') return
       /**
        * **웹훅은 그 리포의 폴링을 즉시 한 번 돌린다.**
@@ -137,6 +138,9 @@ export async function daemonCommand(flags: DaemonFlags, io: CommandIo): Promise<
           // 웹훅은 PR 하나를 가리킨다. 같은 리포의 다른 PR 까지 한꺼번에
           // 돌리면 한 번의 푸시가 여러 리뷰를 유발한다.
           maxPerCycle: 1,
+          // 폴링과 **같은 게이트**를 건다.
+          ...(cfg.commands ? {} : { noCommands: true }),
+          ...(cfg.failOn !== undefined ? { failOn: cfg.failOn } : {}),
         },
         io,
       )

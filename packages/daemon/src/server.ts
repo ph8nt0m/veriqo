@@ -128,7 +128,16 @@ export type ServerOptions = {
    */
   webhookSecret?: string
   /** 웹훅이 만든 할 일을 실행한다. 주지 않으면 받기만 하고 아무것도 안 한다 */
-  onWebhook?: (action: WebhookAction) => Promise<void>
+  /**
+   * 웹훅이 만든 할 일을 실행한다.
+   *
+   * **조직 설정을 함께 넘긴다.** 안 넘기면 웹훅으로 돈 리뷰만 게이트가
+   * 빠져서, 같은 PR 이 폴링으로 돌 때와 웹훅으로 돌 때 결과가 달라진다.
+   */
+  onWebhook?: (
+    action: WebhookAction,
+    cfg: { failOn?: 'critical' | 'major' | 'minor'; commands: boolean },
+  ) => Promise<void>
   /**
    * 조직 하나를 한 번 폴링한다.
    *
@@ -136,7 +145,10 @@ export type ServerOptions = {
    * 직접 import 하면 의존이 거꾸로 선다. 주지 않으면 감시가 돌지 않고
    * **API 는 그대로 동작한다** — 설정은 저장되고 데몬을 다시 띄우면 돈다.
    */
-  poll?: (org: string, opts: { maxPerCycle: number; commands: boolean }) => Promise<void>
+  poll?: (
+    org: string,
+    opts: { maxPerCycle: number; commands: boolean; failOn?: 'critical' | 'major' | 'minor' },
+  ) => Promise<void>
   version?: string
   onLog?: (line: string) => void
 }
@@ -617,8 +629,14 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
         ? `웹훅: ${plan.owner}/${plan.repo} 머지 큐`
         : `웹훅: ${plan.owner}/${plan.repo}#${plan.number} — ${plan.kind === 'review' ? plan.why : '명령'}`,
     )
+    // 폴링과 **같은 설정**으로 돈다. 감시 대상이 아닌 조직이면 기본값이다.
+    const watched = getWatchedOrg(db, plan.owner)
+    const cfg = {
+      commands: watched?.commands ?? true,
+      ...(watched?.failOn != null ? { failOn: watched.failOn } : {}),
+    }
     // **기다리지 않는다.** 리뷰는 분 단위이고 GitHub 은 10초를 준다.
-    void opts.onWebhook?.(plan).catch((e: unknown) => {
+    void opts.onWebhook?.(plan, cfg).catch((e: unknown) => {
       log(`웹훅 처리 실패: ${e instanceof Error ? e.message : String(e)}`)
     })
     return c.json({ ok: true, accepted: plan.kind }, 202)
@@ -678,6 +696,8 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
         enabled: o.enabled,
         intervalSeconds: o.intervalSeconds,
         maxPerCycle: o.maxPerCycle,
+        // **없으면 안 보낸다.** `null` 을 보내면 화면이 '없음'과 '끔'을 구별 못 한다.
+        ...(o.failOn !== null ? { failOn: o.failOn } : {}),
         commands: o.commands,
         ...omitNullish({ lastPolledAt: o.lastPolledAt, lastError: o.lastError }),
       })),
@@ -694,6 +714,8 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
       enabled?: boolean
       intervalSeconds?: number
       maxPerCycle?: number
+      /** `null` 이면 끈다 (막지 않음) */
+      failOn?: 'critical' | 'major' | 'minor' | null
       commands?: boolean
     }
     const org = typeof body.org === 'string' ? body.org.trim() : ''
@@ -702,6 +724,12 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
     // 범위를 넘는 값을 저장하지 않는다 — 5초 간격은 레이트리밋에 닿는다.
     if (body.intervalSeconds !== undefined && body.intervalSeconds < 15) {
       return c.json({ error: '폴링 간격은 15초 이상이어야 한다' }, 400)
+    }
+    const FAIL_ON: readonly string[] = ['critical', 'major', 'minor']
+    if (body.failOn !== undefined && body.failOn !== null && !FAIL_ON.includes(body.failOn)) {
+      // **모르는 값을 조용히 무시하지 않는다.** 무시하면 게이트를 켰다고
+      // 믿는 채로 안 켜진 상태가 된다.
+      return c.json({ error: `failOn 은 ${FAIL_ON.join(' | ')} 또는 null 이어야 한다` }, 400)
     }
     if (body.maxPerCycle !== undefined && body.maxPerCycle < 1) {
       return c.json({ error: '회차당 최대 PR 수는 1 이상이어야 한다' }, 400)
@@ -715,6 +743,7 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
       enabled: body.enabled ?? existing?.enabled ?? false,
       ...(body.intervalSeconds !== undefined ? { intervalSeconds: body.intervalSeconds } : {}),
       ...(body.maxPerCycle !== undefined ? { maxPerCycle: body.maxPerCycle } : {}),
+      ...(body.failOn !== undefined ? { failOn: body.failOn } : {}),
       ...(body.commands !== undefined ? { commands: body.commands } : {}),
     })
     log(`조직 감시 설정: ${row.org} (${row.enabled ? '켜짐' : '꺼짐'})`)

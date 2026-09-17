@@ -497,6 +497,14 @@ export const watchedOrgs = sqliteTable(
     maxPerCycle: integer('max_per_cycle').notNull().default(5),
     /** `@veriqo` 명령 감지를 켤 것인가 */
     commands: integer('commands', { mode: 'boolean' }).notNull().default(true),
+    /**
+     * 이 심각도 이상이면 상태 체크를 `failure` 로 낸다.
+     *
+     * `null` 이면 막지 않는다 — finding 이 있어도 `neutral`(→ GitHub 에는
+     * `success`)이다. **기본이 막지 않는 쪽인 것은 의도다**: 켜는 순간
+     * 노트북이 꺼져 있으면 PR 이 서므로 사람이 정해야 한다.
+     */
+    failOn: text('fail_on', { enum: ['critical', 'major', 'minor'] }),
     /** 마지막 폴링 시각. 화면이 "돌고 있나"를 보여준다 */
     lastPolledAt: integer('last_polled_at'),
     /** 마지막 폴링 결과. 실패했으면 이유가 남는다 */

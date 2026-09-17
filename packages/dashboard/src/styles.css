@@ -1379,6 +1379,17 @@ button {
 }
 
 /* 설정 라이브 Preview (ADR-0020) */
+.org-gate {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  font-size: var(--t-meta);
+}
+
+.org-gate-label {
+  color: var(--fg-dim);
+}
+
 .config {
   border: 1px solid var(--border);
   border-radius: var(--radius);

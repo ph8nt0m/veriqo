@@ -15,6 +15,7 @@ export function Orgs({
   running,
   busy,
   onToggle,
+  onFailOn,
   onAdd,
   onRemove,
 }: {
@@ -25,6 +26,8 @@ export function Orgs({
   running: string[]
   busy: boolean
   onToggle: (org: string, enabled: boolean) => void
+  /** `null` 은 "막지 않는다" */
+  onFailOn: (org: string, failOn: 'critical' | 'major' | 'minor' | null) => void
   onAdd: (org: string) => void
   onRemove: (org: string) => void
 }): JSX.Element {
@@ -100,6 +103,28 @@ export function Orgs({
             <span className="org-meta">
               {o.intervalSeconds}초마다 · 회차당 {o.maxPerCycle}개{o.commands ? ' · 명령 감지' : ''}
             </span>
+            {/**
+             * 머지 차단 기준.
+             *
+             * **리포 설정이 아니라 여기 있는 이유**: 리뷰당하는 리포가 자기
+             * 게이트의 강도를 정하면 게이트가 아니다.
+             */}
+            <label className="org-gate">
+              <span className="org-gate-label">머지 차단</span>
+              <select
+                value={o.failOn ?? ''}
+                disabled={busy}
+                onChange={(e) => {
+                  const v = e.currentTarget.value
+                  onFailOn(o.org, v === '' ? null : (v as 'critical' | 'major' | 'minor'))
+                }}
+              >
+                <option value="">안 함</option>
+                <option value="critical">critical 이상</option>
+                <option value="major">major 이상</option>
+                <option value="minor">minor 이상</option>
+              </select>
+            </label>
             <span className="spacer" />
             <span className="org-state">{stateOf(o, running)}</span>
             <button

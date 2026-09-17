@@ -424,6 +424,7 @@ describe('조직 감시 설정', () => {
         running={[]}
         busy={false}
         onToggle={noop}
+        onFailOn={noop}
         onAdd={noop}
         onRemove={noop}
       />,
@@ -440,6 +441,7 @@ describe('조직 감시 설정', () => {
         running={[]}
         busy={false}
         onToggle={noop}
+        onFailOn={noop}
         onAdd={noop}
         onRemove={noop}
       />,
@@ -455,6 +457,7 @@ describe('조직 감시 설정', () => {
         busy={false}
         running={[]}
         onToggle={noop}
+        onFailOn={noop}
         onAdd={noop}
         onRemove={noop}
       />,
@@ -473,6 +476,7 @@ describe('조직 감시 설정', () => {
         busy={false}
         running={[]}
         onToggle={noop}
+        onFailOn={noop}
         onAdd={noop}
         onRemove={noop}
       />,
@@ -489,6 +493,7 @@ describe('조직 감시 설정', () => {
         busy={false}
         running={[]}
         onToggle={noop}
+        onFailOn={noop}
         onAdd={noop}
         onRemove={noop}
       />,
@@ -504,6 +509,7 @@ describe('조직 감시 설정', () => {
         busy={false}
         running={[]}
         onToggle={noop}
+        onFailOn={noop}
         onAdd={noop}
         onRemove={noop}
       />,
@@ -519,6 +525,7 @@ describe('조직 감시 설정', () => {
         running={[]}
         busy={false}
         onToggle={noop}
+        onFailOn={noop}
         onAdd={noop}
         onRemove={noop}
       />,

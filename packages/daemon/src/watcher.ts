@@ -13,7 +13,7 @@ import { activeWatchedOrgs, recordPoll } from '@veriqo/store'
 
 export type PollFn = (
   org: string,
-  opts: { maxPerCycle: number; commands: boolean },
+  opts: { maxPerCycle: number; commands: boolean; failOn?: 'critical' | 'major' | 'minor' },
 ) => Promise<void>
 
 export type WatcherOptions = {
@@ -55,7 +55,12 @@ export function startWatcher(opts: WatcherOptions): WatcherHandle {
           lastRun.set(row.org, Date.now())
           inFlight.add(row.org)
           // **기다리지 않는다.** 조직 하나가 오래 걸려도 다른 조직이 돌아야 한다.
-          void runOne(row.org, { maxPerCycle: row.maxPerCycle, commands: row.commands })
+          void runOne(row.org, {
+            maxPerCycle: row.maxPerCycle,
+            commands: row.commands,
+            // `null` 은 "막지 않는다"다. 그대로 넘기면 타입이 맞지 않는다.
+            ...(row.failOn !== null ? { failOn: row.failOn } : {}),
+          })
         }
       } catch (e) {
         // 목록 조회 실패로 루프가 죽으면 안 된다.
@@ -67,7 +72,7 @@ export function startWatcher(opts: WatcherOptions): WatcherHandle {
 
   const runOne = async (
     org: string,
-    cfg: { maxPerCycle: number; commands: boolean },
+    cfg: { maxPerCycle: number; commands: boolean; failOn?: 'critical' | 'major' | 'minor' },
   ): Promise<void> => {
     try {
       await opts.poll(org, cfg)

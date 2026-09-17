@@ -22,6 +22,7 @@ import {
   startReview,
 } from './reviews.js'
 import { findings, reviews } from './schema.js'
+import { getWatchedOrg, upsertWatchedOrg } from './watch.js'
 
 let db: Db
 let dir: string
@@ -438,5 +439,41 @@ describe('동시 접근 (데몬 + CLI)', () => {
 
     closeDb(a)
     closeDb(b)
+  })
+})
+
+describe('머지 차단 기준 (fail_on)', () => {
+  it('기본은 막지 않는다 — 켜는 것은 사람이 정한다', () => {
+    const db = openDb({ path: ':memory:' })
+    try {
+      expect(upsertWatchedOrg(db, { org: 'acme' }).failOn).toBeNull()
+    } finally {
+      closeDb(db)
+    }
+  })
+
+  it('설정하고 다시 읽는다', () => {
+    const db = openDb({ path: ':memory:' })
+    try {
+      upsertWatchedOrg(db, { org: 'acme' })
+      upsertWatchedOrg(db, { org: 'acme', failOn: 'major' })
+      expect(getWatchedOrg(db, 'acme')?.failOn).toBe('major')
+    } finally {
+      closeDb(db)
+    }
+  })
+
+  it('null 은 끄는 것이고 undefined 는 안 건드리는 것이다', () => {
+    const db = openDb({ path: ':memory:' })
+    try {
+      upsertWatchedOrg(db, { org: 'acme', failOn: 'critical' })
+      // 간격만 바꾼다 — 게이트가 조용히 꺼지면 안 된다.
+      upsertWatchedOrg(db, { org: 'acme', intervalSeconds: 300 })
+      expect(getWatchedOrg(db, 'acme')?.failOn).toBe('critical')
+      upsertWatchedOrg(db, { org: 'acme', failOn: null })
+      expect(getWatchedOrg(db, 'acme')?.failOn).toBeNull()
+    } finally {
+      closeDb(db)
+    }
   })
 })

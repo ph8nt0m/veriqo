@@ -412,6 +412,26 @@ const MIGRATIONS: Migration[] = [
      */
     up: ['ALTER TABLE findings ADD COLUMN held_reason TEXT'],
   },
+  {
+    version: 13,
+    name: 'watched_orgs_fail_on',
+    /**
+     * 어느 심각도부터 **머지를 막을지**.
+     *
+     * 지금까지 `failOn` 은 CLI 플래그로만 있었고 데몬은 넘기지 않았다. 그래서
+     * 데몬이 돌린 리뷰는 finding 이 몇 개든 `decideCheck` 가 `neutral` 을
+     * 돌려줬고, GitHub commit status 에 `neutral` 이 없어 `success` 로
+     * 나갔다 — **지적이 있어도 머지가 막히지 않았다.** 머지 게이트의 마지막
+     * 고리가 끊겨 있었던 것이다.
+     *
+     * **리포 설정(`.veriqo.yaml`)이 아니라 여기 둔다.** 리뷰당하는 리포가
+     * 자기 게이트의 강도를 정하면 게이트가 아니다 — 느슨하게 적어 두면
+     * 그만이다. 이건 감시하는 쪽의 정책이다.
+     *
+     * `NULL` 은 **막지 않는다**는 뜻이고 기본값이다. 켜는 것은 사람이 정한다.
+     */
+    up: ['ALTER TABLE watched_orgs ADD COLUMN fail_on TEXT'],
+  },
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)?.version ?? 0

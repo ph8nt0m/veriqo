@@ -119,6 +119,8 @@ export class Client {
     intervalSeconds?: number
     maxPerCycle?: number
     commands?: boolean
+    /** `null` 은 **끈다**. 빼면 안 건드린다 */
+    failOn?: 'critical' | 'major' | 'minor' | null
   }): Promise<{ org: string; enabled: boolean }> {
     return await this.write('/api/orgs', input)
   }

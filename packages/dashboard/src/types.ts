@@ -103,6 +103,13 @@ export type OrgEntry = {
   intervalSeconds: number
   maxPerCycle: number
   commands: boolean
+  /**
+   * 이 심각도 이상이면 상태 체크를 `failure` 로 내 **머지를 막는다**.
+   *
+   * 없으면 막지 않는다 — finding 이 있어도 `neutral` 이고, GitHub commit
+   * status 에 `neutral` 이 없어 `success` 로 나간다.
+   */
+  failOn?: 'critical' | 'major' | 'minor'
   /** 마지막 폴링 시각 (epoch 초). 아직 안 돌았으면 없다 */
   lastPolledAt?: number
   /** 마지막 폴링이 실패했으면 이유. 성공하면 사라진다 */

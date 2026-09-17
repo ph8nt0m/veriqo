@@ -770,6 +770,7 @@ export function App(): JSX.Element {
               running={orgs.running}
               busy={orgBusy}
               onToggle={(org, enabled) => void orgAction(() => client.saveOrg({ org, enabled }))}
+              onFailOn={(org, failOn) => void orgAction(() => client.saveOrg({ org, failOn }))}
               onAdd={(org) => void orgAction(() => client.saveOrg({ org }))}
               onRemove={(org) => void orgAction(() => client.removeOrg(org))}
             />
