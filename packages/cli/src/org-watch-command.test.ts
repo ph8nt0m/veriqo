@@ -125,14 +125,29 @@ describe('감시 시작 로그', () => {
    */
   it('`once` 면 간격을 말하지 않는다 — 쓰지 않는 값이다', () => {
     expect(startLine({ org: 'acme', once: true, maxPerCycle: 2 })).toBe(
-      'acme 조직 감시 1회 · 회차당 최대 2개',
+      'acme 조직 감시 1회 · 회차당 최대 2개 · 머지 차단 안 함',
     )
   })
 
   it('계속 도는 모드에서는 간격을 말한다', () => {
     expect(startLine({ org: 'acme', intervalSeconds: 120, maxPerCycle: 2 })).toBe(
-      'acme 조직 감시 시작 — 120초 간격 · 회차당 최대 2개',
+      'acme 조직 감시 시작 — 120초 간격 · 회차당 최대 2개 · 머지 차단 안 함',
     )
+  })
+
+  /**
+   * 게이트 값은 DB 에서 와서 watcher → orgWatch → postCommand → decideCheck 로
+   * 여러 겹을 지난다. 어디서 끊겨도 조용하고, 끊기면 **지적이 있어도 머지가
+   * 막히지 않는다** — 켰다고 믿는 채로.
+   */
+  it('머지 차단 기준을 적는다 — 끊겨도 조용한 값이다', () => {
+    expect(startLine({ org: 'acme', once: true, maxPerCycle: 1, failOn: 'critical' })).toContain(
+      '머지 차단 critical',
+    )
+  })
+
+  it('설정하지 않았으면 안 함이라고 적는다', () => {
+    expect(startLine({ org: 'acme', once: true, maxPerCycle: 1 })).toContain('머지 차단 안 함')
   })
 
   it('dry-run 을 표시한다', () => {

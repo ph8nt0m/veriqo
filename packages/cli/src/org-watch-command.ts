@@ -144,6 +144,7 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
       ...(flags.once === true ? { once: true } : {}),
       maxPerCycle,
       intervalSeconds: intervalMs / 1000,
+      ...(flags.failOn !== undefined ? { failOn: flags.failOn } : {}),
       ...(flags.dryRun === true ? { dryRun: true } : {}),
     }),
   )
@@ -340,10 +341,14 @@ export function startLine(input: {
   intervalSeconds?: number
   maxPerCycle: number
   dryRun?: boolean
+  failOn?: 'critical' | 'major' | 'minor'
 }): string {
   const how = input.once === true ? '1회' : `시작 — ${input.intervalSeconds ?? 60}초 간격`
   return (
     `${input.org} 조직 감시 ${how} · 회차당 최대 ${input.maxPerCycle}개` +
+    // **게이트를 로그에 적는다.** 이 값은 DB 에서 와서 여러 겹을 지나 리뷰까지
+    // 간다. 어디서 끊겨도 조용하므로, 매 회차 무엇으로 도는지 눈에 보여야 한다.
+    ` · 머지 차단 ${input.failOn ?? '안 함'}` +
     `${input.dryRun === true ? ' (dry-run)' : ''}`
   )
 }
