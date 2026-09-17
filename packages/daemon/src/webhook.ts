@@ -16,6 +16,15 @@ import { createHmac, timingSafeEqual } from 'node:crypto'
  */
 
 /** GitHub 이 보내는 서명 헤더 */
+/**
+ * PR 코멘트에서 우리를 부르는 이름.
+ *
+ * `@veriqo/commands` 의 `DEFAULT_HANDLE` 과 같아야 한다. 여기서 문자열로 두는
+ * 이유는 데몬이 명령 파서를 통째로 끌어오지 않기 위해서다 — 어긋나면 명령이
+ * 아예 전달되지 않으므로 테스트로 묶어 둔다.
+ */
+export const COMMAND_HANDLE = '@veriqo'
+
 export const SIGNATURE_HEADER = 'x-hub-signature-256'
 /** 배달 id. 같은 배달을 두 번 처리하지 않는 근거 */
 export const DELIVERY_HEADER = 'x-github-delivery'
@@ -138,6 +147,34 @@ export function planWebhook(event: string | undefined, payload: unknown): Webhoo
           : undefined
     // PR 이 아닌 이슈 코멘트는 우리 일이 아니다.
     if (number === undefined) return { kind: 'ignore', why: 'PR 코멘트가 아니다' }
+
+    const comment = p.comment as { body?: unknown; user?: { type?: unknown } } | undefined
+
+    /**
+     * **봇이 쓴 코멘트는 깨우지 않는다.**
+     *
+     * 우리가 워크스루를 올리면 GitHub 이 그것을 `issue_comment.created` 로
+     * 되돌려 보내고, 그 웹훅이 다시 그 리포의 감시 사이클을 돌린다 — 리뷰가
+     * 리뷰를 부르는 고리다. 실제로 그렇게 돌았고, 진행 중인 리뷰 위에 중복
+     * 시도가 겹쳤다.
+     *
+     * 본문 멘션만 보는 것으로는 못 막는다. **우리 워크스루가 `@veriqo help`
+     * 를 안내 문구로 담고 있어서** 스스로를 깨운다.
+     *
+     * 다른 봇(dependabot·linear)도 마찬가지로 우리에게 명령을 내리지 않는다.
+     */
+    if (comment?.user?.type === 'Bot') return { kind: 'ignore', why: '봇이 쓴 코멘트' }
+
+    /**
+     * 핸들을 부르지 않은 코멘트도 깨우지 않는다.
+     *
+     * 사람들이 PR 에서 나누는 평범한 대화까지 전부 감시 사이클을 돌리면,
+     * 코멘트 하나가 리뷰 한 번($10 남짓)을 부를 수 있다.
+     */
+    const body = typeof comment?.body === 'string' ? comment.body : ''
+    if (!body.includes(COMMAND_HANDLE)) {
+      return { kind: 'ignore', why: `${COMMAND_HANDLE} 를 부르지 않은 코멘트` }
+    }
     return { kind: 'commands', owner, repo: name, number }
   }
 

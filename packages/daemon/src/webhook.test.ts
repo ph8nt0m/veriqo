@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto'
+import { DEFAULT_HANDLE } from '@veriqo/commands'
 import { describe, expect, it } from 'vitest'
-import { DeliveryLog, planWebhook, verifySignature } from './webhook.js'
+import { COMMAND_HANDLE, DeliveryLog, planWebhook, verifySignature } from './webhook.js'
 
 const SECRET = 'shhh-this-is-the-secret'
 const sign = (body: string, secret = SECRET) =>
@@ -138,11 +139,12 @@ describe('이벤트 → 할 일', () => {
     })
   })
 
-  it('PR 코멘트는 명령 처리로 보낸다', () => {
+  it('사람이 핸들을 부른 PR 코멘트는 명령 처리로 보낸다', () => {
     const r = planWebhook('issue_comment', {
       action: 'created',
       repository: repo,
       issue: { number: 7, pull_request: { url: 'x' } },
+      comment: { body: '@veriqo resolve', user: { type: 'User' } },
     })
     expect(r).toEqual({ kind: 'commands', owner: 'acme', repo: 'web', number: 7 })
   })
@@ -175,5 +177,66 @@ describe('이벤트 → 할 일', () => {
   it('본문이 객체가 아니면 거절한다', () => {
     expect(planWebhook('pull_request', 'nope').kind).toBe('ignore')
     expect(planWebhook('pull_request', null).kind).toBe('ignore')
+  })
+})
+
+describe('코멘트가 리뷰를 다시 부르는 고리', () => {
+  const comment = (over: Record<string, unknown> = {}) => ({
+    action: 'created',
+    issue: { number: 7, pull_request: {} },
+    repository: { name: 'app', owner: { login: 'acme' } },
+    comment: { body: '@veriqo review', user: { type: 'User' } },
+    ...over,
+  })
+
+  it('사람이 핸들을 부르면 명령으로 받는다', () => {
+    expect(planWebhook('issue_comment', comment())).toEqual({
+      kind: 'commands',
+      owner: 'acme',
+      repo: 'app',
+      number: 7,
+    })
+  })
+
+  it('봇이 쓴 코멘트는 깨우지 않는다 — 우리 워크스루가 우리를 깨웠다', () => {
+    const p = planWebhook(
+      'issue_comment',
+      comment({ comment: { body: '@veriqo help 를 참고하라', user: { type: 'Bot' } } }),
+    )
+    expect(p.kind).toBe('ignore')
+  })
+
+  it('본문 멘션만으로는 못 막는다는 것을 고정한다', () => {
+    // 우리 워크스루는 안내 문구로 `@veriqo help` 를 담는다. 그래서 핸들
+    // 검사만 있으면 스스로를 깨운다 — 작성자 검사가 먼저 와야 한다.
+    const walkthrough = {
+      body: '## Veriqo 리뷰\n명령으로도 부를 수 있다 — `@veriqo help` 참고.',
+      user: { type: 'Bot' },
+    }
+    expect(planWebhook('issue_comment', comment({ comment: walkthrough })).kind).toBe('ignore')
+  })
+
+  it('핸들을 부르지 않은 사람 코멘트도 깨우지 않는다', () => {
+    const p = planWebhook(
+      'issue_comment',
+      comment({ comment: { body: 'LGTM 머지할게요', user: { type: 'User' } } }),
+    )
+    expect(p.kind).toBe('ignore')
+  })
+
+  it('인라인 리뷰 코멘트도 같은 규칙이다', () => {
+    expect(
+      planWebhook('pull_request_review_comment', {
+        action: 'created',
+        pull_request: { number: 9 },
+        repository: { name: 'app', owner: { login: 'acme' } },
+        comment: { body: '여기 이상한데요', user: { type: 'User' } },
+      }).kind,
+    ).toBe('ignore')
+  })
+
+  it('핸들이 명령 파서와 같다', () => {
+    // 어긋나면 사람이 부른 명령이 아예 전달되지 않는다.
+    expect(COMMAND_HANDLE).toBe(DEFAULT_HANDLE)
   })
 })
