@@ -503,6 +503,40 @@ describe('리뷰 파이프라인', () => {
     await expect(run(exe, cwd)).rejects.toThrow(/이미 실행 중/)
   })
 
+  it('started 는 락을 잡은 뒤에만 나간다 — 남의 리뷰 상태를 덮으면 안 된다', async () => {
+    /**
+     * 호출자는 이 이벤트를 보고 "리뷰 중" 상태 체크를 단다. 동시 실행으로
+     * 거부되는 시도에서도 나가 버리면, **이미 돌고 있는 리뷰의 상태를 덮는다.**
+     * 실제로 그렇게 됐다: 중복 시도가 진행 중인 `pending` 을 `failure` 로 바꿨다.
+     */
+    const exe = await fakeClaude([CANDIDATE])
+    const cwd = await repoWithChange()
+    const first = await run(exe, cwd)
+    db.$client.prepare("update reviews set status='running' where id=?").run(first.reviewId)
+
+    const kinds: string[] = []
+    await expect(
+      run(exe, cwd, { onProgress: (e: { kind: string }) => kinds.push(e.kind) }),
+    ).rejects.toThrow(/이미 실행 중/)
+    expect(kinds).not.toContain('started')
+  })
+
+  it('리뷰가 실제로 시작되면 started 가 reviewId 와 함께 나간다', async () => {
+    const exe = await fakeClaude([CANDIDATE])
+    const cwd = await repoWithChange()
+    const events: Array<{ kind: string; reviewId?: number }> = []
+    const r = await run(exe, cwd, {
+      onProgress: (e: { kind: string; reviewId?: number }) => events.push(e),
+    })
+    const started = events.find((e) => e.kind === 'started')
+    expect(started).toBeDefined()
+    expect(started?.reviewId).toBe(r.reviewId)
+    // 스코프를 읽기 전에 나가면 안 된다 — 락은 그 뒤에 잡힌다.
+    expect(events.findIndex((e) => e.kind === 'started')).toBeGreaterThan(
+      events.findIndex((e) => e.kind === 'scope'),
+    )
+  })
+
   it('명시하지 않으면 Opus + xhigh 로 돌린다 (ADR-0014)', async () => {
     // 기본값을 코드에 박아 두지 않으면 claude CLI 기본 등급으로 조용히 내려간다.
     const dir = await mkdtemp(join(tmpdir(), 'veriqo-args-'))

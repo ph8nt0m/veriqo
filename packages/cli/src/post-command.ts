@@ -154,7 +154,7 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
   )
 
   /**
-   * **리뷰가 시작됐다는 것을 먼저 알린다.**
+   * **리뷰가 도는 동안 "리뷰 중"을 달아 둔다.**
    *
    * 예전에는 상태 체크를 끝에 한 번만 달았다. 그래서 리뷰가 도는 13~26분 동안
    * 커밋에는 `veriqo/review` 가 **아예 없었고**, PR 화면에 리뷰 중이라는 표시도
@@ -164,21 +164,15 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
    * 둔다. 그래서 `veriqo/review` 를 필수로 걸어 두면 이 `pending` 이 곧
    * 머지 게이트가 된다 — 달아 두지 않으면 게이트 자체가 성립하지 않는다.
    *
-   * **끝나기 전에 반드시 끝 상태로 덮는다** (아래 `catch`). 안 그러면 실패한
-   * 리뷰가 PR 을 영원히 대기로 묶는다.
+   * **`started` 이벤트를 기다렸다 단다.** 그 이벤트는 락을 잡고 리뷰 행을
+   * 만든 뒤에만 나가므로, 아래 `pendingPosted` 는 곧 "이 프로세스가 이
+   * 리뷰의 주인이다"라는 뜻이 된다. 호출 직후에 달면 **이미 남이 돌리고
+   * 있는 리뷰의 상태를 덮는다** — 실제로 그렇게 됐다: 중복 시도가 진행 중인
+   * 리뷰의 `pending` 을 `failure` 로 바꿔 놨다.
    */
   const pendingSha = meta.headSha
   let pendingPosted = false
-  try {
-    await gh.setStatusCheck(pr, pendingSha, {
-      state: 'pending',
-      description: '리뷰 중…',
-    })
-    pendingPosted = true
-  } catch (e) {
-    // **리뷰를 막지 않는다.** 표시를 못 단 것이 리뷰를 못 하는 이유는 아니다.
-    io.stderr(`시작 상태 체크를 달지 못했다: ${maskCredentials(asMessage(e))}`)
-  }
+  let pendingWrite: Promise<void> = Promise.resolve()
 
   const db = openDb()
   try {
@@ -259,6 +253,17 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
       ...(picked.selected.length > 0 ? { extraRules: toRuleEntries(picked.selected) } : {}),
       ...(decay.size > 0 ? { gate: { decay } } : {}),
       onProgress: (e: ProgressEvent) => {
+        if (e.kind === 'started') {
+          // 여기서부터 이 프로세스가 이 리뷰의 주인이다.
+          pendingPosted = true
+          pendingWrite = gh
+            .setStatusCheck(pr, pendingSha, { state: 'pending', description: '리뷰 중…' })
+            // **리뷰를 막지 않는다.** 표시를 못 단 것이 리뷰를 못 할 이유는 아니다.
+            .catch((err) => {
+              pendingPosted = false
+              io.stderr(`시작 상태 체크를 달지 못했다: ${maskCredentials(asMessage(err))}`)
+            })
+        }
         if (e.kind === 'dimension_done') {
           io.stderr(`${e.dimension} 완료 — finding ${e.findings}개`)
         }
@@ -540,6 +545,9 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
       metaHead: meta.headSha,
       currentHead: (await gh.fetchPrMeta(pr)).headSha,
     })
+    // **pending 쓰기가 끝난 뒤에 최종 상태를 쓴다.** 순서가 뒤집히면 늦게
+    // 도착한 `pending` 이 결과를 덮어 PR 이 영원히 대기로 남는다.
+    await pendingWrite
     await gh.setStatusCheck(pr, target.sha, check)
     if (target.warning !== undefined) io.stderr(target.warning)
     const reviewedSha = target.sha
@@ -579,6 +587,7 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
      * 구별할 수 있어야 한다.
      */
     if (pendingPosted) {
+      await pendingWrite
       await gh
         .setStatusCheck(pr, pendingSha, {
           state: 'failure',

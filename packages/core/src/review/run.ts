@@ -190,6 +190,14 @@ export type LinkLookups = {
 }
 
 export type ProgressEvent =
+  /**
+   * 리뷰 행이 만들어졌다 — **이 프로세스가 이 reviewKey 의 주인이다.**
+   *
+   * 락을 잡은 뒤에만 나간다. 호출자가 "리뷰 중" 표시를 다는 시점이 바로
+   * 여기여야 한다: 더 이르면 이미 남이 돌리고 있는 리뷰의 상태를 덮어쓰고,
+   * 더 늦으면 표시 없는 구간이 생긴다.
+   */
+  | { kind: 'started'; reviewId: number; headSha?: string }
   | { kind: 'scope'; files: number; excluded: number }
   | { kind: 'cached'; reviewId: number; findings: number }
   | { kind: 'dimension_start'; dimension: Dimension; prefixHash: string }
@@ -536,6 +544,12 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     // 코드를 보여 달라"에 답할 수 없다 — 대시보드가 diff 를 못 그린 이유다.
     ...(baseRev !== undefined ? { baseSha: baseRev } : {}),
     ...(req.prNumber !== undefined ? { prNumber: req.prNumber } : {}),
+  })
+
+  req.onProgress?.({
+    kind: 'started',
+    reviewId: review.id,
+    ...(sha !== undefined ? { headSha: sha } : {}),
   })
 
   const started = Date.now()
