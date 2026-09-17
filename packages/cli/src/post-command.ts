@@ -38,6 +38,7 @@ import {
   parsePrUrl,
   partitionByProfile,
   profileOf,
+  providerFromEnv,
   ReviewError,
   renderFullWalkthrough,
   renderRateLimitComment,
@@ -274,6 +275,8 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
       ...(picked.selected.length > 0 ? { extraRules: toRuleEntries(picked.selected) } : {}),
       ...(decay.size > 0 ? { gate: { decay } } : {}),
       ...(lastReviewed !== undefined ? { incrementalFrom: lastReviewed.headSha } : {}),
+      // **어디로 코드가 나가는지는 설정이 정한다.** 기본은 로컬 `claude` 다.
+      provider: providerFromEnv(process.env),
       onProgress: (e: ProgressEvent) => {
         if (e.kind === 'started') {
           // 여기서부터 이 프로세스가 이 리뷰의 주인이다.

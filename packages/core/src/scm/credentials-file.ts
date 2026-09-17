@@ -27,6 +27,15 @@ export type StoredCredentials = {
   appId?: string
   installationId?: string
   privateKeyPath?: string
+  /**
+   * OpenRouter API 키.
+   *
+   * **이 키가 있다고 OpenRouter 로 돌지 않는다.** 프로바이더는 따로 고른다 —
+   * 키만 넣어 뒀는데 리뷰 대상 코드가 밖으로 나가기 시작하면 안 된다.
+   */
+  openrouterApiKey?: string
+  /** OpenRouter 모델 id. 예: `stealth/union-alpha` */
+  openrouterModel?: string
 }
 
 export function defaultCredentialsPath(home = homedir()): string {
@@ -84,7 +93,14 @@ export function loadCredentialsFile(
   }
 
   const out: StoredCredentials = {}
-  for (const key of ['webhookSecret', 'appId', 'installationId', 'privateKeyPath'] as const) {
+  for (const key of [
+    'webhookSecret',
+    'appId',
+    'installationId',
+    'privateKeyPath',
+    'openrouterApiKey',
+    'openrouterModel',
+  ] as const) {
     const v = (raw as Record<string, unknown>)[key]
     if (v === undefined || v === null) continue
     // 숫자로 적힌 appId 를 받아 준다 — JSON 에서 따옴표를 빠뜨리기 쉽다.
@@ -119,6 +135,8 @@ export function applyCredentials(
     ['appId', 'VERIQO_APP_ID'],
     ['installationId', 'VERIQO_APP_INSTALLATION_ID'],
     ['privateKeyPath', 'VERIQO_APP_PRIVATE_KEY'],
+    ['openrouterApiKey', 'VERIQO_OPENROUTER_API_KEY'],
+    ['openrouterModel', 'VERIQO_OPENROUTER_MODEL'],
   ]
   const filled: string[] = []
   for (const [key, envName] of map) {

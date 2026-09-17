@@ -154,6 +154,27 @@ export {
   type RetryCategory,
 } from './provider/events.js'
 export {
+  MAX_TURNS as OPENROUTER_MAX_TURNS,
+  OpenRouterError,
+  type OpenRouterOptions,
+  type ProviderChoiceLike,
+  providerFromEnv,
+  runOpenRouter,
+  STRUCTURED_TOOL,
+} from './provider/openrouter.js'
+export {
+  globTool,
+  grepTool,
+  MAX_READ_BYTES,
+  READ_ONLY_TOOLS,
+  readTool,
+  resolveInside,
+  runTool,
+  TOOL_NAMES,
+  ToolDenied,
+  type ToolResult,
+} from './provider/tools.js'
+export {
   type AnalyzeOptions,
   changedLineNumbers,
   runStaticAnalysis,
@@ -213,6 +234,7 @@ export {
   type FindingRowLike,
   findingToRow,
   type ProgressEvent,
+  type ProviderChoice,
   REVIEW_EFFORT,
   REVIEW_MODEL,
   ReviewError,

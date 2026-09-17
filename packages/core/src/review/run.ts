@@ -36,6 +36,7 @@ import {
 import { formatMaskHits, maskAll, maskFileDiffs } from '../prompt/mask.js'
 import { REVIEW_TOOL_POLICY, runClaude } from '../provider/claude.js'
 import { didNoWork, isRateLimitBlocking, type ProviderEvent } from '../provider/events.js'
+import { runOpenRouter } from '../provider/openrouter.js'
 import type { WalkthroughData } from '../scm/walkthrough.js'
 import { runStaticAnalysis } from './analyze.js'
 import {
@@ -107,6 +108,17 @@ export type ReviewRequest = {
    * 놓치고, 더 보는 쪽으로 틀리면 돈만 더 든다.
    */
   incrementalFrom?: string
+  /**
+   * 리뷰를 돌릴 모델 제공자.
+   *
+   * 기본은 로컬 `claude` CLI 다 (ADR-0001) — 이미 인증돼 있고, 툴 샌드박스와
+   * 프롬프트 캐싱을 런타임이 맡는다.
+   *
+   * **`openrouter` 를 고르면 리뷰 대상 코드가 OpenRouter 를 거쳐 모델 제공자
+   * 에게 간다.** 무료 티어는 프롬프트가 로깅되고 학습에 쓰인다. 기본값이
+   * 아니라 명시적 설정인 이유이고, 그 선택은 사람이 한다.
+   */
+  provider?: ProviderChoice
   onProgress?: (e: ProgressEvent) => void
   /** `claude` 대신 쓸 실행 파일. 테스트에서 가짜로 바꿔 쿼터 없이 파이프라인을 검증한다 */
   executable?: string
@@ -197,6 +209,17 @@ export type LinkLookups = {
     number: number,
   ) => Promise<{ branch: string; open: boolean } | undefined>
 }
+
+/** 리뷰를 돌릴 곳. 기본은 로컬 `claude` CLI */
+export type ProviderChoice =
+  | { kind: 'claude' }
+  | {
+      kind: 'openrouter'
+      apiKey: string
+      model: string
+      baseUrl?: string
+      maxTurns?: number
+    }
 
 export type ProgressEvent =
   /**
@@ -671,7 +694,12 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     repoId: req.repoId,
     patchId: pid,
     trigger: req.trigger ?? 'cli',
-    provider: 'local-claude-code',
+    // **어디서 돌았는지 기록한다.** 나중에 "이 finding 은 어느 모델이 냈나"에
+    // 답할 수 있어야 하고, 프로바이더를 바꾼 구간이 데이터에 남아야 한다.
+    provider:
+      (req.provider ?? { kind: 'claude' }).kind === 'openrouter'
+        ? `openrouter:${req.provider?.kind === 'openrouter' ? req.provider.model : ''}`
+        : 'local-claude-code',
     ...(sha !== undefined ? { headSha: sha } : {}),
     // **무엇과 비교했는지 기록한다.** 이것이 없으면 나중에 "이 리뷰가 본
     // 코드를 보여 달라"에 답할 수 없다 — 대시보드가 diff 를 못 그린 이유다.
@@ -716,15 +744,34 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
       throw new ReviewError(`프롬프트 프리픽스에 비결정론적 내용이 있다: ${detail}`)
     }
 
-    const handle = runClaude(prompt.full, {
-      cwd: req.cwd,
-      ...REVIEW_TOOL_POLICY,
-      jsonSchema,
-      // effort 로 차원이나 모델을 낮추지 않는다 (ADR-0014).
-      model: req.model ?? REVIEW_MODEL,
-      effort: req.effort ?? REVIEW_EFFORT,
-      ...(req.executable !== undefined ? { executable: req.executable } : {}),
-    })
+    /**
+     * 프로바이더를 고른다.
+     *
+     * 두 경로가 **같은 이벤트 모양**을 내므로 아래 순회는 달라지지 않는다.
+     * 다른 것은 툴 샌드박스를 누가 맡느냐다 — `claude` 는 런타임이, OpenRouter
+     * 는 우리 `tools.ts` 가 맡는다.
+     */
+    const choice = req.provider ?? { kind: 'claude' as const }
+    const handle =
+      choice.kind === 'openrouter'
+        ? runOpenRouter(prompt.full, {
+            cwd: req.cwd,
+            apiKey: choice.apiKey,
+            model: choice.model,
+            jsonSchema,
+            ...(choice.baseUrl !== undefined ? { baseUrl: choice.baseUrl } : {}),
+            ...(choice.maxTurns !== undefined ? { maxTurns: choice.maxTurns } : {}),
+            title: 'Veriqo',
+          })
+        : runClaude(prompt.full, {
+            cwd: req.cwd,
+            ...REVIEW_TOOL_POLICY,
+            jsonSchema,
+            // effort 로 차원이나 모델을 낮추지 않는다 (ADR-0014).
+            model: req.model ?? REVIEW_MODEL,
+            effort: req.effort ?? REVIEW_EFFORT,
+            ...(req.executable !== undefined ? { executable: req.executable } : {}),
+          })
 
     let result: ResultEvent | undefined
     /**

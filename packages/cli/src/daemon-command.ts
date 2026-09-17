@@ -1,6 +1,11 @@
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { appCredentialsFrom, applyCredentials, loadCredentialsFile } from '@veriqo/core'
+import {
+  appCredentialsFrom,
+  applyCredentials,
+  loadCredentialsFile,
+  providerFromEnv,
+} from '@veriqo/core'
 import { baseUrl, configDir, type DaemonInfo, discoverDaemon, startDaemon } from '@veriqo/daemon'
 import { orgWatchCommand } from './org-watch-command.js'
 import type { CommandIo } from './review-command.js'
@@ -160,6 +165,27 @@ export async function daemonCommand(flags: DaemonFlags, io: CommandIo): Promise<
    * 동료가 봇의 지적을 사람이 쓴 것으로 읽는다. 기본값이 무엇인지가 아니라
    * **지금 이 프로세스가 무엇을 쓸 것인지**를 적는다.
    */
+  /**
+   * **리뷰 대상 코드가 어디로 가는지 시작할 때 말한다.**
+   *
+   * 기본은 로컬 `claude` 이고 코드는 Anthropic 에만 간다. `openrouter` 를
+   * 고르면 OpenRouter 를 거쳐 모델 제공자에게 가고, 무료 티어는 프롬프트가
+   * 로깅되고 학습에 쓰인다. 그것이 조용하면 안 된다.
+   */
+  try {
+    const choice = providerFromEnv(process.env)
+    io.stdout(
+      choice.kind === 'openrouter'
+        ? `리뷰 모델: OpenRouter ${choice.model} — 리뷰 대상 코드가 외부로 나간다`
+        : '리뷰 모델: 로컬 claude CLI',
+    )
+  } catch (e) {
+    // 설정이 반만 돼 있으면 **돌지 않는다.** 조용히 claude 로 떨어지면
+    // 사용자는 OpenRouter 로 도는 줄 안다.
+    io.stderr(e instanceof Error ? e.message : String(e))
+    return 1
+  }
+
   const appCreds = appCredentialsFrom(process.env)
   io.stdout(
     appCreds === undefined
