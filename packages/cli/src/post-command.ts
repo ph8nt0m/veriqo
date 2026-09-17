@@ -20,6 +20,7 @@ import {
   autoAssignReviewers,
   baseRefFor,
   type Category,
+  carryForward,
   collectDiff,
   configuredReviewersFrom,
   constrainLabels,
@@ -42,6 +43,7 @@ import {
   renderRateLimitComment,
   repoIdentity,
   repoRoot,
+  rowToFinding,
   runReview,
   shouldWriteSummary,
   shouldWriteTitle,
@@ -58,9 +60,11 @@ import {
 } from '@veriqo/learnings'
 import type { TriggerKind } from '@veriqo/store'
 import {
+  activeFindings,
   candidateLearnings,
   closeDb,
   dismissalHistory,
+  findLastReviewed,
   isTrusted,
   openDb,
   recordUsage,
@@ -221,6 +225,22 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
       io.stderr(`learning #${e.id} 제외 — ${e.reason}`)
     }
 
+    /**
+     * 직전 성공 리뷰 이후만 본다 (research/04 §review-triggers).
+     *
+     * CodeRabbit 은 PR 을 열 때 full review, 새 커밋에는 incremental review 를
+     * 한다. 우리는 매번 merge-base 부터 전체를 다시 봤고, 그래서 커밋 하나를
+     * 더 푸시할 때마다 PR 전체 비용이 다시 나갔다 — 실측으로 같은 PR 재리뷰가
+     * 하루 지출의 절반이었다.
+     *
+     * `force` 면 전체를 본다. 사람이 "다시 봐"라고 말한 것이므로 증분으로
+     * 좁히면 그 뜻을 어긴다.
+     */
+    const lastReviewed =
+      flags.force === true ? undefined : findLastReviewed(db, repoId, meta.number)
+    let carriedFindings: Finding[] = []
+    let wasIncremental = false
+
     const result = await runReview(db, {
       cwd: root,
       repoId,
@@ -253,6 +273,7 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
       linkLookups: ghLinkLookups(),
       ...(picked.selected.length > 0 ? { extraRules: toRuleEntries(picked.selected) } : {}),
       ...(decay.size > 0 ? { gate: { decay } } : {}),
+      ...(lastReviewed !== undefined ? { incrementalFrom: lastReviewed.headSha } : {}),
       onProgress: (e: ProgressEvent) => {
         if (e.kind === 'started') {
           // 여기서부터 이 프로세스가 이 리뷰의 주인이다.
@@ -272,6 +293,19 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
           io.stderr(`정적분석 ${e.ran.join(', ')} · 진단 ${e.diagnostics}개`)
         }
         if (e.kind === 'cached') io.stderr(`캐시 재사용 — 리뷰 #${e.reviewId}`)
+        if (e.kind === 'incremental') {
+          // **결과를 여기서 만지지 않는다.** `result` 는 아직 없다 — 이어받기는
+          // 리뷰가 끝난 뒤에 한다.
+          wasIncremental = !e.full
+          if (e.full) {
+            io.stderr(`전체 리뷰 — ${e.reason ?? '증분 기준이 없다'}`)
+          } else {
+            io.stderr(
+              `증분 리뷰 — ${e.sinceSha?.slice(0, 8)} 이후 ${e.files}개 파일` +
+                ` (${e.skipped}개는 그대로)`,
+            )
+          }
+        }
         // **왜 조용한지 말한다.** 후보가 올라왔다가 기각·보류된 것과 애초에
         // 아무것도 없던 것은 다르다 — `pr` 경로에서 이 둘이 구분되지 않아
         // acme-app#70 에서 검증이 기각한 사실이 사용자에게 보이지 않았다.
@@ -283,6 +317,36 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
         }
       },
     })
+
+    /**
+     * **다시 보지 않은 파일의 지적을 이어받는다.**
+     *
+     * 증분은 바뀐 파일만 본다. 나머지 파일의 이전 지적을 가져오지 않으면
+     * **1번 커밋의 critical 이 2번 푸시로 사라져 PR 이 잘못 열린다** —
+     * 게이트가 켜진 지금은 그것이 곧 사고다.
+     *
+     * 다시 본 파일의 옛 지적은 버린다. 새 결과가 정본이다 — 고쳤는데 옛
+     * 지적이 남아 있으면 게이트가 멀쩡한 PR 을 막는다.
+     */
+    if (wasIncremental && lastReviewed !== undefined) {
+      const prior = activeFindings(db, lastReviewed.id).map(rowToFinding)
+      carriedFindings = carryForward(prior, result.files)
+      if (carriedFindings.length > 0) {
+        io.stderr(`이전 지적 ${carriedFindings.length}개를 이어받는다 (다시 보지 않은 파일)`)
+      }
+    }
+
+    /**
+     * **이 PR 에 지금 살아 있는 지적.**
+     *
+     * 이번 런이 찾은 것 + 다시 보지 않은 파일에서 이어받은 것. 게시·게이트·
+     * 워크스루는 전부 이것을 봐야 한다 — `result.findings` 만 보면 증분일 때
+     * 이전 지적이 화면에서도 게이트에서도 사라진다.
+     *
+     * 이어받은 것은 이미 인라인으로 달려 있다. 다시 넘겨도 마커가 같아
+     * **중복으로 달리지 않는다** (`postInline` 이 걸러낸다).
+     */
+    const liveFindings = [...carriedFindings, ...result.findings]
 
     // **리뷰가 실제로 돈 뒤에 센다.** `result.skipped` 면 프롬프트가 만들어지지
     // 않았으므로 learning 은 쓰이지 않았다 — 그때 세면 "Never Used" KPI 가
@@ -329,7 +393,7 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
           ...(c.inReplyToId !== undefined ? { inReplyToId: c.inReplyToId } : {}),
           ...(c.authorIsBot !== undefined ? { authorIsBot: c.authorIsBot } : {}),
         })),
-        findings: result.findings,
+        findings: liveFindings,
         // **우리 로그인을 모르면 사람 지적으로 세지 않는다.** `''` 을 넣으면
         // 우리 코멘트가 전부 미탐지로 기록된다.
         selfLogin: (await currentLogin(root)) ?? NO_SELF_LOGIN,
@@ -344,7 +408,7 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
       repoId,
       prNumber: meta.number,
       reviewId: result.reviewId,
-      current: result.findings.map((f) => f.fingerprint),
+      current: liveFindings.map((f) => f.fingerprint),
       reviewedFiles: result.files,
       onLog: (l) => io.stderr(l),
     })
@@ -405,7 +469,7 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
     const sim = await simulateMerge({ repoRoot: root, base: baseRefFor(meta.baseRef) })
     const touchesSection = renderTouches({
       config: touchesFrom(config.config),
-      hasUnresolved: result.findings.length > 0,
+      hasUnresolved: liveFindings.length > 0,
       // **모르면 내지 않는다.** 조회가 실패했을 때 체크박스를 내면 눌러도
       // "실패한 체크가 없다"가 돌아온다.
       hasFailingChecks: failingChecks.some((c) => !c.own),
@@ -454,7 +518,7 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
 
     const walkthrough = renderFullWalkthrough({
       reviewKey: result.reviewKey,
-      findings: result.findings,
+      findings: liveFindings,
       files: result.files,
       excludedCount: result.excluded.length,
       config: config.config,
@@ -507,7 +571,7 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
     // 버리는 것이 아니므로 인라인 대상만 줄인다 (ADR-0009).
     // CI finding 을 합친다. **같은 줄이면 리뷰 쪽을 남기되 버리지 않는다** —
     // CI 가 독립적으로 같은 곳을 짚었다는 사실을 리뷰 finding 에 적는다.
-    const withCi = mergeCiFindings(result.findings, ci)
+    const withCi = mergeCiFindings(liveFindings, ci)
     if (withCi.suppressed > 0) {
       io.stderr(`CI 실패 ${withCi.suppressed}건이 리뷰 지적과 같은 줄이라 합쳤다`)
     }
@@ -537,7 +601,7 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
               .map((c) => c.name)
               .join(', ')}`,
           }
-        : decideCheck(result.findings, {
+        : decideCheck(liveFindings, {
             ...(flags.failOn !== undefined ? { failOnSeverity: flags.failOn } : {}),
           })
     // 붙인 뒤 현재 head 를 다시 본다 — 그 사이 푸시가 들어왔을 수 있다.
@@ -558,19 +622,27 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
     if (requestChangesEnabled(config.config)) {
       // 승인 판정도 **우리가 리뷰한 SHA** 기준이다. `meta.headSha` 가 낡았으면
       // "이 head 를 리뷰했다"는 전제가 거짓이 된다.
-      await runApprovalWorkflow({ gh, pr, meta: { headSha: reviewedSha }, result, checks, io })
+      await runApprovalWorkflow({
+        gh,
+        pr,
+        meta: { headSha: reviewedSha },
+        // 이어받은 지적도 아직 살아 있다 — 승인 판정이 그것을 못 보면 안 된다.
+        result: { ...result, findings: liveFindings },
+        checks,
+        io,
+      })
     }
 
     // 결함이 0개일 때 **그 0 이 무엇인지** 말한다. 후보가 없었던 것과
     // 전부 기각·보류된 것은 사용자에게 전혀 다른 정보다 (ADR-0009).
     const dropped = result.rejectedCount + result.held.length
     const why =
-      result.findings.length > 0 || dropped === 0
+      liveFindings.length > 0 || dropped === 0
         ? ''
         : ` — 후보 ${dropped}개가 검증에서 기각되거나 게이트에 보류됐다`
     io.stdout(
       [
-        `${result.findings.length}개 finding 게시 완료 (${check.state})${why}`,
+        `${liveFindings.length}개 finding 게시 완료 (${check.state})${why}`,
         ...(dropped > 0
           ? [`검증 기각 ${result.verifyRejectedCount}개 · 게이트 보류 ${result.held.length}개`]
           : []),

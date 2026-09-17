@@ -173,6 +173,11 @@ export {
   skipReason,
   thresholdsFor,
 } from './review/gate.js'
+export {
+  carryForward,
+  type IncrementalPlan,
+  planIncremental,
+} from './review/incremental.js'
 export { languageInstruction } from './review/language.js'
 export {
   findLocalCheckouts,

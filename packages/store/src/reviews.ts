@@ -68,6 +68,37 @@ export function findReusable(db: Db, reviewKey: string): ReviewRow | undefined {
     .get()
 }
 
+/**
+ * 이 PR 을 **마지막으로 성공적으로 리뷰한** 런.
+ *
+ * 증분 리뷰의 출발점이다. 푸시할 때마다 PR 전체를 처음부터 다시 보면 커밋
+ * 하나를 더할 때마다 전체 비용이 다시 나간다 — 실측으로 같은 PR 재리뷰가
+ * 하루 지출의 절반이었다 (`acme-auth-api#63` 한 건이 3회 $44).
+ *
+ * **`success` 만 본다.** 실패한 런은 무엇을 봤는지 보장할 수 없으므로 그것을
+ * 기준으로 "그 이후만 보면 된다"고 말할 수 없다.
+ */
+export function findLastReviewed(
+  db: Db,
+  repoId: string,
+  prNumber: number,
+): { id: number; headSha: string } | undefined {
+  const row = db
+    .select()
+    .from(reviews)
+    .where(
+      and(
+        eq(reviews.repoId, repoId),
+        eq(reviews.prNumber, prNumber),
+        eq(reviews.status, 'success'),
+      ),
+    )
+    .orderBy(desc(reviews.id))
+    .get()
+  if (row?.headSha === null || row?.headSha === undefined) return undefined
+  return { id: row.id, headSha: row.headSha }
+}
+
 export type FinishInput = {
   status: Exclude<ReviewStatus, 'running'>
   statusDetail?: string

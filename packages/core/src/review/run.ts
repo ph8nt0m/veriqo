@@ -45,6 +45,7 @@ import {
   mergeAcrossDimensions,
   skipReason,
 } from './gate.js'
+import { planIncremental } from './incremental.js'
 import { languageInstruction } from './language.js'
 import { renderLinkInfo, resolveLinkedRepos } from './linked.js'
 import { changedSymbols, renderUsages, scanUsages, type UsageScan } from './linked-usage.js'
@@ -98,6 +99,14 @@ export type ReviewRequest = {
   /** 캐시를 무시하고 다시 리뷰한다 */
   force?: boolean
   /** 진행 상황. CLI 가 렌더링한다 */
+  /**
+   * 이 커밋 이후만 리뷰한다 (증분).
+   *
+   * 직전 성공 리뷰의 head 를 넣는다. 조상이 아니거나(force-push) 바뀐 파일이
+   * 없으면 **조용히 전체 리뷰로 돌아간다** — 덜 보는 쪽으로 틀리면 결함을
+   * 놓치고, 더 보는 쪽으로 틀리면 돈만 더 든다.
+   */
+  incrementalFrom?: string
   onProgress?: (e: ProgressEvent) => void
   /** `claude` 대신 쓸 실행 파일. 테스트에서 가짜로 바꿔 쿼터 없이 파이프라인을 검증한다 */
   executable?: string
@@ -199,6 +208,21 @@ export type ProgressEvent =
    */
   | { kind: 'started'; reviewId: number; headSha?: string }
   | { kind: 'scope'; files: number; excluded: number }
+  /**
+   * 증분으로 좁혔는가.
+   *
+   * **전체로 돌아간 이유도 낸다.** force-push 면 전체를 봐야 맞는데, 그것이
+   * 조용하면 "왜 이 푸시만 비싸지"를 알 수 없다.
+   */
+  | {
+      kind: 'incremental'
+      full: boolean
+      reason?: string
+      sinceSha?: string
+      /** 다시 보지 않은 파일 수 */
+      skipped?: number
+      files: number
+    }
   /**
    * 계정 사용 한도 상태가 흘러왔다.
    *
@@ -418,8 +442,44 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     (req.config.reviews?.path_filters ?? []) as string[],
   )
   const keep = new Set(decision.included)
-  const files: FileDiff[] = all.filter((f) => keep.has(f.path))
+  let files: FileDiff[] = all.filter((f) => keep.has(f.path))
   const excluded = decision.excluded.map((e) => ({ path: e.path, pattern: e.rule.pattern }))
+
+  /**
+   * 증분 리뷰 (research/04 §review-triggers).
+   *
+   * 직전 리뷰 이후 **바뀐 파일만** 남긴다. 그 파일은 merge-base 부터 통째로
+   * 보므로 모델이 보는 것은 여전히 "이 PR 이 그 파일에 한 일" 전부다 —
+   * 줄어드는 것은 파일 수다.
+   *
+   * 손대지 않은 파일의 이전 finding 은 호출자가 이어받는다(`carryForward`).
+   * **그것을 빠뜨리면 1번 커밋의 critical 이 2번 푸시로 사라진다.**
+   */
+  let incremental: { sinceSha: string; skipped: number } | undefined
+  if (req.incrementalFrom !== undefined) {
+    const plan = await planIncremental(req.cwd, {
+      sinceSha: req.incrementalFrom,
+      headSha: await headSha(req.cwd).catch(() => undefined),
+    })
+    if (plan.kind === 'incremental') {
+      const changed = new Set(plan.changedPaths)
+      const narrowed = files.filter((f) => changed.has(f.path))
+      // **하나도 안 남으면 증분을 포기한다.** 경로 필터와 겹쳐 빈 집합이 되면
+      // "리뷰할 것이 없다"로 끝나는데, 그것은 사실이 아니다.
+      if (narrowed.length > 0) {
+        incremental = { sinceSha: plan.sinceSha, skipped: files.length - narrowed.length }
+        files = narrowed
+      }
+    }
+    req.onProgress?.({
+      kind: 'incremental',
+      ...(incremental === undefined
+        ? { full: true, reason: plan.kind === 'full' ? plan.reason : '증분 대상이 남지 않았다' }
+        : { full: false, sinceSha: incremental.sinceSha, skipped: incremental.skipped }),
+      files: files.length,
+    })
+  }
+
   req.onProgress?.({ kind: 'scope', files: files.length, excluded: excluded.length })
   if (files.length === 0) {
     const patterns = [...new Set(excluded.map((e) => e.pattern))].join(', ')

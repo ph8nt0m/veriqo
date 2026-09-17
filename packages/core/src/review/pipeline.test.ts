@@ -521,6 +521,44 @@ describe('리뷰 파이프라인', () => {
     await expect(run(exe, cwd)).rejects.toThrow(/이미 실행 중/)
   })
 
+  it('증분이면 바뀐 파일만 리뷰한다', async () => {
+    /**
+     * 매번 merge-base 부터 전체를 다시 보면 커밋 하나를 더할 때마다 PR 전체
+     * 비용이 다시 나간다 — 실측으로 같은 PR 재리뷰가 하루 지출의 절반이었다.
+     */
+    const exe = await fakeClaude([CANDIDATE])
+    const cwd = await repoWithChange()
+    // 첫 리뷰 시점의 head.
+    const first = (await git(['rev-parse', 'HEAD'], { cwd })).trim()
+    // 새 커밋을 하나 더 얹는다.
+    await writeFile(join(cwd, 'extra.ts'), 'export const x = 1\n')
+    await git(['add', '-A'], { cwd })
+    await git(['commit', '-m', 'extra'], { cwd })
+
+    const events: Array<Record<string, unknown>> = []
+    await run(exe, cwd, {
+      scope: { committed: true },
+      incrementalFrom: first,
+      onProgress: (e: Record<string, unknown>) => events.push(e),
+    })
+    const incr = events.find((e) => e.kind === 'incremental')
+    expect(incr, '증분 이벤트가 나와야 한다').toBeDefined()
+    expect(incr?.full, '바뀐 파일이 있으므로 증분이다').toBe(false)
+  })
+
+  it('force-push 면 전체로 돌아간다 — 조용히 덜 보면 안 된다', async () => {
+    const exe = await fakeClaude([CANDIDATE])
+    const cwd = await repoWithChange()
+    const events: Array<Record<string, unknown>> = []
+    await run(exe, cwd, {
+      // 이 리포에 없는 커밋 = 조상 관계를 확인할 수 없다.
+      incrementalFrom: '0000000000000000000000000000000000000000',
+      onProgress: (e: Record<string, unknown>) => events.push(e),
+    })
+    const incr = events.find((e) => e.kind === 'incremental')
+    expect(incr?.full).toBe(true)
+  })
+
   it('한도는 실패가 아니라 rate-limited 로 분류한다', async () => {
     /**
      * 게이트가 켜진 상태에서 한도를 일반 실패로 기록하면 PR 이 **작성자가

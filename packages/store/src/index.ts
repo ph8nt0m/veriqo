@@ -76,6 +76,7 @@ export {
   type FinishInput,
   findByKey,
   findingCounts,
+  findLastReviewed,
   findReusable,
   findReviewById,
   finishReview,
