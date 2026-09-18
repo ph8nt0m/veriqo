@@ -102,6 +102,22 @@ describe('무작업 결과 탐지', () => {
   it('캐시 읽기만 있어도 작업한 것이다', () => {
     expect(didNoWork(result({ numTurns: 1, usage: { cacheReadInputTokens: 9000 } }))).toBe(false)
   })
+
+  it('사용량을 모르면 무작업으로 판정하지 않는다 — 모름은 0 이 아니다', () => {
+    /**
+     * Devin CLI 는 토큰 수를 알려 주지 않는다. `?? 0` 으로 뭉개면 13분 동안
+     * 코드까지 실행해 결함을 확인한 리뷰가 "아무 일도 안 했다"로 버려진다.
+     * 실제로 그렇게 버려졌다.
+     */
+    expect(didNoWork(result({ numTurns: 1 }))).toBe(false)
+  })
+
+  it('사용량이 있는데 전부 0 이면 여전히 무작업이다', () => {
+    // 모름과 0 을 구별하는 것이지, 0 토큰 방어를 끄는 것이 아니다.
+    expect(didNoWork(result({ numTurns: 1, usage: { inputTokens: 0, outputTokens: 0 } }))).toBe(
+      true,
+    )
+  })
 })
 
 describe('이벤트 파싱', () => {

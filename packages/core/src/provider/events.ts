@@ -288,13 +288,27 @@ export function needsUserAction(c: RetryCategory): boolean {
  * `-p` 프롬프트가 슬래시 커맨드로 시작하면 커맨드가 프롬프트 전체를 삼키고
  * API 호출 없이 끝난다: `num_turns` 0, `total_cost_usd` 0, `model` `<synthetic>`.
  * 종료 코드는 0 이고 `is_error` 도 false 여서 이 검사 없이는 조용히 통과한다.
+ *
+ * ## 사용량을 모르는 것은 사용량이 0 인 것이 아니다
+ *
+ * Devin CLI 는 토큰 수를 알려 주지 않아서 결과에 `usage` 가 없다. 예전에는
+ * 그것을 `?? 0` 으로 뭉개 "0 토큰 → 아무 일도 안 했다"로 판정했다. 그 결과
+ * **13분 동안 57개 노드를 쓰고 코드까지 실행해 결함 3개를 확인한 리뷰가
+ * 통째로 버려졌다.**
+ *
+ * 그래서 `usage` 가 없으면 토큰을 판정 근거로 쓰지 않는다. 그 경우 "일을
+ * 했는가"는 프로바이더가 따로 답해야 한다 — Devin 어댑터는 출력이 비었으면
+ * 스스로 실패한다.
  */
 export function didNoWork(r: Extract<ProviderEvent, { type: 'result' }>): boolean {
+  if (r.numTurns === 0) return true
   const u = r.usage
+  // **모르면 판정하지 않는다.** 0 으로 채우면 모름이 "안 함"이 된다.
+  if (u === undefined) return false
   const tokens =
-    (u?.inputTokens ?? 0) +
-    (u?.outputTokens ?? 0) +
-    (u?.cacheReadInputTokens ?? 0) +
-    (u?.cacheCreationInputTokens ?? 0)
-  return tokens === 0 || r.numTurns === 0
+    (u.inputTokens ?? 0) +
+    (u.outputTokens ?? 0) +
+    (u.cacheReadInputTokens ?? 0) +
+    (u.cacheCreationInputTokens ?? 0)
+  return tokens === 0
 }
