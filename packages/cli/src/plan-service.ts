@@ -5,7 +5,7 @@ import {
   type GithubAdapter,
   type PrRef,
   REVIEW_TOOL_POLICY,
-  runClaude,
+  runModel,
 } from '@veriqo/core'
 import { buildPlanPrompt, PLAN_OUTPUT_SCHEMA, parsePlan, renderPlan } from '@veriqo/issues'
 import { type Db, latestPlan, savePlan } from '@veriqo/store'
@@ -65,7 +65,7 @@ export function buildPlanService(deps: PlanDeps): NonNullable<CommandServices['p
     let result: Awaited<ReturnType<typeof collectResult>>
     try {
       result = await collectResult(
-        runClaude(prompt, {
+        runModel(prompt, {
           cwd: deps.repoRoot,
           // 리뷰와 같은 읽기 전용 하드 락 (ADR-0010).
           ...REVIEW_TOOL_POLICY,

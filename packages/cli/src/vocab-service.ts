@@ -2,7 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { CommandServices, TextReport } from '@veriqo/commands'
 import { loadConfig } from '@veriqo/config'
-import { collectResult, REVIEW_TOOL_POLICY, rowToFinding, runClaude } from '@veriqo/core'
+import { collectResult, REVIEW_TOOL_POLICY, rowToFinding, runModel } from '@veriqo/core'
 import {
   buildVocabPrompt,
   type FeedbackSample,
@@ -48,7 +48,7 @@ export function buildVocabularyService(
     let result: Awaited<ReturnType<typeof collectResult>>
     try {
       result = await collectResult(
-        runClaude(prompt, {
+        runModel(prompt, {
           cwd: deps.repoRoot,
           // 리포를 읽어 용어를 찾는다. **읽기 전용이다** (ADR-0010).
           ...REVIEW_TOOL_POLICY,

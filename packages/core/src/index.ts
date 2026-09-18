@@ -176,6 +176,7 @@ export {
   RETRY_CATEGORIES,
   type RetryCategory,
 } from './provider/events.js'
+export { type ModelHandle, runModel } from './provider/model.js'
 export {
   MAX_TURNS as OPENROUTER_MAX_TURNS,
   OpenRouterError,

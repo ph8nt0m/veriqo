@@ -4,7 +4,7 @@ import {
   type ProviderEvent,
   REVIEW_TOOL_POLICY,
   type ReviewUsage,
-  runClaude,
+  runModel,
 } from '@veriqo/core'
 import {
   type AgentVerdict,
@@ -138,7 +138,7 @@ async function runOne(
   })
 
   try {
-    const handle = runClaude(prompt, {
+    const handle = runModel(prompt, {
       cwd: opts.cwd,
       // 체크도 **읽기 전용**이다. 리뷰와 같은 툴 락을 쓴다 (ADR-0010).
       // `allow_build` 를 켠 체크만 `Bash` 가 더해진다 — 쓰기 툴은 그때도 없다.
@@ -198,7 +198,7 @@ function modeFor(name: string, config: PreMergeConfig) {
 
 type ResultEvent = Extract<ProviderEvent, { type: 'result' }>
 
-async function collectOne(handle: ReturnType<typeof runClaude>): Promise<ResultEvent | undefined> {
+async function collectOne(handle: ReturnType<typeof runModel>): Promise<ResultEvent | undefined> {
   let result: ResultEvent | undefined
   for await (const ev of handle.events) {
     if (ev.type === 'result') result = ev

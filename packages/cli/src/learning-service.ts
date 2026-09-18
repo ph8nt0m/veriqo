@@ -7,7 +7,7 @@ import {
   type GithubAdapter,
   type PrRef,
   REVIEW_TOOL_POLICY,
-  runClaude,
+  runModel,
 } from '@veriqo/core'
 import {
   type AddedLearning,
@@ -140,7 +140,7 @@ export function buildChatService(deps: LearningDeps): (
     let result: Awaited<ReturnType<typeof collectResult>>
     try {
       result = await collectResult(
-        runClaude(prompt, {
+        runModel(prompt, {
           cwd: deps.repoRoot,
           // 리뷰와 같은 읽기 전용 하드 락 (ADR-0010).
           ...REVIEW_TOOL_POLICY,

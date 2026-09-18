@@ -1,0 +1,111 @@
+import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { chmod, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, relative } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { collectResult } from './claude.js'
+import { runModel } from './model.js'
+
+/**
+ * 부가 기능(pre-merge 체크·Change Stack·학습·용어집·계획)이 `runClaude` 를
+ * 직접 불러, 리뷰를 SWE-2 로 옮긴 뒤에도 PR 마다 Claude 한도를 썼다.
+ */
+describe('설정된 프로바이더로 부른다', () => {
+  it('devin 이면 devin 을 띄우고 스키마를 프롬프트에 싣는다', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'veriqo-fake-devin-'))
+    const argsOut = join(dir, 'prompt.txt')
+    await writeFile(
+      join(dir, 'devin'),
+      [
+        '#!/bin/sh',
+        'for a; do last="$a"; done',
+        `printf '%s' "$last" > '${argsOut}'`,
+        `echo '{"status":"passed"}'`,
+        '',
+      ].join('\n'),
+    )
+    await chmod(join(dir, 'devin'), 0o755)
+
+    const path = process.env.PATH
+    process.env.PATH = `${dir}:${path ?? ''}`
+    try {
+      const result = await collectResult(
+        runModel(
+          '제목을 판정하라',
+          { cwd: dir, jsonSchema: { required: ['status'] } },
+          { kind: 'devin', model: 'swe-2-max' },
+        ),
+      )
+      expect(result?.structuredOutput).toEqual({ status: 'passed' })
+    } finally {
+      process.env.PATH = path
+    }
+    const prompt = await readFile(argsOut, 'utf8')
+    expect(prompt).toContain('제목을 판정하라')
+    expect(prompt).toContain('"status"')
+  })
+
+  it('실행 파일을 주면 언제나 claude 다 — 테스트가 환경에 흔들리면 안 된다', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'veriqo-fake-claude-'))
+    const exe = join(dir, 'claude')
+    const result = JSON.stringify({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      num_turns: 1,
+      usage: { input_tokens: 1, output_tokens: 1 },
+      structured_output: { via: 'claude' },
+    })
+    await writeFile(exe, ['#!/bin/sh', `echo '${result}'`, ''].join('\n'))
+    await chmod(exe, 0o755)
+
+    const out = await collectResult(
+      runModel('x', { cwd: dir, executable: exe }, { kind: 'devin', model: 'swe-2-max' }),
+    )
+    expect(out?.structuredOutput).toEqual({ via: 'claude' })
+  })
+})
+
+describe('claude 를 직접 부르는 곳', () => {
+  /**
+   * **새 기능이 같은 누수를 만들지 않게 한다.** 모델 호출은 `runModel` 을
+   * 거쳐야 설정된 프로바이더로 간다.
+   *
+   * 예외는 이유가 있는 것만 둔다:
+   * - `provider/claude.ts` · `provider/model.ts` — 정의하는 곳
+   * - `review/run.ts` — 리뷰 본체. 요청으로 프로바이더를 받아 스스로 고른다
+   * - `touches/src/execute.ts` — 코드를 **고치는** 세션. Devin 은 `edit` 가 막혀 있다
+   */
+  const ALLOWED = [
+    'core/src/provider/claude.ts',
+    'core/src/provider/model.ts',
+    'core/src/review/run.ts',
+    'touches/src/execute.ts',
+  ]
+
+  it('허용된 곳 밖에서 runClaude 를 부르지 않는다', () => {
+    const packages = join(__dirname, '..', '..', '..')
+    const offenders: string[] = []
+    const walk = (d: string): void => {
+      for (const name of readdirSync(d)) {
+        if (name === 'node_modules' || name === 'dist') continue
+        const p = join(d, name)
+        if (statSync(p).isDirectory()) walk(p)
+        else if (/\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name)) {
+          const rel = relative(packages, p)
+          if (ALLOWED.includes(rel)) continue
+          if (/\brunClaude\(/.test(readFileSync(p, 'utf8'))) offenders.push(rel)
+        }
+      }
+    }
+    for (const pkg of readdirSync(packages)) {
+      const src = join(packages, pkg, 'src')
+      try {
+        if (statSync(src).isDirectory()) walk(src)
+      } catch {
+        // src 가 없는 패키지
+      }
+    }
+    expect(offenders).toEqual([])
+  })
+})

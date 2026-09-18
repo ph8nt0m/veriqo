@@ -3,7 +3,7 @@ import {
   type FileDiff,
   REVIEW_TOOL_POLICY,
   renderFileDiff,
-  runClaude,
+  runModel,
 } from '@veriqo/core'
 import {
   buildStack,
@@ -141,7 +141,7 @@ async function generate(input: StackInput): Promise<ChangeStack> {
   let result: Awaited<ReturnType<typeof collectResult>>
   try {
     result = await collectResult(
-      runClaude(prompt, {
+      runModel(prompt, {
         cwd: input.repoRoot,
         // 리뷰와 같은 읽기 전용 하드 락 (ADR-0010).
         ...REVIEW_TOOL_POLICY,

@@ -514,7 +514,7 @@ export const BUILD_CHECK_TOOL_POLICY = {
 
 /** 결과 이벤트만 추출한다. 진행 이벤트는 버린다. */
 export async function collectResult(
-  handle: RunHandle,
+  handle: Pick<RunHandle, 'events'>,
 ): Promise<Extract<ProviderEvent, { type: 'result' }> | undefined> {
   let result: Extract<ProviderEvent, { type: 'result' }> | undefined
   for await (const ev of handle.events) {
