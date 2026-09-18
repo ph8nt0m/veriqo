@@ -5,6 +5,7 @@ import { activeFindings, type Db, openDb } from '@veriqo/store'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { git } from '../git/run.js'
 import { DIMENSION_INSTRUCTIONS, DIMENSIONS } from '../prompt/assemble.js'
+import { activeReviews, cancelReview } from './active.js'
 import { ReviewError, runReview, STALE_RUNNING_SECONDS } from './run.js'
 import type { CandidateFinding } from './schema.js'
 
@@ -558,6 +559,48 @@ describe('리뷰 파이프라인', () => {
     expect(combined.fromCache).toBe(false)
     expect(combined.reviewKey).not.toBe(split.reviewKey)
   })
+
+  it('리뷰 하나만 취소한다 — 떠 있는 세션을 끊고 취소로 남긴다', async () => {
+    /**
+     * 지금까지는 리뷰 하나를 멈추려면 데몬을 통째로 재시작해야 했고, 취소하고
+     * 싶지 않은 리뷰까지 끊겼다.
+     */
+    const dir = await mkdtemp(join(tmpdir(), 'veriqo-fake-devin-'))
+    const exe = join(dir, 'devin')
+    await writeFile(exe, ['#!/bin/sh', `echo x >> '${dir}/started'`, 'sleep 30', ''].join('\n'))
+    await chmod(exe, 0o755)
+
+    let reviewId: number | undefined
+    const began = Date.now()
+    const running = run(exe, await repoWithChange(), {
+      verify: false,
+      provider: { kind: 'devin', model: 'swe-2-max', executable: exe },
+      onProgress: (e: { kind: string; reviewId?: number }) => {
+        if (e.kind === 'started') reviewId = e.reviewId
+      },
+    }).catch((e: unknown) => e)
+    // 세션이 실제로 뜰 때까지 기다린다.
+    for (let i = 0; i < 200; i++) {
+      const up = await readFile(join(dir, 'started'), 'utf8').catch(() => '')
+      if (reviewId !== undefined && up !== '') break
+      await new Promise((r) => setTimeout(r, 25))
+    }
+    expect(reviewId).toBeDefined()
+    expect(activeReviews().map((r) => r.id)).toContain(reviewId)
+
+    expect(cancelReview(reviewId as number)).toBe(true)
+    const err = await running
+    expect(err).toBeInstanceOf(ReviewError)
+    expect((err as ReviewError).code).toBe('cancelled')
+    // 30초짜리 세션을 **끊었다** — 끝나기를 기다린 것이 아니다.
+    expect(Date.now() - began).toBeLessThan(15_000)
+    const row = db.$client
+      .prepare('SELECT status, status_detail FROM reviews WHERE id = ?')
+      .get(reviewId) as { status: string; status_detail: string }
+    expect(row).toEqual({ status: 'cancelled', status_detail: '사람이 취소했다' })
+    // 끝난 리뷰는 목록에서 빠진다.
+    expect(activeReviews().map((r) => r.id)).not.toContain(reviewId)
+  }, 20_000)
 
   it('Devin 에게 스키마를 프롬프트로 알린다', async () => {
     /**

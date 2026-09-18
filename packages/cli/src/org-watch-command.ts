@@ -8,6 +8,7 @@ import {
   type GatingConfig,
   GithubAdapter,
   gatingFrom,
+  isDraining,
   listOrgOpenPrs,
   maskCredentials,
   type OrgPr,
@@ -307,6 +308,11 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
           const prIo: CommandIo = {
             ...io,
             stderr: (l) => io.stderr(`[${pr.repo}#${pr.number}] ${l}`),
+          }
+          // 재시작을 기다리는 중이다 — 도는 리뷰만 끝내고 새로 시작하지 않는다.
+          if (isDraining()) {
+            prIo.stderr('재시작 대기 중이라 시작하지 않는다 — 재시작 뒤 다시 본다')
+            return
           }
           try {
             const blocked = autoReviewBlocked(db, `github.com/${pr.owner}/${pr.repo}`, pr.number)

@@ -7,12 +7,17 @@ import { fileURLToPath } from 'node:url'
 import { serve } from '@hono/node-server'
 import { configPreview, filterPaths, formatWithProvenance, loadConfig } from '@veriqo/config'
 import {
+  activeReviews,
   applyFilter,
+  beginDrain,
+  cancelReview,
   collectDiff,
+  devinSlots,
   type FileDiff,
   type Finding,
   fileIsWhitespaceOnly,
   git,
+  isDraining,
   mergeReadiness,
   type ProgressEvent,
   patchId,
@@ -29,6 +34,7 @@ import {
   type ViewFilter,
   type ViewStatus,
   validateOrg,
+  waitForReviews,
 } from '@veriqo/core'
 import {
   anchorFindings,
@@ -101,6 +107,11 @@ import {
  */
 
 export type ServerOptions = {
+  /**
+   * 재시작 대기(`/api/drain`)가 끝났을 때 할 일. 기본은 자기에게 SIGTERM —
+   * 종료 경로가 정리를 하고, launchd(KeepAlive)가 새 코드로 다시 띄운다.
+   */
+  onDrained?: () => void
   port?: number
   /** localhost 밖으로 열려면 인증이 필요하다. v1 은 인증이 없으므로 거부한다 */
   host?: string
@@ -1399,8 +1410,69 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
     )
   })
 
+  /**
+   * 지금 무엇이 돌고 무엇이 기다리나.
+   *
+   * "언제 끝나?"에 답하려고 세션 DB 와 프로세스 목록을 뒤져야 했다. 도는 리뷰와
+   * 경과 시간, Devin 자리(쓰는 중·줄 선 수), 재시작 대기 여부를 한 번에 보여 준다.
+   */
+  app.get('/api/status', (c) => {
+    const now = Date.now()
+    return c.json({
+      pid: process.pid,
+      draining: isDraining(),
+      reviews: activeReviews().map((r) => ({
+        ...r,
+        elapsedSeconds: Math.round((now - r.startedAt) / 1000),
+      })),
+      devin: devinSlots(),
+      watching: watcher?.running() ?? [],
+    })
+  })
+
+  /**
+   * 리뷰 하나를 취소한다.
+   *
+   * 지금까지는 데몬을 통째로 재시작해야 했고, 그러면 취소하고 싶지 않은 리뷰까지
+   * 끊겼다. 떠 있는 세션은 SIGINT 로 끊고 줄에 선 호출은 띄우지 않는다. PR 에는
+   * 통과와 함께 "취소됐다"를 남긴다 — 사람이 멈춘 것이 머지를 막으면 안 된다.
+   */
+  app.post('/api/reviews/:id/cancel', (c) => {
+    const id = Number(c.req.param('id'))
+    if (!Number.isInteger(id)) return c.json({ error: '리뷰 번호가 아니다' }, 400)
+    if (!cancelReview(id)) return c.json({ error: `리뷰 #${id} 는 지금 돌고 있지 않다` }, 404)
+    log(`리뷰 #${id} 취소 요청`)
+    return c.json({ cancelled: id })
+  })
+
+  /**
+   * **도는 리뷰가 끝나면 재시작한다** — 새 코드를 반영하는 길.
+   *
+   * 지금까지는 사람이 도는 리뷰가 끝나기를 기다렸다가 재시작했다. 한 세션 리뷰는
+   * 중간에 끊으면 그 세션이 통째로 버려지고, 재시작 순간 새로 시작한 리뷰까지 끊겼다.
+   *
+   * 새 리뷰를 시작하지 않고, 도는 리뷰가 다 끝나면 스스로 내려간다. launchd 가
+   * (KeepAlive) 새 코드로 다시 띄운다.
+   */
+  app.post('/api/drain', (c) => {
+    const already = isDraining()
+    beginDrain()
+    const waiting = activeReviews()
+    if (!already) {
+      log(`재시작 대기 — 도는 리뷰 ${waiting.length}개가 끝나면 내려간다`)
+      void waitForReviews().then(() => {
+        log('도는 리뷰가 모두 끝났다 — 재시작한다')
+        ;(opts.onDrained ?? (() => process.kill(process.pid, 'SIGTERM')))()
+      })
+    }
+    return c.json({ draining: true, waiting })
+  })
+
   /** 리뷰 실행 — 진행 상황은 SSE 로 나간다 */
   app.post('/api/review', async (c) => {
+    if (isDraining()) {
+      return c.json({ error: '데몬이 재시작을 기다리는 중이다 — 잠시 뒤 다시 시도하라' }, 503)
+    }
     // **CLI 플래그를 전부 받는다.** 일부만 받으면 데몬이 떠 있을 때 플래그가
     // 조용히 무시되고, 사용자에게 데몬 존재 여부가 보이게 된다 (ADR-0012 위반).
     // 실측으로 `--dimension` 이 무시되는 것을 확인한 뒤 고쳤다.

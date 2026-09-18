@@ -1,3 +1,4 @@
+import { isDraining } from '@veriqo/core'
 import type { Db } from '@veriqo/store'
 import { activeWatchedOrgs, recordPoll } from '@veriqo/store'
 
@@ -46,7 +47,8 @@ export function startWatcher(opts: WatcherOptions): WatcherHandle {
     while (!stopped) {
       try {
         for (const row of activeWatchedOrgs(opts.db)) {
-          if (stopped) break
+          // 재시작을 기다리는 중이면 새 회차를 돌리지 않는다.
+          if (stopped || isDraining()) break
           // 이전 회차가 아직 돌고 있다. 겹쳐 돌리면 같은 PR 을 두 번 리뷰한다.
           if (inFlight.has(row.org)) continue
           const due = (lastRun.get(row.org) ?? 0) + row.intervalSeconds * 1000

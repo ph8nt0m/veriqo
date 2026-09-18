@@ -2,7 +2,13 @@
 import { parseArgs } from 'node:util'
 import { applyCredentials, loadCredentialsFile } from '@veriqo/core'
 import { type HookFlags, hookCommand, type TrustFlags, trustCommand } from './admin-commands.js'
-import { type DaemonFlags, daemonCommand } from './daemon-command.js'
+import {
+  cancelCommand,
+  type DaemonFlags,
+  daemonCommand,
+  reloadCommand,
+  statusCommand,
+} from './daemon-command.js'
 import { type LearningsFlags, learningsCommand } from './learnings-command.js'
 import { type OrgWatchFlags, orgWatchCommand } from './org-watch-command.js'
 import { type PostFlags, postCommand } from './post-command.js'
@@ -30,6 +36,9 @@ const USAGE = `veriqo — 로컬 코드 리뷰
   veriqo watch [옵션]           열린 PR 을 폴링해 자동 리뷰한다
   veriqo watch --org <조직>     조직 전체의 PR 을 감시한다
   veriqo daemon [옵션]          데몬 + 대시보드를 띄운다 (127.0.0.1 전용)
+  veriqo daemon reload          도는 리뷰가 끝나면 데몬을 새 코드로 다시 띄운다
+  veriqo status                 도는 리뷰·Devin 자리·재시작 대기 여부를 본다
+  veriqo cancel <리뷰 번호>      리뷰 하나를 취소한다 (PR 은 막지 않는다)
   veriqo learnings [옵션]       learnings 를 보고 승인하고 파일로 내보낸다
   veriqo security --format <형식>  결과를 SARIF·CSV·JSON·agents 로 내보낸다
   veriqo tools [id...]          프로비저닝 가능한 정적분석 툴을 보고 설치한다
@@ -167,7 +176,12 @@ async function main(argv: string[]): Promise<number> {
     parsed = parseArgs({
       args: argv.slice(1),
       // `pr` 과 `trust` 는 대상을 positional 로 받는다.
-      allowPositionals: command === 'pr' || command === 'trust' || command === 'tools',
+      allowPositionals:
+        command === 'pr' ||
+        command === 'trust' ||
+        command === 'tools' ||
+        command === 'daemon' ||
+        command === 'cancel',
       options: {
         base: { type: 'string' },
         'base-commit': { type: 'string' },
@@ -283,6 +297,13 @@ async function main(argv: string[]): Promise<number> {
     stderr: (s: string) => process.stderr.write(`${s}\n`),
   }
 
+  if (command === 'status') return await statusCommand(io)
+  if (command === 'cancel') return await cancelCommand(parsed.positionals[0], io)
+  if (command === 'daemon' && parsed.positionals[0] === 'reload') return await reloadCommand(io)
+  if (command === 'daemon' && parsed.positionals.length > 0) {
+    process.stderr.write(`모르는 daemon 하위 명령이다: ${parsed.positionals[0]} (reload)\n`)
+    return 2
+  }
   if (command === 'daemon') {
     const dFlags: DaemonFlags = {}
     if (typeof v.static === 'string') dFlags.staticDir = v.static

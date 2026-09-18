@@ -202,6 +202,15 @@ export {
   type ToolResult,
 } from './provider/tools.js'
 export {
+  type ActiveReview,
+  activeReviews,
+  beginDrain,
+  cancelReview,
+  isDraining,
+  trackReview,
+  waitForReviews,
+} from './review/active.js'
+export {
   type AnalyzeOptions,
   changedLineNumbers,
   runStaticAnalysis,

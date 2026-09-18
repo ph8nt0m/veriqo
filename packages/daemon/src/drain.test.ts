@@ -1,0 +1,109 @@
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { DEFAULT_PORT, findFreePort, HOST } from './discovery.js'
+import { startDaemon } from './server.js'
+
+/**
+ * 운영 중 불편했던 것들 — 리뷰 하나 취소, 도는 리뷰가 끝나면 재시작, 지금 상태 보기.
+ *
+ * 재시작 대기 플래그가 프로세스 전역이라 파일을 따로 둔다 — 같은 파일의 다른
+ * 테스트가 "재시작 대기 중"으로 보이면 리뷰 요청이 전부 503 이 된다.
+ */
+let saved: string | undefined
+let savedData: string | undefined
+beforeEach(async () => {
+  saved = process.env.XDG_CONFIG_HOME
+  savedData = process.env.VERIQO_DATA_DIR
+  process.env.XDG_CONFIG_HOME = await mkdtemp(join(tmpdir(), 'veriqo-xdg-'))
+  process.env.VERIQO_DATA_DIR = await mkdtemp(join(tmpdir(), 'veriqo-data-'))
+})
+afterEach(() => {
+  if (saved === undefined) delete process.env.XDG_CONFIG_HOME
+  else process.env.XDG_CONFIG_HOME = saved
+  if (savedData === undefined) delete process.env.VERIQO_DATA_DIR
+  else process.env.VERIQO_DATA_DIR = savedData
+})
+
+describe('운영 API', () => {
+  it('지금 상태를 한 번에 보여 준다', async () => {
+    const port = await findFreePort(DEFAULT_PORT + 1400)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, noStatic: true })
+    try {
+      const body = (await (await fetch(`http://${HOST}:${port}/api/status`)).json()) as Record<
+        string,
+        unknown
+      >
+      expect(body.pid).toBe(process.pid)
+      expect(body.draining).toBe(false)
+      expect(body.reviews).toEqual([])
+      expect(body.devin).toEqual({ inFlight: 0, queued: 0 })
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('돌고 있지 않은 리뷰를 취소하면 404 다', async () => {
+    const port = await findFreePort(DEFAULT_PORT + 1420)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, noStatic: true })
+    try {
+      const res = await fetch(`http://${HOST}:${port}/api/reviews/999999/cancel`, {
+        method: 'POST',
+        headers: { 'X-Veriqo-Token': handle.info.token },
+      })
+      expect(res.status).toBe(404)
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('재시작 대기: 새 리뷰를 받지 않고, 도는 것이 없으면 곧바로 내려간다', async () => {
+    const port = await findFreePort(DEFAULT_PORT + 1440)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    let drained = 0
+    const handle = await startDaemon({
+      port,
+      noStatic: true,
+      onDrained: () => {
+        drained += 1
+      },
+    })
+    try {
+      const auth = { 'X-Veriqo-Token': handle.info.token }
+      const res = await fetch(`http://${HOST}:${port}/api/drain`, { method: 'POST', headers: auth })
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({ draining: true, waiting: [] })
+      for (let i = 0; i < 50 && drained === 0; i++) await new Promise((r) => setTimeout(r, 50))
+      expect(drained).toBe(1)
+
+      // 새 리뷰는 받지 않는다 — 재시작 뒤에 다시 받는다.
+      const review = await fetch(`http://${HOST}:${port}/api/review`, {
+        method: 'POST',
+        headers: { ...auth, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cwd: tmpdir() }),
+      })
+      expect(review.status).toBe(503)
+      const status = (await (await fetch(`http://${HOST}:${port}/api/status`)).json()) as {
+        draining: boolean
+      }
+      expect(status.draining).toBe(true)
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('쓰기 요청은 여전히 토큰을 요구한다', async () => {
+    const port = await findFreePort(DEFAULT_PORT + 1460)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const handle = await startDaemon({ port, noStatic: true, onDrained: () => {} })
+    try {
+      const res = await fetch(`http://${HOST}:${port}/api/reviews/1/cancel`, { method: 'POST' })
+      expect(res.status).toBe(403)
+    } finally {
+      await handle.close()
+    }
+  })
+})

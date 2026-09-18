@@ -676,6 +676,24 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
       return 1
     }
     /**
+     * **사람이 취소한 리뷰는 머지를 막지 않는다.** 통과로 두고 왜 리뷰하지 않았는지
+     * 적는다 — 봇 PR 을 건너뛸 때와 같은 방식이다. 다음 푸시나 `@veriqo review`
+     * 가 다시 리뷰한다.
+     */
+    if (e instanceof ReviewError && e.code === 'cancelled') {
+      io.stderr('리뷰가 취소됐다')
+      if (pendingPosted) {
+        await pendingWrite
+        await gh
+          .setStatusCheck(pr, pendingSha, {
+            state: 'success',
+            description: '리뷰하지 않았다 — 취소됐다 (@veriqo review 로 다시 요청)',
+          })
+          .catch((e2) => io.stderr(`취소 상태를 달지 못했다: ${maskCredentials(asMessage(e2))}`))
+      }
+      return 0
+    }
+    /**
      * **대기 상태를 남기고 죽지 않는다.**
      *
      * `veriqo/review` 가 필수 체크면 `pending` 하나가 PR 을 영원히 묶는다.

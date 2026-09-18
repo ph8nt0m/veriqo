@@ -51,6 +51,7 @@ import { runDevin } from '../provider/devin.js'
 import { didNoWork, isRateLimitBlocking, type ProviderEvent } from '../provider/events.js'
 import { runOpenRouter } from '../provider/openrouter.js'
 import type { WalkthroughData } from '../scm/walkthrough.js'
+import { trackReview } from './active.js'
 import { runStaticAnalysis } from './analyze.js'
 import {
   applyGate,
@@ -426,6 +427,8 @@ export type ReviewErrorCode =
    * 머지를 막아서도 안 된다 — PR 작성자가 고칠 수 있는 것이 아니다.
    */
   | 'rate-limited'
+  /** 사람이 취소했다. 결함 때문이 아니다 */
+  | 'cancelled'
 
 /**
  * 한도 오류를 만든다. **언제 풀리는지 사람이 읽을 수 있게 적는다.**
@@ -806,6 +809,18 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     ...(sha !== undefined ? { headSha: sha } : {}),
   })
 
+  /**
+   * **이 리뷰 하나만 취소할 수 있게** 기록한다. 취소하면 떠 있는 세션을 끊고,
+   * 아직 줄에 선 호출은 띄우지 않는다.
+   */
+  const controller = new AbortController()
+  const untrackReview = trackReview(
+    { id: review.id, repoId: req.repoId, startedAt: Date.now() },
+    controller,
+  )
+  const cancelledError = (label: string): ReviewError =>
+    new ReviewError(`${label}: 취소됐다`, 'cancelled')
+
   const started = Date.now()
   const usage: ReviewUsage = {
     inputTokens: 0,
@@ -851,6 +866,7 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
      * 다른 것은 툴 샌드박스를 누가 맡느냐다 — `claude` 는 런타임이, OpenRouter
      * 는 우리 `tools.ts` 가 맡는다.
      */
+    if (controller.signal.aborted) throw cancelledError(label)
     const choice = req.provider ?? { kind: 'claude' as const }
     const handle: { events: AsyncIterableIterator<ProviderEvent> } =
       choice.kind === 'devin'
@@ -894,6 +910,11 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
      * 그래서 죽기 **전에** 흘러온 한도 정보를 들고 있는다.
      */
     let rateLimit: Extract<ProviderEvent, { type: 'rate_limit' }> | undefined
+    // 취소되면 세션을 끊는다 — 프로바이더마다 `cancel` 이 SIGINT 로 끊는다.
+    const onAbort = (): void => {
+      void (handle as { cancel?: () => Promise<void> }).cancel?.()
+    }
+    controller.signal.addEventListener('abort', onAbort, { once: true })
     try {
       for await (const ev of handle.events) {
         if (ev.type === 'tool_use') onTool?.(ev.name)
@@ -914,13 +935,17 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
         if (ev.type === 'result') result = ev
       }
     } catch (e) {
+      if (controller.signal.aborted) throw cancelledError(label)
       // **한도를 일반 오류로 기록하지 않는다.** 기다리면 풀리는 것과
       // 사람이 고쳐야 하는 것은 다르게 다뤄야 한다.
       if (rateLimit !== undefined && isRateLimitBlocking(rateLimit.status)) {
         throw rateLimitError(label, rateLimit)
       }
       throw e
+    } finally {
+      controller.signal.removeEventListener('abort', onAbort)
     }
+    if (controller.signal.aborted) throw cancelledError(label)
     if (result === undefined) {
       if (rateLimit !== undefined && isRateLimitBlocking(rateLimit.status)) {
         throw rateLimitError(label, rateLimit)
@@ -1316,26 +1341,33 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
        * 깨졌다"로 보이고, 승인 로직의 `hold('rate_limited')` 분기는 한 번도
        * 닿지 않았다.
        */
-      // **데몬 종료로 끊긴 것은 실패가 아니다.** 다음 실행이 다시 리뷰한다.
-      status: isShuttingDown()
-        ? 'cancelled'
-        : e instanceof ReviewError && e.code === 'rate-limited'
-          ? 'rate_limited'
-          : 'error',
+      // **데몬 종료로 끊긴 것도, 사람이 취소한 것도 실패가 아니다.**
+      status:
+        isShuttingDown() || controller.signal.aborted
+          ? 'cancelled'
+          : e instanceof ReviewError && e.code === 'rate-limited'
+            ? 'rate_limited'
+            : 'error',
       statusDetail: isShuttingDown()
         ? '데몬 종료로 중단 — 다음 실행이 다시 리뷰한다'
-        : e instanceof Error
-          ? e.message
-          : String(e),
+        : controller.signal.aborted
+          ? '사람이 취소했다'
+          : e instanceof Error
+            ? e.message
+            : String(e),
       costUsdMicros: Math.round(usage.costUsd * 1_000_000),
       inputTokens: usage.inputTokens,
       outputTokens: usage.outputTokens,
       cacheReadTokens: usage.cacheReadTokens,
       durationMs: Date.now() - started,
     })
+    // 취소는 어떤 오류로 끝났든 취소다 — 호출자가 코드로 가른다.
+    const thrown = controller.signal.aborted && !isShuttingDown() ? cancelledError('리뷰') : e
     // 호출자도 지출을 알아야 한다. 예외에 usage 를 실어 보낸다.
-    if (e instanceof ReviewError) e.usage = { ...usage }
-    throw e
+    if (thrown instanceof ReviewError) thrown.usage = { ...usage }
+    throw thrown
+  } finally {
+    untrackReview()
   }
 
   return {

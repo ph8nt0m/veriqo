@@ -334,6 +334,90 @@ export function postAndWait(
   })
 }
 
+/** 떠 있는 데몬에 요청한다. 데몬이 없으면 undefined */
+async function callDaemon(
+  method: 'GET' | 'POST',
+  path: string,
+): Promise<{ status: number; body: unknown } | undefined> {
+  const info = await discoverDaemon()
+  if (info === undefined) return undefined
+  if (method === 'POST') {
+    const res = await postAndWait(`${baseUrl(info)}${path}`, info.token, {})
+    return { status: res.status, body: res.text === '' ? {} : (JSON.parse(res.text) as unknown) }
+  }
+  const res = await fetch(`${baseUrl(info)}${path}`)
+  return { status: res.status, body: (await res.json()) as unknown }
+}
+
+type StatusBody = {
+  pid: number
+  draining: boolean
+  reviews: Array<{ id: number; repoId: string; elapsedSeconds: number }>
+  devin: { inFlight: number; queued: number }
+  watching: string[]
+}
+
+const minutes = (s: number): string => (s < 60 ? `${s}초` : `${Math.floor(s / 60)}분`)
+const shortRepo = (repoId: string): string => repoId.split('/').slice(-1)[0] ?? repoId
+
+/** `veriqo status` — 도는 리뷰, Devin 자리, 재시작 대기 여부 */
+export async function statusCommand(io: CommandIo): Promise<number> {
+  const res = await callDaemon('GET', '/api/status')
+  if (res === undefined) {
+    io.stderr('데몬이 떠 있지 않다')
+    return 1
+  }
+  const b = res.body as StatusBody
+  io.stdout(
+    `데몬 pid ${b.pid}${b.draining ? ' · 재시작 대기 중 (도는 리뷰가 끝나면 내려간다)' : ''}`,
+  )
+  io.stdout(b.reviews.length === 0 ? '도는 리뷰 없음' : `도는 리뷰 ${b.reviews.length}개`)
+  for (const r of b.reviews) {
+    io.stdout(`  #${r.id}  ${shortRepo(r.repoId)} — ${minutes(r.elapsedSeconds)}째`)
+  }
+  io.stdout(`Devin 세션 ${b.devin.inFlight}개 사용 중 · 줄 선 호출 ${b.devin.queued}개`)
+  if (b.watching.length > 0) io.stdout(`지금 회차를 도는 조직: ${b.watching.join(', ')}`)
+  return 0
+}
+
+/** `veriqo cancel <리뷰 번호>` — 그 리뷰만 멈춘다 */
+export async function cancelCommand(target: string | undefined, io: CommandIo): Promise<number> {
+  const id = Number(target)
+  if (target === undefined || !Number.isInteger(id)) {
+    io.stderr('취소할 리뷰 번호를 주라 — `veriqo status` 가 보여 준다')
+    return 2
+  }
+  const res = await callDaemon('POST', `/api/reviews/${id}/cancel`)
+  if (res === undefined) {
+    io.stderr('데몬이 떠 있지 않다')
+    return 1
+  }
+  if (res.status !== 200) {
+    io.stderr((res.body as { error?: string }).error ?? `취소하지 못했다 (${res.status})`)
+    return 1
+  }
+  io.stdout(`리뷰 #${id} 를 취소했다 — PR 에는 통과와 함께 "취소됐다"가 남는다`)
+  return 0
+}
+
+/** `veriqo daemon reload` — 도는 리뷰가 끝나면 새 코드로 다시 뜬다 */
+export async function reloadCommand(io: CommandIo): Promise<number> {
+  const res = await callDaemon('POST', '/api/drain')
+  if (res === undefined) {
+    io.stderr('데몬이 떠 있지 않다')
+    return 1
+  }
+  const waiting = (res.body as { waiting?: Array<{ id: number; repoId: string }> }).waiting ?? []
+  if (waiting.length === 0) {
+    io.stdout('도는 리뷰가 없다 — 곧 새 코드로 다시 뜬다')
+  } else {
+    io.stdout(`새 리뷰를 받지 않는다. 도는 리뷰 ${waiting.length}개가 끝나면 새 코드로 다시 뜬다:`)
+    for (const r of waiting) io.stdout(`  #${r.id}  ${shortRepo(r.repoId)}`)
+  }
+  io.stdout('launchd 로 띄운 데몬만 스스로 다시 뜬다. 직접 띄웠으면 끝난 뒤 다시 띄우라.')
+  return 0
+}
+
 /** SSE 진행률을 터미널로 흘린다 */
 function subscribe(info: DaemonInfo, onProgress: (line: string) => void): AbortController {
   const controller = new AbortController()
