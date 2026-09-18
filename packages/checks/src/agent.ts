@@ -205,25 +205,39 @@ export type PromptInput = {
  * PR 내용이 뒤에 와야 캐시 프리픽스가 유지된다 (ADR-0014 §5).
  */
 export function buildCheckPrompt(input: PromptInput): string {
-  const out: string[] = [
+  return [
     '너는 PR 이 머지 기준을 만족하는지 판정한다. 코드 리뷰가 아니다 —',
     '결함을 찾는 것이 아니라 **이 한 가지 기준**만 본다.',
     '',
-    '## 할 수 없는 것',
-    '',
-    ...AGENT_CONSTRAINTS.filter(
-      (c) => input.allowBuild !== true || !c.includes('테스트 스위트'),
-    ).map((c) => `- ${c}`),
-    '',
-    '정보가 부족하면 **추측하지 말고 `inconclusive`** 를 쓰라. 근거 없는 통과는',
-    '체크를 무의미하게 만든다.',
-    '',
+    ...constraintLines(input.allowBuild === true),
     '## 기준',
     '',
     input.objective,
     '',
     input.instructions,
     '',
+    ...prContextLines(input),
+  ].join('\n')
+}
+
+/** 체크가 할 수 없는 것과 판정 원칙. 단일·묶음 프롬프트가 같이 쓴다 */
+function constraintLines(allowBuild: boolean): string[] {
+  return [
+    '## 할 수 없는 것',
+    '',
+    ...AGENT_CONSTRAINTS.filter((c) => !allowBuild || !c.includes('테스트 스위트')).map(
+      (c) => `- ${c}`,
+    ),
+    '',
+    '정보가 부족하면 **추측하지 말고 `inconclusive`** 를 쓰라. 근거 없는 통과는',
+    '체크를 무의미하게 만든다.',
+    '',
+  ]
+}
+
+/** PR 제목·설명·이슈·diff. 판정 기준 **뒤에** 둔다 — 변하지 않는 것이 앞이다 */
+function prContextLines(input: { pr: PrContext; diffBudget?: number }): string[] {
+  const out: string[] = [
     '## PR',
     '',
     `제목: ${input.pr.title}`,
@@ -250,7 +264,7 @@ export function buildCheckPrompt(input: PromptInput): string {
   out.push('## 변경', '')
   if (input.pr.files.length === 0) {
     out.push('(변경 파일 없음)')
-    return out.join('\n')
+    return out
   }
   let budget = input.diffBudget ?? DEFAULT_DIFF_BUDGET
   let truncated = 0
@@ -268,7 +282,94 @@ export function buildCheckPrompt(input: PromptInput): string {
     // 틀리고, 그 틀림을 사용자가 알 수 없다.
     out.push(`(diff 예산을 넘겨 파일 ${truncated}개를 싣지 못했다 — 이 판정은 나머지만 본 것이다)`)
   }
-  return out.join('\n')
+  return out
+}
+
+/**
+ * 여러 체크를 **한 세션에서** 판정하는 프롬프트.
+ *
+ * 체크마다 세션을 띄우면 제목·설명·이슈 판정에 모델 세션이 셋 뜬다. 셋 다 코드를
+ * 탐색할 필요가 없는 질문인데, Devin 경로에서는 세션 하나가 에이전트라 각각 몇
+ * 분씩 걸리고 계정 전체의 동시 세션 자리를 나눠 쓴다.
+ *
+ * **판정을 섞지 않게** 기준마다 따로 답하게 한다 — 이름으로 짝을 맞춘다.
+ */
+export function buildBatchCheckPrompt(input: {
+  checks: ReadonlyArray<{ name: string; objective: string; instructions: string }>
+  pr: PrContext
+  diffBudget?: number
+}): string {
+  const criteria = input.checks.flatMap((c) => [
+    `### \`${c.name}\``,
+    '',
+    c.objective,
+    '',
+    c.instructions,
+    '',
+  ])
+  return [
+    '너는 PR 이 머지 기준들을 만족하는지 판정한다. 코드 리뷰가 아니다 —',
+    '결함을 찾는 것이 아니라 아래 **기준 각각**을 따로 판정한다.',
+    '한 기준의 판정이 다른 기준에 섞이면 안 된다. 기준마다 `name` 을 그대로 적어 답한다.',
+    '',
+    ...constraintLines(false),
+    '## 기준',
+    '',
+    ...criteria,
+    ...prContextLines(input),
+  ].join('\n')
+}
+
+/** 묶음 판정 스키마. `name` 은 이번에 묻는 기준 이름만 받는다 */
+export function batchCheckSchema(names: readonly string[]) {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: ['results'],
+    properties: {
+      results: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['name', ...CHECK_SCHEMA.required],
+          properties: {
+            name: { type: 'string', enum: [...names] },
+            ...CHECK_SCHEMA.properties,
+          },
+        },
+      },
+    },
+  } as const
+}
+
+/**
+ * 묶음 출력을 기준별 판정으로 나눈다.
+ *
+ * **없는 것은 지어내지 않는다.** 모델이 어떤 기준을 빠뜨리면 그 기준은 결과에
+ * 없고, 호출자가 `inconclusive` 로 만든다 — 빠진 것을 통과로 보면 검사하지 않은
+ * 것을 통과시킨다. 모르는 이름·중복은 버린다 (먼저 온 것).
+ */
+export function parseBatchVerdicts(
+  raw: unknown,
+  names: readonly string[],
+  parse: (x: unknown) => AgentVerdict | undefined,
+): Map<string, AgentVerdict> {
+  const out = new Map<string, AgentVerdict>()
+  const items =
+    raw !== null && typeof raw === 'object' && Array.isArray((raw as { results?: unknown }).results)
+      ? ((raw as { results: unknown[] }).results as unknown[])
+      : Array.isArray(raw)
+        ? raw
+        : []
+  for (const item of items) {
+    if (item === null || typeof item !== 'object') continue
+    const name = (item as { name?: unknown }).name
+    if (typeof name !== 'string' || !names.includes(name) || out.has(name)) continue
+    const v = parse(item)
+    if (v !== undefined) out.set(name, v)
+  }
+  return out
 }
 
 /** 모델 판정을 체크 결과로 만든다 */

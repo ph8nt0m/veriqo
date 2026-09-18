@@ -9,9 +9,12 @@ import {
 import {
   type AgentVerdict,
   BUILTIN_PROMPTS,
+  batchCheckSchema,
+  buildBatchCheckPrompt,
   buildCheckPrompt,
   CHECK_SCHEMA,
   type PrContext,
+  parseBatchVerdicts,
   toCheckResult,
   validateCustomChecks,
 } from './agent.js'
@@ -112,14 +115,83 @@ export async function runPreMergeChecks(opts: RunChecksOptions): Promise<RunChec
     }
   }
 
+  /**
+   * **읽기 전용 체크는 한 세션에서 판정한다.**
+   *
+   * 체크마다 세션을 띄우면 제목·설명·이슈에 세션이 셋 뜬다. 셋 다 코드를 탐색할
+   * 필요가 없는 질문인데 Devin 경로에서는 각각 에이전트 세션이라, 계정 전체의
+   * 동시 세션 자리를 나눠 쓰며 PR 마다 몇 분씩 먹었다.
+   *
+   * `allow_build` 체크는 셸이 필요해 툴 정책이 다르므로 따로 돈다.
+   */
+  const readOnly = jobs.filter((j) => j.allowBuild !== true)
+  const building = jobs.filter((j) => j.allowBuild === true)
+  const byName = new Map<string, CheckResult>()
+  if (readOnly.length >= 2) {
+    for (const r of await runBatch(readOnly, opts, usage)) byName.set(r.name, r)
+  } else {
+    for (const job of readOnly) byName.set(job.name, await runOne(job, opts, usage))
+  }
   const limit = Math.max(1, opts.concurrency ?? DEFAULT_CONCURRENCY)
-  for (let i = 0; i < jobs.length; i += limit) {
-    const batch = jobs.slice(i, i + limit)
-    const settled = await Promise.all(batch.map(async (job) => await runOne(job, opts, usage)))
-    results.push(...settled)
+  for (let i = 0; i < building.length; i += limit) {
+    const batch = building.slice(i, i + limit)
+    for (const r of await Promise.all(batch.map(async (job) => await runOne(job, opts, usage)))) {
+      byName.set(r.name, r)
+    }
+  }
+  // 설정에 적힌 순서를 지킨다 — 표의 순서가 매번 바뀌면 안 된다.
+  for (const job of jobs) {
+    const r = byName.get(job.name)
+    if (r !== undefined) results.push(r)
   }
 
   return { results, usage, configIssues }
+}
+
+/** 읽기 전용 체크 여럿을 한 세션에서 판정한다. 빠진 기준은 `inconclusive` 다 */
+async function runBatch(
+  jobs: readonly JobLike[],
+  opts: RunChecksOptions,
+  usage: ReviewUsage,
+): Promise<CheckResult[]> {
+  const names = jobs.map((j) => j.name)
+  const prompt = buildBatchCheckPrompt({ checks: jobs, pr: opts.pr })
+  try {
+    const handle = runModel(prompt, {
+      cwd: opts.cwd,
+      ...REVIEW_TOOL_POLICY,
+      jsonSchema: batchCheckSchema(names),
+      ...(opts.model !== undefined ? { model: opts.model } : {}),
+      ...(opts.effort !== undefined ? { effort: opts.effort as never } : {}),
+      ...(opts.executable !== undefined ? { executable: opts.executable } : {}),
+    })
+    const result = await collectOne(handle)
+
+    // **판정보다 먼저 회계한다.** 오류로 끝난 호출도 돈은 나갔다.
+    usage.inputTokens += result?.usage?.inputTokens ?? 0
+    usage.outputTokens += result?.usage?.outputTokens ?? 0
+    usage.cacheReadTokens += result?.usage?.cacheReadInputTokens ?? 0
+    usage.costUsd += result?.costUsd ?? 0
+
+    const whole = (reason: string): CheckResult[] =>
+      jobs.map((j) => failed(j, modeFor(j.name, opts.config), reason))
+    if (result === undefined) return whole('result 이벤트 없이 끝났다')
+    if (result.isError) return whole(`모델이 오류로 끝났다 (${result.subtype})`)
+    if (didNoWork(result)) return whole('모델이 아무 작업도 하지 않았다')
+
+    const verdicts = parseBatchVerdicts(result.structuredOutput, names, parseVerdict)
+    return jobs.map((job) => {
+      const mode = modeFor(job.name, opts.config)
+      const v = verdicts.get(job.name)
+      if (v === undefined) return failed(job, mode, '묶음 판정에 이 기준의 답이 없었다')
+      opts.onProgress?.(`${job.name} 체크: ${v.status}`)
+      return toCheckResult(job.name, job.objective, v, mode)
+    })
+  } catch (e) {
+    // 세션 하나가 실패하면 그 안의 체크가 전부 판정되지 않은 것이다.
+    const reason = e instanceof Error ? e.message : String(e)
+    return jobs.map((j) => failed(j, modeFor(j.name, opts.config), reason))
+  }
 }
 
 type JobLike = { name: string; objective: string; instructions: string; allowBuild?: boolean }

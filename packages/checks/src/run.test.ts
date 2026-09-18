@@ -1,6 +1,10 @@
+import { chmod, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { BUILD_CHECK_TOOL_POLICY, REVIEW_DISALLOWED, REVIEW_TOOL_POLICY } from '@veriqo/core'
 import { describe, expect, it } from 'vitest'
-import { parseVerdict } from './run.js'
+import { parseBatchVerdicts } from './agent.js'
+import { parseVerdict, runPreMergeChecks } from './run.js'
 
 /**
  * `runPreMergeChecks` 자체는 `claude` 를 띄우므로 여기서 돌리지 않는다.
@@ -85,5 +89,93 @@ describe('allow_build 툴 정책', () => {
   it('어느 정책도 bypassPermissions 를 쓰지 않는다', () => {
     const modes = [REVIEW_TOOL_POLICY.permissionMode, BUILD_CHECK_TOOL_POLICY.permissionMode]
     for (const m of modes) expect(m).not.toBe('bypassPermissions')
+  })
+})
+
+describe('읽기 전용 체크는 한 세션에서 판정한다', () => {
+  /**
+   * 체크마다 세션을 띄우면 제목·설명·이슈에 세션이 셋 뜬다. 셋 다 코드를
+   * 탐색할 필요가 없는데, Devin 경로에서는 각각 에이전트 세션이라 PR 마다
+   * 몇 분씩 먹었다.
+   */
+  const fakeModel = async (structured: unknown): Promise<{ exe: string; calls: string }> => {
+    const dir = await mkdtemp(join(tmpdir(), 'veriqo-fake-checks-'))
+    const exe = join(dir, 'claude')
+    const calls = join(dir, 'calls')
+    const result = JSON.stringify({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      num_turns: 1,
+      usage: { input_tokens: 1, output_tokens: 1 },
+      structured_output: structured,
+    })
+    await writeFile(exe, ['#!/bin/sh', `echo x >> '${calls}'`, `echo '${result}'`, ''].join('\n'))
+    await chmod(exe, 0o755)
+    return { exe, calls }
+  }
+  const pr = { title: 'feat: x', description: '설명', linkedIssues: [], files: [] }
+  const config = {
+    docstrings: { mode: 'off' as const },
+    title: { mode: 'warning' as const },
+    description: { mode: 'warning' as const },
+    issue_assessment: { mode: 'warning' as const },
+  }
+
+  it('세 체크가 세션 하나로 돈다', async () => {
+    const { exe, calls } = await fakeModel({
+      results: [
+        { name: 'title', status: 'passed', explanation: '제목이 변경을 반영한다' },
+        { name: 'description', status: 'violated', explanation: '템플릿 섹션이 비었다' },
+        { name: 'issue_assessment', status: 'passed', explanation: '이슈 범위와 맞다' },
+      ],
+    })
+    const r = await runPreMergeChecks({ cwd: tmpdir(), config, pr, executable: exe })
+    expect((await readFile(calls, 'utf8')).trim().split('\n')).toHaveLength(1)
+    // 설정 순서를 지킨다.
+    expect(r.results.map((x) => x.name)).toEqual(['title', 'description', 'issue_assessment'])
+    expect(r.results.map((x) => x.explanation)).toEqual([
+      '제목이 변경을 반영한다',
+      '템플릿 섹션이 비었다',
+      '이슈 범위와 맞다',
+    ])
+  })
+
+  it('답이 빠진 기준은 통과가 아니라 inconclusive 다', async () => {
+    const { exe } = await fakeModel({
+      results: [{ name: 'title', status: 'passed', explanation: 'ok' }],
+    })
+    const r = await runPreMergeChecks({ cwd: tmpdir(), config, pr, executable: exe })
+    const byName = Object.fromEntries(r.results.map((x) => [x.name, x.status]))
+    expect(byName.description).toBe('inconclusive')
+    expect(byName.issue_assessment).toBe('inconclusive')
+  })
+})
+
+describe('묶음 판정 읽기', () => {
+  const names = ['title', 'description']
+  it('모르는 이름과 중복을 버린다 — 먼저 온 것', () => {
+    const m = parseBatchVerdicts(
+      {
+        results: [
+          { name: 'title', status: 'passed', explanation: 'a' },
+          { name: 'title', status: 'violated', explanation: 'b' },
+          { name: 'hacked', status: 'passed', explanation: 'c' },
+        ],
+      },
+      names,
+      parseVerdict,
+    )
+    expect([...m.keys()]).toEqual(['title'])
+    expect(m.get('title')?.explanation).toBe('a')
+  })
+
+  it('형식이 깨진 항목은 버린다 — 빈 판정을 만들지 않는다', () => {
+    const m = parseBatchVerdicts(
+      { results: [{ name: 'title', status: 'ok' }, null, 'x'] },
+      names,
+      parseVerdict,
+    )
+    expect(m.size).toBe(0)
   })
 })
