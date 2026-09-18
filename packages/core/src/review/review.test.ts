@@ -292,13 +292,13 @@ describe('렌더러', () => {
   it('색을 끄면 ANSI 를 넣지 않는다', () => {
     const text = renderText(result({ findings: [finding()] }), { color: false })
     // biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI 이스케이프 부재를 검사한다
-    expect(/\[/.test(text)).toBe(false)
+    expect(/\x1b\[/.test(text)).toBe(false)
   })
 
   it('색을 켜면 ANSI 를 넣는다', () => {
     const text = renderText(result({ findings: [finding()] }), { color: true })
     // biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI 이스케이프 존재를 검사한다
-    expect(/\[/.test(text)).toBe(true)
+    expect(/\x1b\[/.test(text)).toBe(true)
   })
 
   it('finding 이 없으면 그렇다고 말한다', () => {
