@@ -1,4 +1,5 @@
 import { readFile, stat } from 'node:fs/promises'
+import { request as httpRequest } from 'node:http'
 import { join } from 'node:path'
 import {
   appCredentialsFrom,
@@ -274,19 +275,14 @@ export async function delegateReview(
   // 진행률을 먼저 붙인다 — 리뷰 요청보다 늦게 붙으면 앞부분을 놓친다.
   const events = onProgress === undefined ? undefined : subscribe(info, onProgress)
   try {
-    const res = await fetch(`${baseUrl(info)}/api/review`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Veriqo-Token': info.token,
-      },
-      body: JSON.stringify(body),
-    })
-    if (!res.ok) {
-      const text = await res.text().catch(() => '')
-      return { delegated: false, reason: `데몬이 ${res.status} 를 돌려줬다: ${text.slice(0, 200)}` }
+    const res = await postAndWait(`${baseUrl(info)}/api/review`, info.token, body)
+    if (res.status < 200 || res.status >= 300) {
+      return {
+        delegated: false,
+        reason: `데몬이 ${res.status} 를 돌려줬다: ${res.text.slice(0, 200)}`,
+      }
     }
-    return { delegated: true, body: await res.json() }
+    return { delegated: true, body: JSON.parse(res.text) as unknown }
   } catch (e) {
     return {
       delegated: false,
@@ -295,6 +291,47 @@ export async function delegateReview(
   } finally {
     events?.abort()
   }
+}
+
+/**
+ * 요청을 보내고 **리뷰가 끝날 때까지** 응답을 기다린다.
+ *
+ * `/api/review` 는 리뷰가 끝나야 응답한다. 전역 `fetch` 는 응답 헤더를
+ * **5분(300초)** 만 기다리는 기본값이 있어서, 그보다 긴 리뷰는 위임이 실패로
+ * 끝났다. 그러면 CLI 가 인프로세스로 떨어져 데몬이 이미 돌리는 같은 리뷰와
+ * 부딪쳤다 ("같은 리뷰가 이미 실행 중이다"). Devin 리뷰는 수십 분이 걸린다.
+ *
+ * `node:http` 는 기본 시간 제한이 없다.
+ */
+export function postAndWait(
+  url: string,
+  token: string,
+  body: unknown,
+): Promise<{ status: number; text: string }> {
+  const payload = JSON.stringify(body)
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(payload),
+          'X-Veriqo-Token': token,
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = []
+        res.on('data', (c: Buffer) => chunks.push(c))
+        res.on('end', () =>
+          resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString('utf8') }),
+        )
+        res.on('error', reject)
+      },
+    )
+    req.on('error', reject)
+    req.end(payload)
+  })
 }
 
 /** SSE 진행률을 터미널로 흘린다 */
