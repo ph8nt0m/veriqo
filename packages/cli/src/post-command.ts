@@ -519,8 +519,10 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
       io.stderr(`라벨 \`${d.label}\` 제외 — ${d.reason}`)
     }
 
+    const walkthroughKey = walkthroughKeyFor(result, repoId)
     const walkthrough = renderFullWalkthrough({
-      reviewKey: result.reviewKey,
+      reviewKey: walkthroughKey,
+      ...(result.skipped !== undefined ? { skipped: result.skipped } : {}),
       findings: liveFindings,
       files: result.files,
       excludedCount: result.excluded.length,
@@ -539,7 +541,7 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
     })
     // 체크 결과를 워크스루에 붙인다. 마커는 본문에 그대로 남아 멱등성이 유지된다.
     const body = checksSection === '' ? walkthrough : `${walkthrough}\n\n${checksSection}`
-    await gh.upsertWalkthrough(pr, result.reviewKey, body)
+    await gh.upsertWalkthrough(pr, walkthroughKey, body)
 
     // 라벨·리뷰어 **적용**. 기본은 둘 다 꺼져 있다 — 제안만 한다.
     // 켜 놓고 잊으면 남의 PR 에 우리가 라벨을 붙이고 리뷰어를 부르게 된다.
@@ -604,9 +606,10 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
               .map((c) => c.name)
               .join(', ')}`,
           }
-        : decideCheck(liveFindings, {
+        : (skippedCheck(result.skipped, liveFindings.length) ??
+          decideCheck(liveFindings, {
             ...(flags.failOn !== undefined ? { failOnSeverity: flags.failOn } : {}),
-          })
+          }))
     // 붙인 뒤 현재 head 를 다시 본다 — 그 사이 푸시가 들어왔을 수 있다.
     const target = statusTarget({
       reviewed: await headSha(root),
@@ -846,6 +849,34 @@ export type StatusTarget = { sha: string; warning?: string }
  * 그것이 PR 의 현재 head 가 아니면 체크는 게이팅하지 못하므로 그렇다고 말한다 —
  * 조용히 두면 사용자는 초록을 보고 머지된다고 믿는다.
  */
+/**
+ * 워크스루 마커의 키.
+ *
+ * **건너뛴 리뷰는 `reviewKey` 가 비어 있다** — 리뷰 행을 만들지 않으므로.
+ * 빈 키로는 마커가 성립하지 않아 `upsertWalkthrough` 가 던졌고, 문서만 바뀐
+ * PR 이 전부 "리뷰 실패"로 막혔다 (실측: auth-api#76, infra#66). 키는
+ * **일관성만 있으면 된다** — 한도 코멘트와 같은 방식이다.
+ */
+export function walkthroughKeyFor(
+  result: { reviewKey: string; patchId: string },
+  repoId: string,
+): string {
+  return result.reviewKey !== '' ? result.reviewKey : `${repoId}:skipped:${result.patchId}`
+}
+
+/**
+ * 건너뛴 리뷰의 상태 체크. **"결함 없음"이라 하지 않는다** — 본 것이 없다.
+ *
+ * 이어받은 지적이 살아 있으면 건너뛰었어도 그것으로 판정해야 하므로 비운다.
+ */
+export function skippedCheck(
+  skipped: string | undefined,
+  liveCount: number,
+): { state: 'success'; description: string } | undefined {
+  if (skipped === undefined || liveCount > 0) return undefined
+  return { state: 'success', description: `리뷰 건너뜀 — ${skipped}`.slice(0, 140) }
+}
+
 export function statusTarget(input: {
   /** 우리가 diff 를 뜬 로컬 HEAD */
   reviewed: string | undefined

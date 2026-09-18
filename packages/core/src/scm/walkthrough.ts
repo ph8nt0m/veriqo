@@ -152,6 +152,12 @@ export type RenderWalkthroughOptions = {
    * 부르면 순환이 된다. 문자열 하나만 받아 자리에 놓는다.
    */
   touchesSection?: string
+  /**
+   * 리뷰를 건너뛴 이유 (문서·락파일만 바뀜 등, ADR-0009 §1).
+   *
+   * 건너뛴 PR 의 워크스루가 "결함 없음"처럼 보이면 안 된다 — 본 것이 없다.
+   */
+  skipped?: string
 }
 
 function details(summary: string, body: string, open: boolean): string[] {
@@ -177,6 +183,10 @@ export function renderFullWalkthrough(opts: RenderWalkthroughOptions): string {
     out.push('_리뷰가 진행 중이다._')
     if (t.fortune && d.fortune !== undefined) out.push('', `> ${d.fortune}`)
     return sealed(out, opts.reviewKey)
+  }
+
+  if (opts.skipped !== undefined) {
+    out.push(`> ⏭️ 리뷰를 건너뛰었다 — ${opts.skipped}`, '')
   }
 
   if (overFileLimit(opts.files.length)) {

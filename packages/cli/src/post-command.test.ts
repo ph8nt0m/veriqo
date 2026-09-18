@@ -1,5 +1,6 @@
+import { readMarker, renderFullWalkthrough, WALKTHROUGH_MARKER } from '@veriqo/core'
 import { describe, expect, it } from 'vitest'
-import { ownerRepoFrom, statusTarget } from './post-command.js'
+import { ownerRepoFrom, skippedCheck, statusTarget, walkthroughKeyFor } from './post-command.js'
 
 describe('리포 식별자에서 owner/repo 뽑기', () => {
   it('github.com/owner/repo 를 다룬다', () => {
@@ -55,5 +56,52 @@ describe('상태 체크를 어느 커밋에 붙이나', () => {
   it('git 을 못 읽으면 추측하지 않고 시작 시점 값을 쓴다', () => {
     const t = statusTarget({ reviewed: undefined, metaHead: A, currentHead: A })
     expect(t.sha).toBe(A)
+  })
+})
+
+describe('건너뛴 리뷰의 게시', () => {
+  /**
+   * 문서만 바뀐 PR 은 리뷰를 건너뛰고 `reviewKey` 가 빈 채로 돌아온다. 그 빈
+   * 키로 워크스루를 올리려다 마커 검증에 걸려 **PR 이 "리뷰 실패"로 막혔다**
+   * (실측: auth-api#76 · infra#66, 둘 다 `docs:` PR).
+   */
+  it('빈 키로는 마커가 성립하지 않는다 — 고치기 전의 사고', () => {
+    const body = renderFullWalkthrough({ reviewKey: '', findings: [], files: ['README.md'] })
+    expect(readMarker(body, WALKTHROUGH_MARKER)).toBeUndefined()
+  })
+
+  it('건너뛴 리뷰도 마커가 읽히는 키를 쓴다', () => {
+    const key = walkthroughKeyFor({ reviewKey: '', patchId: 'abc123' }, 'github.com/o/r')
+    expect(key).not.toBe('')
+    const body = renderFullWalkthrough({
+      reviewKey: key,
+      findings: [],
+      files: ['README.md'],
+      skipped: '문서만 바뀌었다',
+    })
+    expect(readMarker(body, WALKTHROUGH_MARKER)).toBe(key)
+    // 본 것이 없다는 것을 숨기지 않는다.
+    expect(body).toContain('리뷰를 건너뛰었다 — 문서만 바뀌었다')
+  })
+
+  it('리뷰가 돌았으면 그 reviewKey 를 그대로 쓴다', () => {
+    expect(walkthroughKeyFor({ reviewKey: 'k1', patchId: 'p' }, 'r')).toBe('k1')
+  })
+
+  it('같은 변경이면 같은 키다 — 다음 폴링이 같은 코멘트를 갱신한다', () => {
+    const a = walkthroughKeyFor({ reviewKey: '', patchId: 'p1' }, 'r')
+    expect(walkthroughKeyFor({ reviewKey: '', patchId: 'p1' }, 'r')).toBe(a)
+  })
+
+  it('상태 체크는 "결함 없음"이 아니라 "건너뜀"이다', () => {
+    expect(skippedCheck('문서만 바뀌었다', 0)).toEqual({
+      state: 'success',
+      description: '리뷰 건너뜀 — 문서만 바뀌었다',
+    })
+  })
+
+  it('이어받은 지적이 살아 있으면 그것으로 판정한다', () => {
+    expect(skippedCheck('문서만 바뀌었다', 2)).toBeUndefined()
+    expect(skippedCheck(undefined, 0)).toBeUndefined()
   })
 })
