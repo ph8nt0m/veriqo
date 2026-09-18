@@ -432,6 +432,19 @@ const MIGRATIONS: Migration[] = [
      */
     up: ['ALTER TABLE watched_orgs ADD COLUMN fail_on TEXT'],
   },
+  {
+    version: 14,
+    name: 'pr_state_watched_head',
+    /**
+     * 감시가 **끝까지 처리한** head.
+     *
+     * 지금까지 이것은 데몬 메모리에만 있었다. 그래서 데몬을 재시작할 때마다 열린
+     * PR 전부를 다시 처리했고 — 리뷰는 캐시로 넘어가도 pre-merge 체크·워크스루·
+     * Change Stack 세션이 PR 마다 다시 떴다. 오늘 재시작 몇 번이 그렇게 모델
+     * 한도를 태웠다.
+     */
+    up: ['ALTER TABLE pr_state ADD COLUMN watched_head_sha TEXT'],
+  },
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)?.version ?? 0

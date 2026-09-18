@@ -97,6 +97,8 @@ export type PrStatePatch = {
   skippedActions?: string[]
   /** 액션을 전부 건너뛰나 */
   skipAllActions?: boolean
+  /** 감시가 끝까지 처리한 head */
+  watchedHeadSha?: string
 }
 
 /**
@@ -120,6 +122,7 @@ export function setPrState(
     ...(patch.checksIgnoredBy !== undefined ? { checksIgnoredBy: patch.checksIgnoredBy } : {}),
     ...(patch.skippedActions !== undefined ? { skippedActions: patch.skippedActions } : {}),
     ...(patch.skipAllActions !== undefined ? { skipAllActions: patch.skipAllActions } : {}),
+    ...(patch.watchedHeadSha !== undefined ? { watchedHeadSha: patch.watchedHeadSha } : {}),
     updatedAt: now,
   }
   return db
@@ -134,6 +137,7 @@ export function setPrState(
       ...(patch.ignoreHeadSha !== undefined ? { ignoreHeadSha: patch.ignoreHeadSha } : {}),
       ...(patch.checksIgnoredBy !== undefined ? { checksIgnoredBy: patch.checksIgnoredBy } : {}),
       ...(patch.skippedActions !== undefined ? { skippedActions: patch.skippedActions } : {}),
+      ...(patch.watchedHeadSha !== undefined ? { watchedHeadSha: patch.watchedHeadSha } : {}),
       updatedAt: now,
     })
     .onConflictDoUpdate({ target: [prState.repoId, prState.prNumber], set })

@@ -20,7 +20,7 @@ import {
   validateOrg,
   withRepoLock,
 } from '@veriqo/core'
-import { closeDb, dataDir, openDb } from '@veriqo/store'
+import { closeDb, dataDir, getPrState, openDb, setPrState } from '@veriqo/store'
 import { postCommand } from './post-command.js'
 import { autoReviewBlocked, sweepPrCommands } from './pr-command-runner.js'
 import type { CommandIo } from './review-command.js'
@@ -127,6 +127,26 @@ async function reportSkipped(
         e instanceof Error ? e.message : String(e),
       )}`,
     )
+  }
+}
+
+/**
+ * DB 에 적힌 "끝낸 head" 를 메모리 상태에 채운다.
+ *
+ * 메모리에 이미 있거나 head 가 달라졌으면 건드리지 않는다 — 새 푸시는 리뷰해야
+ * 한다. 처음 보는 PR 에만 채우므로 건너뜀 알림(`prev === undefined`)도 그대로다:
+ * 끝낸 적이 있는 PR 은 게이팅에 걸린 적이 없다.
+ */
+export function seedWatchedHeads(
+  prs: readonly OrgPr[],
+  state: Map<string, PrState>,
+  saved: (pr: OrgPr) => string | null | undefined,
+): void {
+  for (const pr of prs) {
+    const key = prKey(pr)
+    if (state.has(key)) continue
+    if (saved(pr) !== pr.headSha) continue
+    state.set(key, { pushTimes: [], lastSeenHead: pr.headSha, reviewedHead: pr.headSha })
   }
 }
 
@@ -251,6 +271,12 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
           ...(flags.includeBots === true ? { includeBots: true } : {}),
           ...(flags.onlyAuthors !== undefined ? { onlyAuthors: flags.onlyAuthors } : {}),
         }
+        // **재시작해도 끝낸 head 를 다시 처리하지 않는다.** 기록은 DB 에 있다.
+        seedWatchedHeads(
+          prs,
+          state,
+          (pr) => getPrState(db, `github.com/${pr.owner}/${pr.repo}`, pr.number)?.watchedHeadSha,
+        )
         const plan = planCycle(prs, state, baseGating, Date.now(), maxPerCycle)
         for (const s of plan.skipped) {
           io.stderr(`${prKey(s.pr)} 건너뜀: ${s.reason}`)
@@ -299,7 +325,7 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
             }
 
             io.stderr(`${key} 리뷰 시작`)
-            await postCommand(
+            const code = await postCommand(
               {
                 target: String(pr.number),
                 cwd: dir,
@@ -313,8 +339,15 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
               },
               io,
             )
-            const st = state.get(key)
-            if (st !== undefined) st.reviewedHead = pr.headSha
+            // **끝까지 처리했을 때만** 적는다. 0 이 아니면 데몬 종료로 끊긴 것이고,
+            // 적으면 재시작 뒤 그 PR 이 다시는 리뷰되지 않는다.
+            if (code === 0) {
+              const st = state.get(key)
+              if (st !== undefined) st.reviewedHead = pr.headSha
+              setPrState(db, `github.com/${pr.owner}/${pr.repo}`, pr.number, {
+                watchedHeadSha: pr.headSha,
+              })
+            }
           } catch (e) {
             if (e instanceof ReviewError && e.code === 'rate-limited') {
               // **남은 PR 을 시도하지 않는다.** 어차피 전부 같은 이유로 죽는다.

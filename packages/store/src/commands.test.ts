@@ -114,6 +114,14 @@ describe('PR 상태', () => {
     expect(s?.ignoreHeadSha).toBe('abc123')
   })
 
+  it('감시가 끝낸 head 를 남긴다 — 다른 상태를 지우지 않는다', () => {
+    setPrState(db, REPO, 7, { paused: true })
+    setPrState(db, REPO, 7, { watchedHeadSha: 'e6cb8e13' })
+    const s = getPrState(db, REPO, 7)
+    expect(s?.watchedHeadSha).toBe('e6cb8e13')
+    expect(s?.paused).toBe(true)
+  })
+
   it('되돌릴 수 있다', () => {
     setPrState(db, REPO, 7, { paused: true })
     setPrState(db, REPO, 7, { paused: false })

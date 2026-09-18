@@ -1,6 +1,12 @@
 import type { OrgPr } from '@veriqo/core'
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_MAX_PER_CYCLE, planCycle, prKey, startLine } from './org-watch-command.js'
+import {
+  DEFAULT_MAX_PER_CYCLE,
+  planCycle,
+  prKey,
+  seedWatchedHeads,
+  startLine,
+} from './org-watch-command.js'
 import type { PrState } from './watch-command.js'
 
 const pr = (over: Partial<OrgPr> = {}): OrgPr => ({
@@ -154,5 +160,37 @@ describe('감시 시작 로그', () => {
     expect(startLine({ org: 'acme', once: true, maxPerCycle: 1, dryRun: true })).toContain(
       '(dry-run)',
     )
+  })
+})
+
+describe('재시작 뒤의 회차', () => {
+  /**
+   * 끝낸 head 가 메모리에만 있어서, 데몬을 재시작할 때마다 열린 PR 전부를 다시
+   * 처리했다 — pre-merge 체크·워크스루·Change Stack 세션이 PR 마다 다시 떴다.
+   */
+  it('DB 에 적힌 head 와 같으면 다시 처리하지 않는다', () => {
+    const s = new Map<string, PrState>()
+    seedWatchedHeads([pr()], s, () => 'head-1')
+    expect(planCycle([pr()], s, {}, NOW, 5).review).toEqual([])
+  })
+
+  it('새 푸시가 있으면 처리한다', () => {
+    const s = new Map<string, PrState>()
+    seedWatchedHeads([pr({ headSha: 'head-2' })], s, () => 'head-1')
+    expect(planCycle([pr({ headSha: 'head-2' })], s, {}, NOW, 5).review).toHaveLength(1)
+  })
+
+  it('기록이 없으면 처리한다', () => {
+    const s = new Map<string, PrState>()
+    seedWatchedHeads([pr()], s, () => undefined)
+    expect(planCycle([pr()], s, {}, NOW, 5).review).toHaveLength(1)
+  })
+
+  it('메모리 상태가 이미 있으면 DB 로 덮지 않는다', () => {
+    const s = new Map<string, PrState>([
+      [prKey(pr()), { pushTimes: [1, 2], lastSeenHead: 'head-0' }],
+    ])
+    seedWatchedHeads([pr()], s, () => 'head-1')
+    expect(s.get(prKey(pr()))?.pushTimes).toEqual([1, 2])
   })
 })

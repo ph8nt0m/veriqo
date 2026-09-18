@@ -381,6 +381,8 @@ export const prState = sqliteTable(
     skippedActions: text('skipped_actions', { mode: 'json' }).$type<string[]>(),
     /** 액션을 전부 건너뛰나 (`skip post-merge actions` 를 이름 없이 썼다) */
     skipAllActions: integer('skip_all_actions', { mode: 'boolean' }).notNull().default(false),
+    /** 감시가 끝까지 처리한 head. 재시작해도 같은 head 를 다시 처리하지 않는다 */
+    watchedHeadSha: text('watched_head_sha'),
     updatedAt: integer('updated_at').notNull().$defaultFn(now),
   },
   (t) => [primaryKey({ columns: [t.repoId, t.prNumber] })],
