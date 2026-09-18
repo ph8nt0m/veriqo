@@ -2,7 +2,7 @@ import { type ChildProcess, spawn } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { trackChild } from './children.js'
+import { isShuttingDown, trackChild } from './children.js'
 import { type ProviderEvent, parseEventLine } from './events.js'
 
 /**
@@ -211,6 +211,10 @@ export function toolLockViolation(
 
 /** `claude` 를 실행하고 이벤트를 스트리밍한다. */
 export function runClaude(prompt: string, opts: ClaudeOptions): RunHandle {
+  // 종료가 시작된 뒤에 뜬 세션은 고아가 된다 — 리뷰 안의 줄에서 자리를 잡은
+  // 검증 호출이 그렇게 뜰 수 있다.
+  if (isShuttingDown())
+    throw new ProviderError('데몬 종료 중이라 새 세션을 띄우지 않는다', '', null)
   const args = buildArgs(prompt, opts)
   const child: ChildProcess = spawn(opts.executable ?? 'claude', args, {
     cwd: opts.cwd,

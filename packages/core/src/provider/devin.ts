@@ -3,7 +3,7 @@ import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { SECRET_ENV_NAME } from '../prompt/mask.js'
 import { Semaphore } from '../review/pool.js'
-import { trackChild } from './children.js'
+import { isShuttingDown, trackChild } from './children.js'
 import { sanitizeArg } from './claude.js'
 import type { ProviderEvent } from './events.js'
 
@@ -519,6 +519,17 @@ async function* iterate(
   if (hooks.isCancelled()) {
     release()
     return
+  }
+  /**
+   * **종료가 시작됐으면 새 세션을 띄우지 않는다.**
+   *
+   * 종료는 떠 있는 세션에 SIGINT 를 보낸다. 그 세션이 끝나며 비운 자리를 줄 서
+   * 있던 호출이 잡으면, 데몬이 막 내려가는 순간 새 세션이 떠서 고아가 된다 —
+   * 실측으로 재시작 한 번에 3개가 ppid 1 로 남았다.
+   */
+  if (isShuttingDown()) {
+    release()
+    throw new DevinError('데몬 종료 중이라 새 세션을 띄우지 않는다')
   }
 
   let child: ChildProcess
