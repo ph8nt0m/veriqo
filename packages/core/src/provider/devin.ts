@@ -84,6 +84,12 @@ export const DEVIN_TOOL_NOTE = [
   '마라. `edit` 가 거부되면 같은 배치의 다른 툴까지 함께 취소되어 리뷰가 통째로',
   '버려진다.',
   '',
+  '## 탐색 예산',
+  '',
+  '툴 호출은 **60번 안쪽**에서 끝내고 결론을 낸다. 변경과 직접 이어진 곳부터 본다.',
+  '다 확인하지 못한 부분은 지어내지 말고 그 finding 의 `confidence` 를 낮춰 적는다.',
+  '예산을 넘기면 세션이 잘려 **찾은 것까지 전부 버려진다.**',
+  '',
   '---',
   '',
 ].join('\n')
@@ -146,8 +152,15 @@ export type DevinOptions = {
   timeoutMs?: number
 }
 
-/** 실측 7.5분 × 여유. 넘으면 그 호출을 실패로 본다 */
-export const DEVIN_TIMEOUT_MS = 20 * 60 * 1000
+/**
+ * 한 호출의 상한. 넘으면 그 호출을 실패로 본다 — 매달림을 막는 것이 목적이다.
+ *
+ * 20분이었을 때 큰 PR(acme-chat#65)에서 차원 4개가 19.3~19.8분에 잘렸다.
+ * 넷 다 툴을 61~105번 부르며 **아직 탐색 중**이었고, 리뷰 전체가 실패해 PR 에
+ * failure 가 걸렸다. 작은 PR 에서도 최장 18.9분이었으므로 20분은 상한이 아니라
+ * 평균에 가까웠다. 탐색 예산 안내(`DEVIN_TOOL_NOTE`)와 함께 쓴다.
+ */
+export const DEVIN_TIMEOUT_MS = 40 * 60 * 1000
 
 export type DevinHandle = {
   events: AsyncIterableIterator<ProviderEvent>

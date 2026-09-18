@@ -306,6 +306,13 @@ describe('툴 안내', () => {
     expect(DEVIN_TOOL_NOTE).toMatch(/`edit` 는 \*\*차단/)
     expect(DEVIN_TOOL_NOTE).not.toMatch(/`exec`[^\n]*차단/)
   })
+
+  it('탐색 예산을 알린다 — 모르면 끝없이 뒤지다 잘린다', () => {
+    // 실측: 20분 상한에 차원 4개가 툴 61~105번을 부르며 탐색하다 잘렸다.
+    expect(DEVIN_TOOL_NOTE).toMatch(/툴 호출은 \*\*\d+번 안쪽/)
+    // 다 못 본 것을 지어내지 말고 확신을 낮추라고 해야 예산이 조작을 부르지 않는다.
+    expect(DEVIN_TOOL_NOTE).toContain('confidence')
+  })
 })
 
 describe('자식 프로세스 환경', () => {
