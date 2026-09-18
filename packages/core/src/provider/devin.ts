@@ -35,10 +35,57 @@ import type { ProviderEvent } from './events.js'
  * 것이 정확히 막아야 할 시나리오다.
  */
 
-/** 리뷰가 쓰는 툴. Devin 의 툴 이름은 소문자다 */
-export const DEVIN_READ_ONLY = {
-  permissions: { deny: ['edit', 'exec'], allow: ['read', 'grep', 'glob'] },
+/**
+ * Devin 리뷰 세션의 권한. Devin 의 툴 이름은 소문자다.
+ *
+ * **`exec` 를 허용한다 — ADR-0001 의 읽기 전용 하드 락을 이 경로에서 완화한
+ * 결정이다** (2026-09-18, 사용자 결정).
+ *
+ * 거부하면 세션이 죽었다. 모델은 `read`·`grep`·`exec` 를 **한 배치로 묶어**
+ * 부르는데, `exec` 하나가 거부되자 Devin 이 같은 배치의 `read`·`grep` 까지
+ * 취소하고 그 턴에서 세션을 끝냈다:
+ *
+ *     read_1  → "Tool call canceled because another tool call (exec_3) was rejected"
+ *     grep_2  → "Grep search interrupted"
+ *     exec_3  → "Permission denied for this tool."
+ *
+ * 234초를 쓰고 92자만 남았다. 프롬프트로 "부르지 마라"고 안내해도 모델은
+ * 여전히 불렀고(303초 · 86자), 툴을 목록에서 빼는 설정은 Devin 에 없다.
+ *
+ * ## 무엇을 포기했나
+ *
+ * 셸은 파일을 쓸 수 있으므로 `edit` 거부는 이제 **완전한 방어가 아니다.**
+ * 클론은 매 리뷰마다 `checkout --force` + `clean -fdx` 로 다시 세우므로
+ * 클론이 더러워지는 것은 다음 리뷰에서 지워진다. 그보다 무거운 것은 셸이
+ * **클론 밖**(`~/.config/veriqo/credentials.json`, App 개인키)을 읽을 수
+ * 있다는 것이고, 리뷰 대상 PR 은 공격자가 내용을 정할 수 있다.
+ *
+ * 실제 적용은 사용자 설정(`~/.config/devin/config.json`)이 한다. 이 상수는
+ * 그 설정의 정본이다 — 테스트가 이것을 본다.
+ */
+export const DEVIN_PERMISSIONS = {
+  permissions: { deny: ['edit'], allow: ['read', 'grep', 'glob', 'exec'] },
 } as const
+
+/**
+ * 프롬프트 앞에 붙이는 툴 안내.
+ *
+ * **`edit` 거부도 `exec` 와 같은 방식으로 배치를 죽일 수 있다.** 리뷰는 코드를
+ * 고치는 작업이 아니므로 모델이 `edit` 를 부를 일은 드물지만, 부르면 같은
+ * 사고가 난다. 그래서 막혀 있다는 사실을 미리 알린다.
+ */
+export const DEVIN_TOOL_NOTE = [
+  '## 쓸 수 있는 툴',
+  '',
+  '`read` · `grep` · `glob` · `exec` 를 쓸 수 있다.',
+  '',
+  '`edit` 는 **차단되어 있다.** 이 작업은 리뷰이지 수정이 아니다 — 파일을 고치지',
+  '마라. `edit` 가 거부되면 같은 배치의 다른 툴까지 함께 취소되어 리뷰가 통째로',
+  '버려진다.',
+  '',
+  '---',
+  '',
+].join('\n')
 
 export type DevinOptions = {
   /** 리뷰 대상 리포 */
@@ -219,7 +266,8 @@ async function* iterate(
     '--respect-workspace-trust',
     'false',
     '-p',
-    sanitizeArg(prompt),
+    // 툴 제약을 **앞에** 붙인다. 뒤에 두면 긴 프롬프트에 묻힌다.
+    sanitizeArg(DEVIN_TOOL_NOTE + prompt),
   ]
 
   const child = spawn(opts.executable ?? 'devin', args, {

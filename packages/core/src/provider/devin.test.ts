@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
-  DEVIN_READ_ONLY,
+  DEVIN_PERMISSIONS,
+  DEVIN_TOOL_NOTE,
   extractJson,
   normalizeOutput,
   normalizeSeverity,
@@ -134,9 +135,30 @@ describe('리포 설정 무력화', () => {
     await expect(stripRepoConfig(repo)).resolves.toBeUndefined()
   })
 
-  it('읽기 전용 정책이 쓰기 툴을 막는다', () => {
-    expect(DEVIN_READ_ONLY.permissions.deny).toContain('edit')
-    expect(DEVIN_READ_ONLY.permissions.deny).toContain('exec')
-    expect(DEVIN_READ_ONLY.permissions.allow).toEqual(['read', 'grep', 'glob'])
+  it('edit 는 막는다 — 리뷰는 수정이 아니다', () => {
+    expect(DEVIN_PERMISSIONS.permissions.deny).toContain('edit')
+    expect(DEVIN_PERMISSIONS.permissions.allow).not.toContain('edit')
+  })
+
+  it('exec 는 허용한다 — 거부가 배치 전체를 죽였다', () => {
+    /**
+     * 모델이 `read`·`grep`·`exec` 를 한 배치로 부르는데, `exec` 거부가 같은
+     * 배치의 `read`·`grep` 까지 취소하고 세션을 끝냈다 (234초 · 92자).
+     * ADR-0001 의 하드 락을 이 경로에서 완화한 사용자 결정이다.
+     */
+    expect(DEVIN_PERMISSIONS.permissions.allow).toContain('exec')
+    expect(DEVIN_PERMISSIONS.permissions.deny).not.toContain('exec')
+  })
+})
+
+describe('툴 안내', () => {
+  it('권한과 안내가 어긋나지 않는다', () => {
+    // 안내가 "exec 는 차단됐다"고 말하는데 실제로 열려 있으면, 모델이 쓸 수
+    // 있는 툴을 스스로 피해 리뷰가 얕아진다. 반대면 거부로 배치가 죽는다.
+    for (const t of DEVIN_PERMISSIONS.permissions.allow) {
+      expect(DEVIN_TOOL_NOTE, t).toContain(`\`${t}\``)
+    }
+    expect(DEVIN_TOOL_NOTE).toMatch(/`edit` 는 \*\*차단/)
+    expect(DEVIN_TOOL_NOTE).not.toMatch(/`exec`[^\n]*차단/)
   })
 })

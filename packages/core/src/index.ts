@@ -154,8 +154,9 @@ export {
   type RetryCategory,
 } from './provider/events.js'
 export {
-  DEVIN_READ_ONLY,
+  DEVIN_PERMISSIONS,
   DEVIN_TIMEOUT_MS,
+  DEVIN_TOOL_NOTE,
   DevinError,
   type DevinOptions,
   extractJson,
