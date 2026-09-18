@@ -243,6 +243,39 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
     let carriedFindings: Finding[] = []
     let wasIncremental = false
 
+    /**
+     * pre-merge 체크 (ADR-0017) — **리뷰와 동시에 띄운다.**
+     *
+     * 예전에는 리뷰가 끝난 뒤에 돌렸다 (리뷰가 실패하면 체크에 돈을 쓸 이유가 없다).
+     * 무료 모델(SWE-2)로 옮긴 뒤로는 그 이유가 사라졌고, 체크는 리뷰 결과를 쓰지
+     * 않는 별개의 판정이라 순서가 필요 없다 — 뒤에 두면 PR 마다 약 3분이 늘었다.
+     * 결과는 리뷰가 끝난 뒤 워크스루에 함께 싣는다.
+     */
+    const preMerge = preMergeFrom(config.config)
+    const checksRun =
+      flags.noChecks === true || Object.keys(preMerge).length === 0
+        ? undefined
+        : runPreMergeChecks({
+            cwd: root,
+            config: preMerge,
+            pr: {
+              title: meta.title,
+              description: meta.body,
+              linkedIssues: meta.linkedIssues,
+              files: diffForChecks,
+            },
+            // `allow_build` 는 신뢰 목록을 요구한다 (ADR-0010). 여기서 판단해
+            // 넘긴다 — 체크 실행기가 저장소를 알 이유가 없다.
+            trusted: isTrusted(db, repoId),
+            ...(flags.model !== undefined ? { model: flags.model } : {}),
+            ...(flags.effort !== undefined ? { effort: flags.effort } : {}),
+            onProgress: (l: string) => io.stderr(l),
+          }).catch((e: unknown) => {
+            // 리뷰가 먼저 실패해 이 결과를 아무도 기다리지 않을 수 있다 — 새지 않게 받는다.
+            io.stderr(`pre-merge 체크를 돌리지 못했다: ${asMessage(e)}`)
+            return undefined
+          })
+
     const result = await runReview(db, {
       cwd: root,
       repoId,
@@ -427,34 +460,14 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
       onLog: (l) => io.stderr(l),
     })
 
-    // pre-merge 체크 (ADR-0017). **리뷰 뒤에 돌린다** — 리뷰가 실패하면 체크에
-    // 돈을 쓸 이유가 없고, 체크 결과는 워크스루에 함께 실린다.
+    // 리뷰와 동시에 띄운 체크의 결과를 받는다.
     let checks: CheckResult[] = []
-    if (flags.noChecks !== true) {
-      const preMerge = preMergeFrom(config.config)
-      const hasAny = Object.keys(preMerge).length > 0
-      if (hasAny) {
-        const run = await runPreMergeChecks({
-          cwd: root,
-          config: preMerge,
-          pr: {
-            title: meta.title,
-            description: meta.body,
-            linkedIssues: meta.linkedIssues,
-            files: diffForChecks,
-          },
-          // `allow_build` 는 신뢰 목록을 요구한다 (ADR-0010). 여기서 판단해
-          // 넘긴다 — 체크 실행기가 저장소를 알 이유가 없다.
-          trusted: isTrusted(db, repoId),
-          ...(flags.model !== undefined ? { model: flags.model } : {}),
-          ...(flags.effort !== undefined ? { effort: flags.effort } : {}),
-          onProgress: (l: string) => io.stderr(l),
-        })
-        checks = run.results
-        // **설정 오류를 조용히 넘기지 않는다.** 돌지 않은 체크가 있으면 말한다.
-        for (const issue of run.configIssues) io.stderr(`체크 설정: ${issue}`)
-        if (checks.length > 0) io.stderr(`pre-merge 체크: ${summarize(checks)}`)
-      }
+    const run = await checksRun
+    if (run !== undefined) {
+      checks = run.results
+      // **설정 오류를 조용히 넘기지 않는다.** 돌지 않은 체크가 있으면 말한다.
+      for (const issue of run.configIssues) io.stderr(`체크 설정: ${issue}`)
+      if (checks.length > 0) io.stderr(`pre-merge 체크: ${summarize(checks)}`)
     }
 
     // 워크스루 → 인라인 → 상태 체크 순으로 올린다. 상태 체크를 마지막에 두는
