@@ -161,6 +161,8 @@ async function main(argv: string[]): Promise<number> {
     'learnings',
     'security',
     'tools',
+    'status',
+    'cancel',
   ]
   if (!KNOWN.includes(command)) {
     process.stderr.write(`알 수 없는 커맨드: ${command}\n\n${USAGE}`)
