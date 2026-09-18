@@ -115,6 +115,7 @@ export function devinOutputNote(jsonSchema: unknown): string {
     '- 필드 이름을 스키마와 똑같이 쓴다. 비슷한 이름(`line`, `lines`, `description`)으로 바꾸면 버려진다.',
     '- 스키마에 없는 필드를 넣지 마라.',
     '- `enum` 이 있는 필드는 그 값 중 하나만 쓴다. `high`·`medium`·`low` 같은 다른 어휘를 쓰지 마라.',
+    '- 문자열 안의 역슬래시는 JSON 규칙대로 두 번 쓴다. 정규식 `\\s` 는 `"\\\\s"` 다.',
     '',
     '```json',
     JSON.stringify(jsonSchema, null, 2),
@@ -176,17 +177,24 @@ export async function stripRepoConfig(cwd: string): Promise<void> {
 /**
  * 출력에서 JSON 을 뽑는다.
  *
- * 모델이 앞뒤에 설명을 붙인다. 펜스(```json)가 있으면 그 안을, 없으면 첫
- * 배열/객체를 찾는다.
+ * 모델이 앞뒤에 설명을 붙인다. 펜스가 있으면 그 안을, 없으면 첫 배열/객체를
+ * 찾는다.
+ *
+ * **펜스는 뒤에서부터 본다.** stdout 에는 중간 턴의 메시지도 섞여 나오고
+ * (실측: "Now let me check…" 뒤에 최종 답), 중간 메시지가 ```js 같은 코드
+ * 블록을 담을 수 있다. 최종 답은 마지막에 온다.
  *
  * **못 찾으면 undefined 다.** 지어내거나 빈 배열로 만들지 않는다 — 빈 결과는
  * "결함 없음"으로 읽히고, 그것이 모델이 답을 안 준 것과 같아지면 조용한 통과가
  * 된다.
  */
 export function extractJson(text: string): unknown {
-  const fenced = /```(?:json)?\s*\n([\s\S]*?)```/.exec(text)
-  const candidates: string[] = []
-  if (fenced?.[1] !== undefined) candidates.push(fenced[1])
+  // 여는 펜스의 언어 태그까지 먹어야 여닫이가 어긋나지 않는다.
+  const fenced = [...text.matchAll(/```[\w-]*[ \t]*\n([\s\S]*?)```/g)]
+    .map((m) => m[1])
+    .filter((c): c is string => c !== undefined)
+    .reverse()
+  const candidates: string[] = [...fenced]
 
   // 펜스가 없거나 그 안이 JSON 이 아닐 수 있다. 원문에서도 찾는다.
   const start = text.search(/[[{]/)
@@ -199,21 +207,58 @@ export function extractJson(text: string): unknown {
   return undefined
 }
 
-/** 뒤에 붙은 잡소리를 잘라 가며 파싱해 본다 */
+/**
+ * JSON 이 허용하지 않는 이스케이프의 역슬래시를 글자 그대로 읽는다.
+ *
+ * 실측으로 SWE-2 가 문자열 안에 정규식 `/^\s*#/` 를 역슬래시 하나로 썼다 —
+ * 같은 문자열의 다른 곳에서는 `\\s` 로 제대로 썼는데. `\s` 는 JSON 이스케이프가
+ * 아니라서 **finding 전체가** 파싱에 실패했고, 한 차원의 실패가 리뷰 전체를
+ * 실패시켰다.
+ *
+ * **모델이 쓴 글자를 바꾸지 않는다.** `\s` 를 `\\s` 로 두 번 쓰면 파싱 결과가
+ * 모델이 적은 두 글자 `\s` 그대로다. 유효한 이스케이프(`\"`·`\\`·`\n`·
+ * `é` …)는 건드리지 않는다.
+ */
+export function repairEscapes(s: string): string {
+  let out = ''
+  for (let i = 0; i < s.length; i++) {
+    const ch = s.charAt(i)
+    if (ch !== '\\') {
+      out += ch
+      continue
+    }
+    const next = s.charAt(i + 1)
+    if (next !== '' && '"\\/bfnrt'.includes(next)) {
+      out += ch + next
+      i++
+      continue
+    }
+    if (next === 'u' && /^[0-9a-fA-F]{4}$/.test(s.slice(i + 2, i + 6))) {
+      out += s.slice(i, i + 6)
+      i += 5
+      continue
+    }
+    out += '\\\\'
+  }
+  return out
+}
+
+/** 뒤에 붙은 잡소리를 잘라 가며, 그다음 잘못된 이스케이프를 고쳐 가며 파싱해 본다 */
 function tryParse(s: string): unknown {
   const trimmed = s.trim()
-  try {
-    return JSON.parse(trimmed)
-  } catch {
-    // 닫는 괄호까지만 잘라 본다 — 뒤에 설명이 붙은 경우다.
-    const last = Math.max(trimmed.lastIndexOf(']'), trimmed.lastIndexOf('}'))
-    if (last <= 0) return undefined
-    try {
-      return JSON.parse(trimmed.slice(0, last + 1))
-    } catch {
-      return undefined
+  // 닫는 괄호까지만 잘라 본다 — 뒤에 설명이 붙은 경우다.
+  const last = Math.max(trimmed.lastIndexOf(']'), trimmed.lastIndexOf('}'))
+  const shapes = last > 0 ? [trimmed, trimmed.slice(0, last + 1)] : [trimmed]
+  for (const shape of shapes) {
+    for (const t of [shape, repairEscapes(shape)]) {
+      try {
+        return JSON.parse(t)
+      } catch {
+        // 다음 모양
+      }
     }
   }
+  return undefined
 }
 
 /**

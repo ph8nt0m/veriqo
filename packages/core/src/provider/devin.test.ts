@@ -11,6 +11,7 @@ import {
   normalizeOutput,
   normalizeSeverity,
   parseLineRange,
+  repairEscapes,
   runDevin,
   stripRepoConfig,
 } from './devin.js'
@@ -54,6 +55,61 @@ describe('출력에서 JSON 뽑기', () => {
 
   it('깨진 JSON 도 undefined 다', () => {
     expect(extractJson('```json\n[{"file": \n```')).toBeUndefined()
+  })
+
+  it('정규식을 역슬래시 하나로 써도 읽는다 — 실측으로 리뷰 전체가 실패했다', () => {
+    // 실측 SWE-2 출력의 모양. 같은 문자열에서 `\\s` 는 제대로, `\s` 는 틀리게 썼다.
+    const out = [
+      "Now let me check the sibling check.I've reviewed the changed code. Key findings:",
+      '',
+      '- The `uses:` regex is unanchored.',
+      '',
+      '```json',
+      '{"findings":[{"agentPrompt":"정규식을 `^\\\\s*uses:` 로 앵커하고 주석 줄(`/^\\s*#/`)은 건너뛰어라"}]}',
+      '```',
+    ].join('\n')
+    expect(extractJson(out)).toEqual({
+      findings: [
+        { agentPrompt: '정규식을 `^\\s*uses:` 로 앵커하고 주석 줄(`/^\\s*#/`)은 건너뛰어라' },
+      ],
+    })
+  })
+
+  it('마지막 펜스가 최종 답이다 — 중간 메시지의 코드 블록을 집지 않는다', () => {
+    // 중간 턴에서 package.json 을 인용하면 그것도 **유효한 JSON** 이다.
+    const out = [
+      '먼저 코드를 본다.',
+      '```js',
+      'const xs = [1, 2]',
+      '```',
+      'package.json 은 이렇다:',
+      '```json',
+      '{"name":"@acme/x","version":"2.3.0"}',
+      '```',
+      '최종 답:',
+      '```json',
+      '{"findings":[{"file":"a.ts"}]}',
+      '```',
+    ].join('\n')
+    expect(extractJson(out)).toEqual({ findings: [{ file: 'a.ts' }] })
+  })
+})
+
+describe('이스케이프 수선', () => {
+  it('유효한 이스케이프는 건드리지 않는다', () => {
+    // `é` 는 일반 문자열로 붙인다 — 포매터가 raw 템플릿 안의 것을 글자로 바꾼다.
+    const valid = `${String.raw`"a\"b\\s\n\t\/`}\\u00e9"`
+    expect(repairEscapes(valid)).toBe(valid)
+  })
+
+  it('잘못된 이스케이프는 모델이 쓴 글자 그대로 읽힌다', () => {
+    expect(JSON.parse(repairEscapes(String.raw`"\s\d\."`))).toBe(String.raw`\s\d\.`)
+    // `\u` 뒤가 16진 4자리가 아니면 유니코드 이스케이프가 아니다.
+    expect(JSON.parse(repairEscapes(String.raw`"\uZZ"`))).toBe(String.raw`\uZZ`)
+  })
+
+  it('끝에 걸린 역슬래시도 견딘다', () => {
+    expect(() => repairEscapes('abc\\')).not.toThrow()
   })
 })
 
