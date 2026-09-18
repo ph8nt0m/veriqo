@@ -109,3 +109,50 @@ describe('claude 를 직접 부르는 곳', () => {
     expect(offenders).toEqual([])
   })
 })
+
+describe('리뷰를 부르는 곳', () => {
+  /**
+   * 데몬의 `/api/review` 가 `provider` 를 넘기지 않아, CLI 가 위임한 리뷰가
+   * 기본값 `claude` 로 돌았다 — 리뷰를 SWE-2 로 옮긴 뒤에도 Claude 한도를 썼다.
+   * `runReview` 를 부르는 곳은 **전부** 프로바이더를 정해야 한다.
+   */
+  it('runReview 호출은 provider 를 넘긴다', () => {
+    const packages = join(__dirname, '..', '..', '..')
+    const offenders: string[] = []
+    const walk = (d: string): void => {
+      for (const name of readdirSync(d)) {
+        if (name === 'node_modules' || name === 'dist') continue
+        const p = join(d, name)
+        if (statSync(p).isDirectory()) {
+          walk(p)
+          continue
+        }
+        if (!/\.tsx?$/.test(name) || /\.test\.tsx?$/.test(name)) continue
+        const text = readFileSync(p, 'utf8')
+        // 코어의 `runReview(db, req)` 호출만 본다 — 대시보드의 API 메서드는 이름만 같다.
+        for (const m of text.matchAll(/\brunReview\((?=db\b)/g)) {
+          // 정의(`function runReview(db: …`)는 호출이 아니다.
+          if (/function\s+$/.test(text.slice(Math.max(0, m.index - 12), m.index))) continue
+          // 여는 괄호부터 짝이 맞는 닫는 괄호까지가 인자다.
+          let depth = 0
+          let end = m.index + 'runReview'.length
+          for (; end < text.length; end++) {
+            if (text[end] === '(') depth++
+            else if (text[end] === ')' && --depth === 0) break
+          }
+          const args = text.slice(m.index, end)
+          if (!/\bprovider\b/.test(args)) offenders.push(relative(packages, p))
+        }
+      }
+    }
+    for (const pkg of readdirSync(packages)) {
+      const src = join(packages, pkg, 'src')
+      try {
+        if (statSync(src).isDirectory()) walk(src)
+      } catch {
+        // src 가 없는 패키지
+      }
+    }
+    expect(offenders).toEqual([])
+  })
+})

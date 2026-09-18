@@ -16,6 +16,7 @@ import {
   mergeReadiness,
   type ProgressEvent,
   patchId,
+  providerFromEnv,
   type ReviewRequest,
   repoIdentity,
   repoRoot,
@@ -311,6 +312,8 @@ export type ReviewRequestBody = {
   effort?: ReviewRequest['effort']
   concurrency?: number
   gate?: ReviewRequest['gate']
+  /** 여섯 관점을 한 세션에서 본다 */
+  combined?: boolean
 }
 
 /** 진행 중 리뷰의 SSE 구독자 */
@@ -1417,6 +1420,12 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
         cwd: root,
         repoId,
         config: config.config,
+        /**
+         * **설정된 프로바이더로 돈다.** 이것이 빠져 있어서 CLI 가 위임한 리뷰가
+         * 기본값인 `claude` 로 돌았다 — 리뷰를 SWE-2 로 옮긴 뒤에도 Claude 한도를 썼다.
+         */
+        provider: providerFromEnv(process.env),
+        ...(body.combined === true ? { combined: true } : {}),
         ...(body.scope !== undefined ? { scope: body.scope } : {}),
         ...(body.dimensions !== undefined ? { dimensions: body.dimensions } : {}),
         ...(body.force === true ? { force: true } : {}),
