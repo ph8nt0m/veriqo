@@ -40,6 +40,7 @@ import {
 import {
   activeFindings,
   buildIndex,
+  cancelRunningByTrigger,
   closeDb,
   deleteLearning,
   dismissFinding,
@@ -507,6 +508,18 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
 
   // 감시 루프. `poll` 이 없으면 띄우지 않는다 — API 는 그대로 동작하고
   // 설정은 저장된다.
+  //
+  // **감시를 켜기 전에 이전 프로세스의 잔해를 치운다.** 데몬은 하나만 돌고
+  // `watch` 리뷰는 데몬 안에서만 돌므로, 지금 `running` 인 `watch` 행은 전부
+  // 죽은 프로세스의 것이다. 두면 그 PR 의 재리뷰가 몇 시간 막힌다.
+  if (opts.poll !== undefined) {
+    const stranded = cancelRunningByTrigger(
+      db,
+      'watch',
+      '이전 데몬 프로세스가 끝나며 미완료로 남았다 — 다시 리뷰한다',
+    )
+    if (stranded > 0) log(`이전 데몬이 남긴 미완료 리뷰 ${stranded}건을 취소로 정리했다`)
+  }
   const watcher =
     opts.poll === undefined ? undefined : startWatcher({ db, poll: opts.poll, onLog: log })
 

@@ -146,6 +146,30 @@ export function cancelStaleRunning(db: Db, olderThanSeconds: number): number {
   return res.changes
 }
 
+/**
+ * 한 트리거의 `running` 행을 **나이와 상관없이** 취소로 바꾼다.
+ *
+ * 데몬이 시작할 때 쓴다. 데몬은 하나만 돌고 `watch` 리뷰는 데몬 안에서만
+ * 돌므로, 시작 시점에 `running` 인 `watch` 행은 **이전 프로세스가 남긴 것**이다.
+ * 나이로 기다리면(`cancelStaleRunning`) 그 PR 의 재리뷰가 몇 시간 막힌다.
+ */
+export function cancelRunningByTrigger(
+  db: Db,
+  trigger: TriggerKind,
+  detail: string,
+): number {
+  const res = db
+    .update(reviews)
+    .set({
+      status: 'cancelled',
+      statusDetail: detail,
+      finishedAt: Math.floor(Date.now() / 1000),
+    })
+    .where(and(eq(reviews.status, 'running'), eq(reviews.trigger, trigger)))
+    .run()
+  return res.changes
+}
+
 /** id 로 리뷰 행을 찾는다. 대시보드 상세 화면이 쓴다 */
 export function findReviewById(db: Db, id: number): ReviewRow | undefined {
   return db.select().from(reviews).where(eq(reviews.id, id)).get()

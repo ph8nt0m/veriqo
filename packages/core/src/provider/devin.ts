@@ -2,6 +2,7 @@ import { type ChildProcess, spawn } from 'node:child_process'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { SECRET_ENV_NAME } from '../prompt/mask.js'
+import { trackChild } from './children.js'
 import { sanitizeArg } from './claude.js'
 import type { ProviderEvent } from './events.js'
 
@@ -445,6 +446,10 @@ async function* iterate(
     detached: true,
   })
   hooks.setChild(child)
+  // 부모가 죽어도 이 그룹은 살아남는다. 종료할 때 끊을 수 있게 적어 둔다.
+  const untrack = trackChild(child.pid)
+  child.once('exit', untrack)
+  child.once('error', untrack)
 
   let stdout = ''
   let stderr = ''

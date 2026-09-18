@@ -69,6 +69,7 @@ export {
 } from './repos.js'
 export {
   activeFindings,
+  cancelRunningByTrigger,
   cancelStaleRunning,
   deleteReview,
   dismissFinding,

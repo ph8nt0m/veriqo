@@ -3,8 +3,11 @@ import { join } from 'node:path'
 import {
   appCredentialsFrom,
   applyCredentials,
+  beginShutdown,
+  interruptAllChildren,
   loadCredentialsFile,
   providerFromEnv,
+  waitForChildren,
 } from '@veriqo/core'
 import { baseUrl, configDir, type DaemonInfo, discoverDaemon, startDaemon } from '@veriqo/daemon'
 import { orgWatchCommand } from './org-watch-command.js'
@@ -200,9 +203,25 @@ export async function daemonCommand(flags: DaemonFlags, io: CommandIo): Promise<
   }
   io.stdout('조직 감시는 대시보드에서 켠다 — 별도 프로세스를 띄우지 않아도 된다.')
 
-  // 종료 신호에 기록을 지운다. 안 지우면 CLI 가 죽은 데몬에 붙으려 한다.
+  /**
+   * 종료 신호에 **모델 세션부터 끊고** 기록을 지운다.
+   *
+   * 세션은 자기 프로세스 그룹으로 떠서 데몬이 죽어도 살아남는다. 실측으로
+   * 재시작 뒤 Devin 세션 4개가 ppid 1 로 남아 클론 안에서 계속 돌았고, 그
+   * 리뷰 행이 `running` 으로 남아 재리뷰를 막았다.
+   *
+   * 끊긴 리뷰가 스스로 `cancelled` 를 기록할 시간을 준 뒤에 DB 를 닫는다.
+   * 안 지우면 CLI 가 죽은 데몬에 붙으려 한다.
+   */
   const stop = (): void => {
-    void handle.close().then(() => process.exit(0))
+    beginShutdown()
+    const sent = interruptAllChildren()
+    if (sent > 0) io.stderr(`종료: 모델 세션 ${sent}개에 SIGINT — 정리를 기다린다`)
+    void waitForChildren(10_000)
+      // 세션이 끝난 뒤 리뷰가 취소를 기록하는 데 쓰는 짧은 여유
+      .then(() => new Promise((r) => setTimeout(r, sent > 0 ? 1500 : 0)))
+      .then(() => handle.close())
+      .then(() => process.exit(0))
   }
   process.once('SIGINT', stop)
   process.once('SIGTERM', stop)

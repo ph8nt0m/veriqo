@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { activeFindings, type Db, openDb } from '@veriqo/store'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { git } from '../git/run.js'
-import { ReviewError, runReview } from './run.js'
+import { ReviewError, runReview, STALE_RUNNING_SECONDS } from './run.js'
 import type { CandidateFinding } from './schema.js'
 
 /**
@@ -613,7 +613,8 @@ describe('리뷰 파이프라인', () => {
     const cwd = await repoWithChange()
     // 크래시한 프로세스가 남긴 오래된 running 행을 만든다.
     const first = await run(exe, cwd)
-    const old = Math.floor(Date.now() / 1000) - 7200
+    // 상한을 기준으로 잡는다 — 상한이 바뀌어도 "오래된" 의 뜻이 유지된다.
+    const old = Math.floor(Date.now() / 1000) - STALE_RUNNING_SECONDS - 60
     db.$client
       .prepare("update reviews set status='running', started_at=? where id=?")
       .run(old, first.reviewId)

@@ -40,6 +40,7 @@ import {
   maskDeep,
   maskFileDiffs,
 } from '../prompt/mask.js'
+import { isShuttingDown } from '../provider/children.js'
 import { REVIEW_TOOL_POLICY, runClaude } from '../provider/claude.js'
 import { runDevin } from '../provider/devin.js'
 import { didNoWork, isRateLimitBlocking, type ProviderEvent } from '../provider/events.js'
@@ -84,7 +85,12 @@ export const DEFAULT_CONCURRENCY = 6
  * 이 시간보다 오래 `running` 인 행은 죽은 프로세스가 남긴 것으로 본다.
  * 큰 diff 의 6차원 리뷰가 수 분대이므로 넉넉히 잡는다 (ADR-0014).
  */
-export const STALE_RUNNING_SECONDS = 60 * 60
+/*
+ * Devin 은 한 호출이 최대 40분이고 차원과 검증 두 단계라 한 리뷰가 60분을
+ * 넘을 수 있다. 60분이면 **살아 있는 리뷰**를 낡았다고 보고 취소하거나 중복
+ * 실행을 허용한다. 프로세스가 죽어 남은 행은 데몬 시작·종료 때 따로 치운다.
+ */
+export const STALE_RUNNING_SECONDS = 2 * 60 * 60
 
 /**
  * 리뷰 기본 모델·effort (ADR-0014).
@@ -1184,8 +1190,17 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
        * 깨졌다"로 보이고, 승인 로직의 `hold('rate_limited')` 분기는 한 번도
        * 닿지 않았다.
        */
-      status: e instanceof ReviewError && e.code === 'rate-limited' ? 'rate_limited' : 'error',
-      statusDetail: e instanceof Error ? e.message : String(e),
+      // **데몬 종료로 끊긴 것은 실패가 아니다.** 다음 실행이 다시 리뷰한다.
+      status: isShuttingDown()
+        ? 'cancelled'
+        : e instanceof ReviewError && e.code === 'rate-limited'
+          ? 'rate_limited'
+          : 'error',
+      statusDetail: isShuttingDown()
+        ? '데몬 종료로 중단 — 다음 실행이 다시 리뷰한다'
+        : e instanceof Error
+          ? e.message
+          : String(e),
       costUsdMicros: Math.round(usage.costUsd * 1_000_000),
       inputTokens: usage.inputTokens,
       outputTokens: usage.outputTokens,

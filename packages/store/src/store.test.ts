@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { appliedMigrations, closeDb, type Db, openDb, SCHEMA_VERSION } from './db.js'
 import {
   activeFindings,
+  cancelRunningByTrigger,
   cancelStaleRunning,
   dismissFinding,
   findingCounts,
@@ -359,6 +360,19 @@ describe('리뷰 생애주기', () => {
 
     expect(cancelStaleRunning(db, 3600)).toBe(1)
     expect(db.select().from(reviews).get()?.status).toBe('cancelled')
+  })
+
+  it('데몬이 시작할 때 이전 데몬의 watch 리뷰를 나이와 상관없이 치운다', () => {
+    // 방금 시작한 것처럼 보여도 이전 프로세스의 것이다 — 나이로 기다리면
+    // 그 PR 의 재리뷰가 몇 시간 막힌다.
+    const watch = startReview(db, review({ trigger: 'watch' })).review
+    const cli = startReview(db, review({ reviewKey: 'k-cli', patchId: 'p-cli' })).review
+
+    expect(cancelRunningByTrigger(db, 'watch', '이전 데몬')).toBe(1)
+    const status = (id: number) => db.select().from(reviews).where(eq(reviews.id, id)).get()?.status
+    expect(status(watch.id)).toBe('cancelled')
+    // 사용자가 터미널에서 돌리는 리뷰는 건드리지 않는다.
+    expect(status(cli.id)).toBe('running')
   })
 
   it('최근 것부터 나열한다', () => {

@@ -135,6 +135,14 @@ export {
   SECRET_ENV_NAME,
 } from './prompt/mask.js'
 export {
+  beginShutdown,
+  interruptAllChildren,
+  isShuttingDown,
+  liveChildCount,
+  trackChild,
+  waitForChildren,
+} from './provider/children.js'
+export {
   BUILD_CHECK_TOOL_POLICY,
   buildArgs,
   type ClaudeOptions,

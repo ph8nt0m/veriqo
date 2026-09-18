@@ -31,6 +31,7 @@ import {
   gatherSuggestions,
   ghLinkLookups,
   headSha,
+  isShuttingDown,
   labelRulesFrom,
   maskCredentials,
   type ProgressEvent,
@@ -658,6 +659,17 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
     )
     return 0
   } catch (e) {
+    /**
+     * **데몬 종료로 끊긴 리뷰는 PR 에 아무것도 올리지 않는다.**
+     *
+     * 종료할 때 모델 세션을 끊으므로 진행 중인 리뷰는 실패로 끝난다. 그것을
+     * `failure` 로 올리면 재시작 한 번이 열린 PR 전부를 막는다 — 코드에는 아무
+     * 문제가 없는데. `pending` 을 그대로 두면 다음 실행이 다시 리뷰해 덮어쓴다.
+     */
+    if (isShuttingDown()) {
+      io.stderr(`데몬 종료로 중단 — 다음 실행이 다시 리뷰한다 (${asMessage(e).slice(0, 120)})`)
+      return 1
+    }
     /**
      * **대기 상태를 남기고 죽지 않는다.**
      *

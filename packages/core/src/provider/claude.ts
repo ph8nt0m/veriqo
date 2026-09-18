@@ -2,6 +2,7 @@ import { type ChildProcess, spawn } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { trackChild } from './children.js'
 import { type ProviderEvent, parseEventLine } from './events.js'
 
 /**
@@ -224,6 +225,10 @@ export function runClaude(prompt: string, opts: ClaudeOptions): RunHandle {
     // readline 이 EOF 를 받지 못해 취소가 영구 대기한다.
     detached: true,
   })
+  // 부모가 죽어도 이 그룹은 살아남는다. 종료할 때 끊을 수 있게 적어 둔다.
+  const untrack = trackChild(child.pid)
+  child.once('exit', untrack)
+  child.once('error', untrack)
 
   let stderr = ''
   child.stderr?.setEncoding('utf8')
