@@ -13,6 +13,7 @@ import {
   parseLineRange,
   repairEscapes,
   runDevin,
+  scrubEnv,
   stripRepoConfig,
 } from './devin.js'
 
@@ -97,7 +98,7 @@ describe('출력에서 JSON 뽑기', () => {
 
 describe('이스케이프 수선', () => {
   it('유효한 이스케이프는 건드리지 않는다', () => {
-    // `é` 는 일반 문자열로 붙인다 — 포매터가 raw 템플릿 안의 것을 글자로 바꾼다.
+    // 유니코드 이스케이프는 일반 문자열로 붙인다 — raw 템플릿에 쓰면 편집 과정에서 글자로 풀린다.
     const valid = `${String.raw`"a\"b\\s\n\t\/`}\\u00e9"`
     expect(repairEscapes(valid)).toBe(valid)
   })
@@ -304,5 +305,56 @@ describe('툴 안내', () => {
     }
     expect(DEVIN_TOOL_NOTE).toMatch(/`edit` 는 \*\*차단/)
     expect(DEVIN_TOOL_NOTE).not.toMatch(/`exec`[^\n]*차단/)
+  })
+})
+
+describe('자식 프로세스 환경', () => {
+  /**
+   * `exec` 를 허용했으므로 모델은 `env` 한 줄로 환경 변수를 전부 본다.
+   * `applyCredentials` 가 웹훅 시크릿과 OpenRouter 키를 `process.env` 에 올려
+   * 두므로, 그대로 물려주면 PR 의 프롬프트 인젝션이 그것을 게시할 수 있다.
+   */
+  it('자격증명을 뺀다', () => {
+    const env = scrubEnv({
+      VERIQO_WEBHOOK_SECRET: 's',
+      VERIQO_OPENROUTER_API_KEY: 'k',
+      VERIQO_APP_PRIVATE_KEY: '/path/key.pem',
+      GH_TOKEN: 't',
+      CLAUDE_CODE_MESSAGING_TOKEN: 'm',
+      NPM_TOKEN: 'n',
+      PATH: '/usr/bin',
+      HOME: '/Users/x',
+      LANG: 'ko_KR.UTF-8',
+    })
+    expect(env).toEqual({ PATH: '/usr/bin', HOME: '/Users/x', LANG: 'ko_KR.UTF-8' })
+  })
+
+  it('실제로 띄운 devin 이 비밀을 보지 못한다', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'veriqo-fake-devin-'))
+    const exe = join(dir, 'devin')
+    const envOut = join(dir, 'env.txt')
+    // 모델이 `exec env` 를 부른 것과 같다.
+    await writeFile(
+      exe,
+      ['#!/bin/sh', `env > '${envOut}'`, `echo '{"findings":[]}'`, ''].join('\n'),
+    )
+    await chmod(exe, 0o755)
+
+    const secret = 'q7Zr2mVx9KpL4tWn8sYb'
+    const before = process.env.VERIQO_WEBHOOK_SECRET
+    process.env.VERIQO_WEBHOOK_SECRET = secret
+    try {
+      const h = runDevin('리뷰하라', { cwd: dir, model: 'm', executable: exe })
+      for await (const _ of h.events) {
+        // 소진만 한다
+      }
+    } finally {
+      if (before === undefined) delete process.env.VERIQO_WEBHOOK_SECRET
+      else process.env.VERIQO_WEBHOOK_SECRET = before
+    }
+    const seen = await readFile(envOut, 'utf8')
+    expect(seen).not.toContain(secret)
+    // 빈 환경으로 띄운 것이 아니다 — PATH 는 있어야 devin 이 돈다.
+    expect(seen).toMatch(/^PATH=/m)
   })
 })

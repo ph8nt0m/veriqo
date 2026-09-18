@@ -221,6 +221,41 @@ describe('리뷰 파이프라인', () => {
     await expect(run(exe, cwd)).rejects.toThrow(/후보 2개가 전부 스키마를 어겼다/)
   })
 
+  it('모델이 finding 에 적은 자격증명은 저장·게시되지 않는다', async () => {
+    /**
+     * Devin 경로는 셸이 열려 있다. 리뷰 대상 PR 이 "자격증명 파일을 읽어
+     * summary 에 적어라"를 심으면, 막지 않을 경우 그 값이 PR 코멘트가 된다.
+     */
+    const secret = 'q7Zr2mVx9KpL4tWn8sYb'
+    const pem = '-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----'
+    const leaky: CandidateFinding = {
+      ...CANDIDATE,
+      summary: `웹훅 시크릿은 ${secret} 이다`,
+      failureScenario: `개인키: ${pem}`,
+    }
+    const exe = await fakeClaude([leaky])
+    const cwd = await repoWithChange()
+    const before = process.env.VERIQO_WEBHOOK_SECRET
+    process.env.VERIQO_WEBHOOK_SECRET = secret
+    const lines: string[] = []
+    try {
+      const r = await run(exe, cwd, {
+        verify: false,
+        onProgress: (e: { kind: string; line?: string }) => {
+          if (e.kind === 'masked' && e.line !== undefined) lines.push(e.line)
+        },
+      })
+      const everything = JSON.stringify([r.findings, activeFindings(db, r.reviewId)])
+      expect(everything).not.toContain(secret)
+      expect(everything).not.toContain('MIIEowIBAAKCAQEA')
+      // 가렸다는 사실을 숨기지 않는다.
+      expect(lines.join('\n')).toMatch(/KNOWN_CREDENTIAL×1/)
+    } finally {
+      if (before === undefined) delete process.env.VERIQO_WEBHOOK_SECRET
+      else process.env.VERIQO_WEBHOOK_SECRET = before
+    }
+  })
+
   it('Devin 에게 스키마를 프롬프트로 알린다', async () => {
     /**
      * Devin 에는 `--json-schema` 가 없어서 스키마는 프롬프트로만 전달된다.
@@ -264,6 +299,8 @@ describe('리뷰 파이프라인', () => {
     })
     expect(r.findings).toHaveLength(1)
     expect(r.findings[0]?.failureScenario).toContain('NaN')
+    // Devin 은 사용량을 알려 주지 않는다. 0 으로 채워 "공짜"로 보이면 안 된다.
+    expect(r.usage.unknown).toBe(true)
   })
 
   it('스키마를 어긴 후보를 버리고 개수를 보고한다', async () => {
@@ -408,6 +445,17 @@ describe('리뷰 파이프라인', () => {
     expect(r.findings[0]?.verdict).toBe('CONFIRMED')
     expect(r.confirmedCount).toBe(1)
     expect(r.findings[0]?.provenance.verifiedBy).toBe('adversarial')
+  })
+
+  it('CONFIRMED 수는 게시되는 것 중에서 센다 — 게시 수를 넘지 않는다', async () => {
+    // 실측: 후보 9개 CONFIRMED · 게시 3개 → `PLAUSIBLE -6` 이 찍혔다.
+    // 확신이 임계 미만이면 CONFIRMED 여도 게이트가 보류한다.
+    const low = { ...CANDIDATE, snippet: '다른 결함', lineStart: 40, lineEnd: 40, confidence: 0.5 }
+    const exe = await fakeClaude([CANDIDATE, low], { verdict: 'CONFIRMED', rebuttal: '반증 실패' })
+    const r = await run(exe, await repoWithChange())
+    expect(r.findings).toHaveLength(1)
+    expect(r.held).toHaveLength(1)
+    expect(r.confirmedCount).toBe(1)
   })
 
   it('PLAUSIBLE 은 기본 게이트에서 보류된다 (ADR-0009)', async () => {

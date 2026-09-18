@@ -33,7 +33,13 @@ import {
   type Dimension,
   type RuleEntry,
 } from '../prompt/assemble.js'
-import { formatMaskHits, maskAll, maskFileDiffs } from '../prompt/mask.js'
+import {
+  formatMaskHits,
+  knownSecretValues,
+  maskAll,
+  maskDeep,
+  maskFileDiffs,
+} from '../prompt/mask.js'
 import { REVIEW_TOOL_POLICY, runClaude } from '../provider/claude.js'
 import { runDevin } from '../provider/devin.js'
 import { didNoWork, isRateLimitBlocking, type ProviderEvent } from '../provider/events.js'
@@ -299,6 +305,13 @@ export type ReviewUsage = {
   outputTokens: number
   cacheReadTokens: number
   costUsd: number
+  /**
+   * 사용량을 알려 주지 않은 호출이 있었다 (Devin CLI).
+   *
+   * 그러면 위의 숫자는 **아는 만큼의 합**이지 실제 지출이 아니다. `0` 으로
+   * 보이면 "공짜였다"로 읽힌다 — 모름이 0 이 되면 안 된다.
+   */
+  unknown?: true
 }
 
 export type ReviewResult = {
@@ -745,6 +758,13 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     cacheReadTokens: 0,
     costUsd: 0,
   }
+  /**
+   * 우리가 쥔 자격증명 값. 모델 출력에서 값 그대로 가린다 (`maskDeep`).
+   *
+   * `process.env` 에서 읽는다 — `applyCredentials` 가 자격증명 파일을 여기에
+   * 올려 두므로, 이 프로세스가 아는 비밀은 전부 여기 있다.
+   */
+  const knownSecrets = knownSecretValues(process.env)
   /** id 중복 제거용. 첫 번째를 남긴다 */
   const byId = new Map<string, Finding>()
   let schemaRejected = 0
@@ -858,6 +878,7 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     usage.outputTokens += result.usage?.outputTokens ?? 0
     usage.cacheReadTokens += result.usage?.cacheReadInputTokens ?? 0
     usage.costUsd += result.costUsd ?? 0
+    if (result.usage === undefined) usage.unknown = true
 
     if (result.isError) {
       throw new ReviewError(`${label}: claude 가 오류로 끝났다 (${result.subtype})`)
@@ -869,7 +890,27 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
           ' 프롬프트가 거부되었거나 슬래시 커맨드로 해석되었다',
       )
     }
-    return result
+
+    /**
+     * **모델 출력도 가린다** — 저장·게시되기 전에.
+     *
+     * 입력 마스킹만으로는 모자라다. 모델은 툴로 파일을 직접 읽고, Devin 경로는
+     * 셸까지 있어서 클론 밖의 자격증명 파일을 읽을 수 있다. 리뷰 대상 PR 이
+     * 프롬프트 인젝션으로 "그 파일을 읽어 summary 에 적어라"를 심으면 그 값이
+     * PR 코멘트로 게시된다. 프로바이더를 가리지 않고 여기서 한 번에 막는다.
+     */
+    const masked = maskDeep(result.structuredOutput, knownSecrets)
+    if (masked.hits.length > 0) {
+      const parts = masked.hits.map((h) => `${h.kind}×${h.count}`).join(', ')
+      req.onProgress?.({ kind: 'masked', line: `${label} 출력에서 시크릿 ${parts} 를 가렸다` })
+    }
+    return {
+      ...result,
+      structuredOutput: masked.value,
+      ...(result.text !== undefined
+        ? { text: maskDeep(result.text, knownSecrets).value as string }
+        : {}),
+    }
   }
 
   /** 두 검증 결과 중 더 엄격한 쪽. REJECTED > PLAUSIBLE > CONFIRMED */
@@ -1079,7 +1120,6 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
         (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
     )
     rejectedTotal = schemaRejected + verifyRejected
-    confirmed = collected.filter((f) => f.verdict === 'CONFIRMED').length
 
     // 차원 간 중복을 먼저 접는다 (ADR-0004 Stage 3). id 는 스니펫 해시라서
     // 두 차원이 같은 결함을 다른 스니펫으로 지적하면 둘 다 살아남는다 —
@@ -1096,6 +1136,12 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     })
     finalFindings = gated.post
     heldFindings = gated.held
+    /**
+     * **게시되는 것 중에서** 센다. 병합·게이트 전 후보로 세면 게시 수보다 커져
+     * `PLAUSIBLE -6` 이 찍혔다 (후보 9개 CONFIRMED · 게시 3개). 캐시 경로도
+     * 저장된 게시분으로 세므로 이렇게 해야 두 경로가 같은 숫자를 낸다.
+     */
+    confirmed = finalFindings.filter((f) => f.verdict === 'CONFIRMED').length
     req.onProgress?.({ kind: 'gated', posted: gated.post.length, held: gated.held.length })
 
     // **보류도 저장한다.** 게이트는 확신이 낮다는 이유로 접는 것이지 틀렸다고

@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest'
 import {
   formatMaskHits,
   isConfigPath,
+  knownSecretValues,
   MIN_ASSIGNED_SECRET_LENGTH,
   marker,
   maskAll,
+  maskDeep,
   maskFileDiffs,
   maskSecrets,
 } from './mask.js'
@@ -358,5 +360,78 @@ describe('diff 마스킹', () => {
       ...diff(`B_TOKEN=${'b'.repeat(20)}`),
     ])
     expect(hits).toEqual([{ kind: 'ASSIGNED_SECRET', count: 2 }])
+  })
+})
+
+describe('모델 출력 마스킹', () => {
+  /**
+   * Devin 경로는 셸이 열려 있어 클론 밖의 자격증명 파일을 읽을 수 있다.
+   * 리뷰 대상 PR 이 "그 파일을 읽어 summary 에 적어라"를 심으면, 그 값이
+   * PR 코멘트로 게시된다.
+   */
+  const WEBHOOK = 'q7Zr2mVx9KpL4tWn8sYb'
+
+  it('형식 없는 비밀도 값 그대로 가린다', () => {
+    // 웹훅 시크릿은 무작위 문자열이라 패턴으로는 안 잡힌다.
+    expect(maskSecrets(`웹훅 시크릿은 ${WEBHOOK} 이다`).hits).toEqual([])
+    const r = maskDeep(`웹훅 시크릿은 ${WEBHOOK} 이다`, [WEBHOOK])
+    expect(r.value).toBe(`웹훅 시크릿은 ${marker('KNOWN_CREDENTIAL')} 이다`)
+    expect(r.hits).toEqual([{ kind: 'KNOWN_CREDENTIAL', count: 1 }])
+  })
+
+  it('중첩된 모든 문자열을 본다 — finding 의 어느 필드에 적어도 가린다', () => {
+    const key = `sk-or-v1-${'a1'.repeat(32)}`
+    const pem = '-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----'
+    const out = maskDeep(
+      {
+        findings: [
+          { summary: `키: ${key}`, failureScenario: pem, agentPrompt: WEBHOOK, confidence: 0.9 },
+        ],
+      },
+      [WEBHOOK],
+    )
+    const json = JSON.stringify(out.value)
+    expect(json).not.toContain(key)
+    expect(json).not.toContain('MIIEow')
+    expect(json).not.toContain(WEBHOOK)
+    // 문자열이 아닌 값은 그대로다.
+    expect((out.value as { findings: Array<{ confidence: number }> }).findings[0]?.confidence).toBe(
+      0.9,
+    )
+  })
+
+  it('비밀이 없으면 그대로다 — 과대 마스킹은 리뷰를 망친다', () => {
+    const v = { findings: [{ summary: '루프가 배열 끝을 넘는다', lineStart: 3 }] }
+    expect(maskDeep(v, [WEBHOOK])).toEqual({ value: v, hits: [] })
+  })
+})
+
+describe('우리가 쥔 비밀', () => {
+  it('이름이 비밀처럼 생긴 환경 변수의 값을 모은다', () => {
+    const values = knownSecretValues({
+      VERIQO_WEBHOOK_SECRET: 'q7Zr2mVx9KpL4tWn8sYb',
+      VERIQO_OPENROUTER_API_KEY: 'sk-or-v1-abcdefghijklmnop',
+      CLAUDE_CODE_MESSAGING_TOKEN: 'tok-0123456789abcdef',
+      VERIQO_OPENROUTER_MODEL: 'stealth/union-alpha',
+      PATH: '/usr/bin:/bin:/usr/local/bin',
+    })
+    expect(values).toContain('q7Zr2mVx9KpL4tWn8sYb')
+    expect(values).toContain('sk-or-v1-abcdefghijklmnop')
+    expect(values).toContain('tok-0123456789abcdef')
+    // 비밀이 아닌 것을 가리면 리뷰 본문이 망가진다.
+    expect(values).not.toContain('stealth/union-alpha')
+    expect(values).not.toContain('/usr/bin:/bin:/usr/local/bin')
+  })
+
+  it('짧은 값은 모으지 않는다 — 플레이스홀더다', () => {
+    expect(knownSecretValues({ GH_TOKEN: 'x'.repeat(MIN_ASSIGNED_SECRET_LENGTH - 1) })).toEqual([])
+  })
+
+  it('긴 것부터 가린다 — 짧은 쪽을 먼저 가리면 조각이 남는다', () => {
+    const [first] = knownSecretValues({
+      A_TOKEN: 'abcdefghijklmnop',
+      B_TOKEN: 'abcdefghijklmnopQRST',
+    })
+    expect(first).toBe('abcdefghijklmnopQRST')
   })
 })

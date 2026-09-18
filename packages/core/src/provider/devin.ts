@@ -1,6 +1,7 @@
 import { type ChildProcess, spawn } from 'node:child_process'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { SECRET_ENV_NAME } from '../prompt/mask.js'
 import { sanitizeArg } from './claude.js'
 import type { ProviderEvent } from './events.js'
 
@@ -164,6 +165,29 @@ export class DevinError extends Error {
 }
 
 /**
+ * Devin 자식 프로세스에 넘길 환경.
+ *
+ * **`exec` 를 허용했으므로 환경 변수는 모델에게 보인다** — `env` 한 줄이면
+ * 전부 나온다. `applyCredentials` 가 웹훅 시크릿과 OpenRouter 키를
+ * `process.env` 에 올려 두므로, 그대로 물려주면 리뷰 대상 PR 의 프롬프트
+ * 인젝션이 그것을 finding 에 적어 PR 코멘트로 게시할 수 있다.
+ *
+ * `VERIQO_*` 는 통째로, 그 밖에는 이름이 자격증명처럼 생긴 것을 뺀다. Devin 의
+ * 인증은 파일 기반이다 (실측: launchd 처럼 PATH·HOME 만 있어도 돈다).
+ */
+export function scrubEnv(
+  env: Readonly<Record<string, string | undefined>>,
+): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [name, value] of Object.entries(env)) {
+    if (value === undefined) continue
+    if (name.startsWith('VERIQO_') || SECRET_ENV_NAME.test(name)) continue
+    out[name] = value
+  }
+  return out
+}
+
+/**
  * 리뷰 대상 리포가 리뷰어를 설정하지 못하게 한다.
  *
  * **지우는 것이 맞다.** 이 클론은 우리가 만든 것이고 매 리뷰마다
@@ -217,7 +241,7 @@ export function extractJson(text: string): unknown {
  *
  * **모델이 쓴 글자를 바꾸지 않는다.** `\s` 를 `\\s` 로 두 번 쓰면 파싱 결과가
  * 모델이 적은 두 글자 `\s` 그대로다. 유효한 이스케이프(`\"`·`\\`·`\n`·
- * `é` …)는 건드리지 않는다.
+ * `\u00e9` …)는 건드리지 않는다.
  */
 export function repairEscapes(s: string): string {
   let out = ''
@@ -402,7 +426,8 @@ async function* iterate(
 
   const child = spawn(opts.executable ?? 'devin', args, {
     cwd: opts.cwd,
-    env: { ...process.env, PAGER: 'cat' },
+    // 자격증명을 물려주지 않는다 — 셸이 열려 있다.
+    env: { ...scrubEnv(process.env), PAGER: 'cat' },
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true,
   })

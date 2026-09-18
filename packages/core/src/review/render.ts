@@ -145,9 +145,15 @@ export function renderText(result: ReviewResult, opts: RenderOptions = {}): stri
   if (summary !== '') out.push(summary)
 
   const u = result.usage
+  const counted = `입력 ${u.inputTokens} · 출력 ${u.outputTokens} · 캐시읽기 ${u.cacheReadTokens} · $${u.costUsd.toFixed(4)}`
   out.push(
     paint(
-      `입력 ${u.inputTokens} · 출력 ${u.outputTokens} · 캐시읽기 ${u.cacheReadTokens} · $${u.costUsd.toFixed(4)}`,
+      // 모르는 것을 0 으로 보이지 않는다 — "공짜였다"로 읽힌다.
+      u.unknown === true
+        ? u.inputTokens + u.outputTokens > 0
+          ? `${counted} (일부 호출은 사용량을 알려 주지 않았다)`
+          : '사용량 모름 — 프로바이더가 토큰·비용을 알려 주지 않는다'
+        : counted,
       ANSI.dim,
     ),
   )

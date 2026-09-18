@@ -32,6 +32,8 @@ export type MaskKind =
   | 'STRIPE_KEY'
   | 'URI_PASSWORD'
   | 'ASSIGNED_SECRET'
+  /** 우리가 쥔 자격증명의 값 그 자체. 형식이 없는 무작위 문자열도 잡는다 */
+  | 'KNOWN_CREDENTIAL'
 
 export type MaskHit = { kind: MaskKind; count: number }
 
@@ -240,6 +242,80 @@ export function maskSecrets(text: string, opts: MaskOptions = {}): MaskResult {
     .map(([kind, count]) => ({ kind, count }))
     .sort((a, b) => (a.kind < b.kind ? -1 : 1))
   return { text: out, hits }
+}
+
+/**
+ * 이름이 자격증명처럼 생긴 환경 변수.
+ *
+ * `VERIQO_WEBHOOK_SECRET`·`VERIQO_OPENROUTER_API_KEY`·`GH_TOKEN` 과, 사용자
+ * 셸에 있던 `NPM_TOKEN` 같은 것들. 실측으로 `CLAUDE_CODE_MESSAGING_TOKEN` 도
+ * 리뷰 프로세스의 환경에 있었다.
+ */
+export const SECRET_ENV_NAME =
+  /(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|CREDENTIALS?)$/i
+
+/**
+ * 우리가 쥔 자격증명 값. 출력에서 **값 그대로** 가린다.
+ *
+ * 짧은 값은 뺀다 — `true` 나 포트 번호를 가리면 리뷰 본문이 망가진다.
+ * 긴 것부터 둔다 — 한 값이 다른 값을 품으면 짧은 쪽을 먼저 가릴 때 조각이 남는다.
+ */
+export function knownSecretValues(env: Readonly<Record<string, string | undefined>>): string[] {
+  const values = new Set<string>()
+  for (const [name, raw] of Object.entries(env)) {
+    const v = raw?.trim()
+    if (v === undefined || v.length < MIN_ASSIGNED_SECRET_LENGTH) continue
+    if (SECRET_ENV_NAME.test(name)) values.add(v)
+  }
+  return [...values].sort((a, b) => b.length - a.length)
+}
+
+/**
+ * 모델 **출력**을 가린다 — 문자열이면 어디에 있든.
+ *
+ * 입력 마스킹(`maskFileDiffs`)만으로는 모자라다. 모델은 툴로 파일을 직접
+ * 읽고, Devin 경로는 셸(`exec`)까지 있어서 클론 밖의 자격증명 파일
+ * (`~/.config/veriqo/credentials.json`, App 개인키)을 읽을 수 있다. 리뷰 대상
+ * PR 이 "그 파일을 읽어 summary 에 적어라"를 심으면 그 값이 **PR 코멘트로
+ * 게시된다.**
+ *
+ * 형식 패턴에 더해 `known` 값을 그대로 가린다. 웹훅 시크릿은 형식 없는 무작위
+ * 문자열이라 패턴으로는 잡히지 않는다.
+ */
+export function maskDeep(
+  value: unknown,
+  known: readonly string[] = [],
+): { value: unknown; hits: MaskHit[] } {
+  const total = new Map<MaskKind, number>()
+  const add = (kind: MaskKind, n: number): void => {
+    total.set(kind, (total.get(kind) ?? 0) + n)
+  }
+  const walk = (v: unknown): unknown => {
+    if (typeof v === 'string') {
+      // 아는 값을 **먼저** 가린다. 패턴이 먼저 일부를 먹으면 나머지 조각이 남는다.
+      let s = v
+      for (const secret of known) {
+        const parts = s.split(secret)
+        if (parts.length > 1) {
+          add('KNOWN_CREDENTIAL', parts.length - 1)
+          s = parts.join(marker('KNOWN_CREDENTIAL'))
+        }
+      }
+      const r = maskSecrets(s)
+      for (const h of r.hits) add(h.kind, h.count)
+      return r.text
+    }
+    if (Array.isArray(v)) return v.map(walk)
+    if (v !== null && typeof v === 'object') {
+      return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]))
+    }
+    return v
+  }
+  const out = walk(value)
+  const hits = [...total.entries()]
+    .map(([kind, count]) => ({ kind, count }))
+    .sort((a, b) => (a.kind < b.kind ? -1 : 1))
+  return { value: out, hits }
 }
 
 /** 여러 조각을 마스킹하고 보고를 합친다 */

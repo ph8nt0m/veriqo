@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Finding } from '../finding.js'
-import { renderJson } from './render.js'
+import { renderJson, renderText } from './render.js'
 
 describe('JSON 출력의 보류 목록', () => {
   /**
@@ -92,5 +92,47 @@ describe('JSON 출력의 보류 목록', () => {
     )
     expect(byReason['c'.repeat(32)]).toBe('이유 A')
     expect(byReason['d'.repeat(32)]).toBe('이유 B')
+  })
+})
+
+describe('사용량 줄', () => {
+  /**
+   * Devin CLI 는 토큰·비용을 알려 주지 않는다. 그것을 `입력 0 · $0.0000` 으로
+   * 찍으면 "공짜였다"로 읽힌다 — 모름이 0 이 되면 안 된다.
+   */
+  const base = {
+    reviewId: 1,
+    patchId: 'p',
+    reviewKey: 'k',
+    fromCache: false,
+    files: ['src/a.ts'],
+    excluded: [],
+    findings: [],
+    held: [],
+    rejectedCount: 0,
+    verifyRejectedCount: 0,
+    confirmedCount: 0,
+  }
+  const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0 }
+
+  it('모르면 0 을 찍지 않는다', () => {
+    const out = renderText({ ...base, usage: { ...usage, unknown: true } } as never)
+    expect(out).toContain('사용량 모름')
+    expect(out).not.toContain('$0.0000')
+  })
+
+  it('일부만 알면 아는 만큼 찍고 모자라다고 적는다', () => {
+    const out = renderText({
+      ...base,
+      usage: { ...usage, inputTokens: 5, outputTokens: 50, costUsd: 0.01, unknown: true },
+    } as never)
+    expect(out).toContain('입력 5')
+    expect(out).toContain('사용량을 알려 주지 않았다')
+  })
+
+  it('알면 그대로 찍는다', () => {
+    const out = renderText({ ...base, usage: { ...usage, inputTokens: 5 } } as never)
+    expect(out).toContain('입력 5')
+    expect(out).not.toContain('모름')
   })
 })

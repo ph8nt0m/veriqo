@@ -120,6 +120,7 @@ export {
 export {
   formatMaskHits,
   isConfigPath,
+  knownSecretValues,
   looksLikeLiteralSecret,
   type MaskHit,
   type MaskKind,
@@ -128,8 +129,10 @@ export {
   MIN_ASSIGNED_SECRET_LENGTH,
   marker as maskMarker,
   maskAll,
+  maskDeep,
   maskFileDiffs,
   maskSecrets,
+  SECRET_ENV_NAME,
 } from './prompt/mask.js'
 export {
   BUILD_CHECK_TOOL_POLICY,
@@ -146,14 +149,6 @@ export {
   toolLockViolation,
 } from './provider/claude.js'
 export {
-  didNoWork,
-  needsUserAction,
-  type ProviderEvent,
-  parseEventLine,
-  RETRY_CATEGORIES,
-  type RetryCategory,
-} from './provider/events.js'
-export {
   DEVIN_PERMISSIONS,
   DEVIN_TIMEOUT_MS,
   DEVIN_TOOL_NOTE,
@@ -165,6 +160,14 @@ export {
   runDevin,
   stripRepoConfig,
 } from './provider/devin.js'
+export {
+  didNoWork,
+  needsUserAction,
+  type ProviderEvent,
+  parseEventLine,
+  RETRY_CATEGORIES,
+  type RetryCategory,
+} from './provider/events.js'
 export {
   MAX_TURNS as OPENROUTER_MAX_TURNS,
   OpenRouterError,
