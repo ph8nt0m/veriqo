@@ -157,11 +157,13 @@ export {
   toolLockViolation,
 } from './provider/claude.js'
 export {
+  DEVIN_MAX_SESSIONS,
   DEVIN_PERMISSIONS,
   DEVIN_TIMEOUT_MS,
   DEVIN_TOOL_NOTE,
   DevinError,
   type DevinOptions,
+  devinSlots,
   extractJson,
   normalizeOutput,
   normalizeSeverity,

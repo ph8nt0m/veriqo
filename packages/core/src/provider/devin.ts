@@ -2,6 +2,7 @@ import { type ChildProcess, spawn } from 'node:child_process'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { SECRET_ENV_NAME } from '../prompt/mask.js'
+import { Semaphore } from '../review/pool.js'
 import { trackChild } from './children.js'
 import { sanitizeArg } from './claude.js'
 import type { ProviderEvent } from './events.js'
@@ -130,6 +131,57 @@ export function devinOutputNote(jsonSchema: unknown): string {
     '```',
     '',
   ].join('\n')
+}
+
+/**
+ * **이 프로세스 전체**에서 동시에 띄우는 Devin 세션 수.
+ *
+ * 무료 모델(SWE-2 등)은 일·주 쿼터를 쓰지 않는 대신 **짧은 창의 요청량 제한**이
+ * 있어서, 몰리면 오류가 나고 약 15분 뒤에 풀린다. 실측으로 동시 4개로 두 시간
+ * 넘게 돌 때는 한 번도 걸리지 않았고(5분당 요청 최대 78), 리뷰 안의 동시 실행을
+ * 6으로 올리자 15분 만에 걸렸다(5분당 114→136).
+ *
+ * 리뷰 안의 동시 실행(`DEFAULT_CONCURRENCY`)은 **PR 하나 안에서만** 센다. 데몬은
+ * PR 을 여러 개 동시에 리뷰하므로 그것만으로는 계정 전체가 묶이지 않는다.
+ * 한도는 계정 단위이므로 여기서 한 번 더 묶는다 — 세션을 더 띄워도 처리량은
+ * 늘지 않고 15분 정지만 부른다.
+ *
+ * `VERIQO_DEVIN_MAX_SESSIONS` 로 바꾼다 (요금제를 올렸을 때).
+ */
+export const DEVIN_MAX_SESSIONS = parseMaxSessions(process.env.VERIQO_DEVIN_MAX_SESSIONS)
+
+export function parseMaxSessions(raw: string | undefined): number {
+  const n = Number(raw?.trim())
+  return Number.isInteger(n) && n >= 1 ? n : 4
+}
+
+const DEVIN_SLOTS = new Semaphore(DEVIN_MAX_SESSIONS)
+
+/** 지금 떠 있는 Devin 세션 수와 줄 선 수. 관측·테스트용 */
+export function devinSlots(): { inFlight: number; queued: number } {
+  return { inFlight: DEVIN_SLOTS.inFlight, queued: DEVIN_SLOTS.queued }
+}
+
+/**
+ * 자리를 잡고, 돌려주는 함수를 받는다. 두 번 불러도 한 번만 돌려준다.
+ *
+ * `Semaphore` 는 `run(fn)` 만 연다. 세션은 제너레이터 안에서 뜨고 끝나므로 잡은
+ * 채로 나와야 한다 — `run` 에 "돌려줄 때까지 끝나지 않는 작업"을 넘겨 만든다.
+ */
+function holdSlot(sem: Semaphore): Promise<() => void> {
+  return new Promise((gotSlot) => {
+    void sem.run(
+      () =>
+        new Promise<void>((done) => {
+          let released = false
+          gotSlot(() => {
+            if (released) return
+            released = true
+            done()
+          })
+        }),
+    )
+  })
 }
 
 export type DevinOptions = {
@@ -462,13 +514,30 @@ async function* iterate(
     ),
   ]
 
-  const child = spawn(opts.executable ?? 'devin', args, {
-    cwd: opts.cwd,
-    // 자격증명을 물려주지 않는다 — 셸이 열려 있다.
-    env: { ...scrubEnv(process.env), PAGER: 'cat' },
-    stdio: ['ignore', 'pipe', 'pipe'],
-    detached: true,
-  })
+  // 계정 전체의 동시 세션 한도. 자리가 날 때까지 줄을 선다 — 상한 시간은 뜬 뒤부터 잰다.
+  const release = await holdSlot(DEVIN_SLOTS)
+  if (hooks.isCancelled()) {
+    release()
+    return
+  }
+
+  let child: ChildProcess
+  try {
+    child = spawn(opts.executable ?? 'devin', args, {
+      cwd: opts.cwd,
+      // 자격증명을 물려주지 않는다 — 셸이 열려 있다.
+      env: { ...scrubEnv(process.env), PAGER: 'cat' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: true,
+    })
+  } catch (e) {
+    release()
+    throw e
+  }
+  // **프로세스가 실제로 끝났을 때** 자리를 돌려준다. 상한 시간에 걸리면 SIGINT
+  // 뒤 곧바로 실패로 넘어가는데, 그때 돌려주면 끝나 가는 세션과 새 세션이 겹친다.
+  child.once('exit', release)
+  child.once('error', release)
   hooks.setChild(child)
   // 부모가 죽어도 이 그룹은 살아남는다. 종료할 때 끊을 수 있게 적어 둔다.
   const untrack = trackChild(child.pid)
