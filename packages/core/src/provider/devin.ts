@@ -87,11 +87,53 @@ export const DEVIN_TOOL_NOTE = [
   '',
 ].join('\n')
 
+/**
+ * 프롬프트 **뒤에** 붙이는 출력 형식 안내.
+ *
+ * `claude` 는 `--json-schema` 로, OpenRouter 는 `StructuredOutput` 툴로 스키마를
+ * 받는다. Devin 에는 그런 통로가 없어서 **프롬프트에 스키마가 없으면 모델은
+ * 스키마를 모른다.** 실측으로 SWE-2 가 결함 17개를 재현까지 해서 찾았는데
+ * `lines: "190-195"` 를 쓰고 `type`·`severity`·`category`·`effort`·
+ * `confidence` 를 통째로 빼서 17개가 전부 스키마 검증에서 버려졌다 — 리뷰는
+ * "결함을 찾지 못했다"로 끝났다.
+ *
+ * 빠진 판정 필드는 **우리가 채울 수 없다.** severity·confidence 를 지어내면
+ * 게이트가 우리 추측으로 머지를 막거나 통과시킨다. 그래서 모델에게 알린다.
+ *
+ * 앞이 아니라 뒤에 둔다 — 출력 직전에 읽은 것이 가장 잘 지켜진다.
+ */
+export function devinOutputNote(jsonSchema: unknown): string {
+  return [
+    '',
+    '---',
+    '',
+    '## 출력 형식',
+    '',
+    '최종 답은 아래 JSON 스키마를 **정확히** 따르는 JSON 하나를 ```json 펜스 안에 낸다.',
+    '',
+    '- `required` 의 필드를 **하나도 빼지 마라.** 하나라도 빠지면 그 항목은 통째로 버려진다.',
+    '- 필드 이름을 스키마와 똑같이 쓴다. 비슷한 이름(`line`, `lines`, `description`)으로 바꾸면 버려진다.',
+    '- 스키마에 없는 필드를 넣지 마라.',
+    '- `enum` 이 있는 필드는 그 값 중 하나만 쓴다. `high`·`medium`·`low` 같은 다른 어휘를 쓰지 마라.',
+    '',
+    '```json',
+    JSON.stringify(jsonSchema, null, 2),
+    '```',
+    '',
+  ].join('\n')
+}
+
 export type DevinOptions = {
   /** 리뷰 대상 리포 */
   cwd: string
   /** 예: `swe-2-max` */
   model: string
+  /**
+   * 출력이 따라야 할 스키마. 프롬프트 끝에 그대로 싣는다.
+   *
+   * 비우면 모델이 형식을 추측한다 — 실측으로 전부 버려졌다.
+   */
+  jsonSchema?: unknown
   executable?: string
   /**
    * 한 호출의 상한.
@@ -196,15 +238,53 @@ export function normalizeSeverity(raw: unknown): string {
   return 'minor'
 }
 
-/** finding 배열의 severity 를 정규화한다. 구조가 다르면 그대로 둔다 */
+/**
+ * `190`, `"190"`, `"190-195"` 를 `[시작, 끝]` 으로 읽는다.
+ *
+ * **손실 없는 이름 바꾸기만 한다.** 그 밖의 모양(`"190, 195"`, `"약 190"`)은
+ * undefined 다 — 추측해서 고치지 않고 스키마가 거부하게 둔다.
+ */
+export function parseLineRange(raw: unknown): [number, number] | undefined {
+  if (typeof raw === 'number') {
+    return Number.isInteger(raw) && raw >= 1 ? [raw, raw] : undefined
+  }
+  if (typeof raw !== 'string') return undefined
+  const m = /^\s*(\d+)\s*(?:[-–]\s*(\d+))?\s*$/.exec(raw)
+  if (m === null) return undefined
+  const start = Number(m[1])
+  const end = m[2] === undefined ? start : Number(m[2])
+  if (start < 1 || end < start) return undefined
+  return [start, end]
+}
+
+/**
+ * `line`·`lines` 를 `lineStart`·`lineEnd` 로 옮긴다.
+ *
+ * 스키마를 알려 줘도 모델이 가장 흔히 어기는 곳이라 방어적으로 받는다 —
+ * 실측 17개 중 17개가 이 이름을 썼다. 이미 `lineStart`·`lineEnd` 가 있으면
+ * 건드리지 않는다.
+ */
+function normalizeLines(f: Record<string, unknown>): Record<string, unknown> {
+  if ('lineStart' in f || 'lineEnd' in f) return f
+  const range = parseLineRange(f.lines ?? f.line)
+  if (range === undefined) return f
+  const rest = Object.fromEntries(Object.entries(f).filter(([k]) => k !== 'line' && k !== 'lines'))
+  return { ...rest, lineStart: range[0], lineEnd: range[1] }
+}
+
+/**
+ * finding 배열을 정규화한다 — 줄 번호 이름과 severity 어휘만. 구조가 다르면
+ * 그대로 둔다.
+ *
+ * **빠진 판정 필드(`type`·`category`·`confidence`…)는 채우지 않는다.** 그것은
+ * 이름 바꾸기가 아니라 판정이고, 지어낸 판정이 게이트를 움직인다.
+ */
 export function normalizeOutput(parsed: unknown): unknown {
-  const fix = (f: unknown): unknown =>
-    f !== null && typeof f === 'object' && 'severity' in f
-      ? {
-          ...(f as Record<string, unknown>),
-          severity: normalizeSeverity((f as { severity: unknown }).severity),
-        }
-      : f
+  const fix = (f: unknown): unknown => {
+    if (f === null || typeof f !== 'object' || Array.isArray(f)) return f
+    const o = normalizeLines(f as Record<string, unknown>)
+    return 'severity' in o ? { ...o, severity: normalizeSeverity(o.severity) } : o
+  }
 
   if (Array.isArray(parsed)) return { findings: parsed.map(fix) }
   if (parsed !== null && typeof parsed === 'object') {
@@ -267,7 +347,12 @@ async function* iterate(
     'false',
     '-p',
     // 툴 제약을 **앞에** 붙인다. 뒤에 두면 긴 프롬프트에 묻힌다.
-    sanitizeArg(DEVIN_TOOL_NOTE + prompt),
+    // 출력 형식은 **뒤에** 붙인다 — 출력 직전에 읽은 것이 가장 잘 지켜진다.
+    sanitizeArg(
+      DEVIN_TOOL_NOTE +
+        prompt +
+        (opts.jsonSchema !== undefined ? devinOutputNote(opts.jsonSchema) : ''),
+    ),
   ]
 
   const child = spawn(opts.executable ?? 'devin', args, {

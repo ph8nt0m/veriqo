@@ -209,6 +209,63 @@ describe('리뷰 파이프라인', () => {
     expect(activeFindings(db, r.reviewId)).toHaveLength(1)
   })
 
+  it('후보가 전부 스키마를 어기면 "결함 없음"으로 끝내지 않는다', async () => {
+    /**
+     * 모델은 결함을 보고했고 우리가 하나도 못 읽었다. 0개로 넘기면 게이트가
+     * 통과시킨다 — 실측으로 SWE-2 의 결함 17개가 이렇게 사라졌다.
+     */
+    const bad = { ...CANDIDATE } as Record<string, unknown>
+    delete bad.severity
+    const exe = await fakeClaude([bad as unknown as CandidateFinding, bad as never])
+    const cwd = await repoWithChange()
+    await expect(run(exe, cwd)).rejects.toThrow(/후보 2개가 전부 스키마를 어겼다/)
+  })
+
+  it('Devin 에게 스키마를 프롬프트로 알린다', async () => {
+    /**
+     * Devin 에는 `--json-schema` 가 없어서 스키마는 프롬프트로만 전달된다.
+     * 가짜 devin 은 **프롬프트에 스키마가 있을 때만** 스키마대로 답하고,
+     * 없으면 실측의 SWE-2 처럼 판정 필드를 빼먹는다.
+     */
+    const dir = await mkdtemp(join(tmpdir(), 'veriqo-fake-devin-'))
+    const exe = join(dir, 'devin')
+    const good = `\`\`\`json\n${JSON.stringify({ findings: [CANDIDATE] })}\n\`\`\``
+    const guessed = JSON.stringify([
+      {
+        file: CANDIDATE.file,
+        lines: '3',
+        snippet: CANDIDATE.snippet,
+        summary: CANDIDATE.summary,
+        failureScenario: CANDIDATE.failureScenario,
+      },
+    ])
+    await writeFile(
+      exe,
+      [
+        '#!/bin/sh',
+        'case "$*" in',
+        `  *'"lineStart"'*) cat <<'OUT'`,
+        good,
+        'OUT',
+        '    ;;',
+        `  *) cat <<'OUT'`,
+        guessed,
+        'OUT',
+        '    ;;',
+        'esac',
+        '',
+      ].join('\n'),
+    )
+    await chmod(exe, 0o755)
+
+    const r = await run(exe, await repoWithChange(), {
+      verify: false,
+      provider: { kind: 'devin', model: 'swe-2-max', executable: exe },
+    })
+    expect(r.findings).toHaveLength(1)
+    expect(r.findings[0]?.failureScenario).toContain('NaN')
+  })
+
   it('스키마를 어긴 후보를 버리고 개수를 보고한다', async () => {
     const bad = { ...CANDIDATE } as Record<string, unknown>
     delete bad.failureScenario

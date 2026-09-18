@@ -214,7 +214,13 @@ export type LinkLookups = {
 /** 리뷰를 돌릴 곳. 기본은 로컬 `claude` CLI */
 export type ProviderChoice =
   | { kind: 'claude' }
-  | { kind: 'devin'; model: string; timeoutMs?: number }
+  | {
+      kind: 'devin'
+      model: string
+      timeoutMs?: number
+      /** `devin` 대신 쓸 실행 파일. 테스트용 */
+      executable?: string
+    }
   | {
       kind: 'openrouter'
       apiKey: string
@@ -776,7 +782,11 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
         ? runDevin(prompt.full, {
             cwd: req.cwd,
             model: choice.model,
+            // **스키마를 넘긴다.** 다른 두 경로는 런타임이 스키마를 강제하지만
+            // Devin 은 프롬프트로만 안다 — 빠뜨리면 모델이 형식을 지어낸다.
+            jsonSchema,
             ...(choice.timeoutMs !== undefined ? { timeoutMs: choice.timeoutMs } : {}),
+            ...(choice.executable !== undefined ? { executable: choice.executable } : {}),
           })
         : choice.kind === 'openrouter'
           ? runOpenRouter(prompt.full, {
@@ -986,6 +996,22 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
           summary: JSON.stringify(r.raw).slice(0, 500),
           rebuttal: r.reason,
         })),
+      )
+    }
+
+    /**
+     * **전부 버려졌으면 "결함 없음"이 아니다.**
+     *
+     * 모델은 결함을 N개 보고했고 우리가 하나도 읽지 못했다. 이것을 0개로
+     * 넘기면 리뷰가 "결함을 찾지 못했다"로 끝나고 게이트가 통과시킨다 —
+     * 실측으로 SWE-2 가 재현까지 한 결함 17개가 이렇게 사라졌다.
+     *
+     * 일부만 버려진 경우는 그대로 간다. 읽은 것이 있으면 리뷰는 성립한다.
+     */
+    if (parsed.candidates.length === 0 && parsed.rejected.length > 0) {
+      throw new ReviewError(
+        `${dimension}: 후보 ${parsed.rejected.length}개가 전부 스키마를 어겼다 — ` +
+          `"결함 없음"으로 읽을 수 없다 (${parsed.rejected[0]?.reason.slice(0, 200) ?? ''})`,
       )
     }
 

@@ -1,14 +1,17 @@
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   DEVIN_PERMISSIONS,
   DEVIN_TOOL_NOTE,
+  devinOutputNote,
   extractJson,
   normalizeOutput,
   normalizeSeverity,
+  parseLineRange,
+  runDevin,
   stripRepoConfig,
 } from './devin.js'
 
@@ -105,6 +108,91 @@ describe('출력 정규화', () => {
 
   it('모양이 다르면 그대로 둔다 — 추측해서 고치지 않는다', () => {
     expect(normalizeOutput('문자열')).toBe('문자열')
+  })
+
+  it('lines 범위를 lineStart·lineEnd 로 옮긴다', () => {
+    // 실측 SWE-2 출력의 모양 그대로다.
+    expect(normalizeOutput([{ file: 'a.ts', lines: '190-195' }])).toEqual({
+      findings: [{ file: 'a.ts', lineStart: 190, lineEnd: 195 }],
+    })
+    expect(normalizeOutput([{ line: 192 }])).toEqual({
+      findings: [{ lineStart: 192, lineEnd: 192 }],
+    })
+    expect(normalizeOutput([{ lines: '157' }])).toEqual({
+      findings: [{ lineStart: 157, lineEnd: 157 }],
+    })
+  })
+
+  it('lineStart 가 이미 있으면 건드리지 않는다', () => {
+    const f = { lineStart: 1, lineEnd: 2, line: 99 }
+    // `line` 이 남으면 스키마(additionalProperties false)가 거부한다 — 그게 맞다.
+    // 어느 쪽이 참인지 모르는데 하나를 고르면 추측이다.
+    expect(normalizeOutput([f])).toEqual({ findings: [f] })
+  })
+
+  it('판정 필드를 지어내지 않는다', () => {
+    /**
+     * 실측에서 빠진 것은 `type`·`severity`·`category`·`effort`·`confidence`
+     * 였다. 채우면 스키마는 통과하지만 **게이트가 우리 추측으로 움직인다.**
+     */
+    const out = normalizeOutput([{ file: 'a.ts', lines: '3-4' }]) as {
+      findings: Record<string, unknown>[]
+    }
+    for (const k of ['type', 'severity', 'category', 'effort', 'confidence']) {
+      expect(out.findings[0], k).not.toHaveProperty(k)
+    }
+  })
+})
+
+describe('줄 번호 읽기', () => {
+  it('손실 없는 모양만 읽는다', () => {
+    expect(parseLineRange(3)).toEqual([3, 3])
+    expect(parseLineRange('3')).toEqual([3, 3])
+    expect(parseLineRange(' 190 - 195 ')).toEqual([190, 195])
+    expect(parseLineRange('190–195')).toEqual([190, 195])
+  })
+
+  it('애매하면 읽지 않는다', () => {
+    for (const raw of ['190, 195', '약 190', '195-190', '0', 0, -1, 1.5, '', undefined, null]) {
+      expect(parseLineRange(raw), String(raw)).toBeUndefined()
+    }
+  })
+})
+
+describe('출력 형식 안내', () => {
+  it('스키마를 그대로 싣는다', () => {
+    const schema = { type: 'object', required: ['findings'], properties: { findings: {} } }
+    const note = devinOutputNote(schema)
+    expect(note).toContain(JSON.stringify(schema, null, 2))
+    expect(note).toMatch(/required/)
+  })
+
+  it('프롬프트 끝에 붙는다 — 스키마 없이는 모델이 형식을 지어낸다', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'veriqo-fake-devin-'))
+    const exe = join(dir, 'devin')
+    const argsOut = join(dir, 'prompt.txt')
+    // 마지막 인자(프롬프트)를 파일로 남기고 JSON 을 낸다.
+    await writeFile(
+      exe,
+      [
+        '#!/bin/sh',
+        'for a; do last="$a"; done',
+        `printf '%s' "$last" > '${argsOut}'`,
+        `echo '{"findings":[]}'`,
+        '',
+      ].join('\n'),
+    )
+    await chmod(exe, 0o755)
+
+    const schema = { required: ['lineStart'] }
+    const h = runDevin('리뷰하라', { cwd: dir, model: 'm', executable: exe, jsonSchema: schema })
+    for await (const _ of h.events) {
+      // 소진만 한다
+    }
+    const prompt = await readFile(argsOut, 'utf8')
+    expect(prompt.startsWith(DEVIN_TOOL_NOTE)).toBe(true)
+    expect(prompt.endsWith(devinOutputNote(schema))).toBe(true)
+    expect(prompt.indexOf('리뷰하라')).toBeLessThan(prompt.indexOf('"lineStart"'))
   })
 })
 
