@@ -295,6 +295,9 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
         if (e.kind === 'dimension_done') {
           io.stderr(`${e.dimension} 완료 — finding ${e.findings}개`)
         }
+        if (e.kind === 'dimension_reused') {
+          io.stderr(`${e.dimension} 이어 돌리기 — 지난 시도의 출력을 쓴다`)
+        }
         if (e.kind === 'analysis_done' && e.ran.length > 0) {
           io.stderr(`정적분석 ${e.ran.join(', ')} · 진단 ${e.diagnostics}개`)
         }

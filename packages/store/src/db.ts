@@ -445,6 +445,20 @@ const MIGRATIONS: Migration[] = [
      */
     up: ['ALTER TABLE pr_state ADD COLUMN watched_head_sha TEXT'],
   },
+  {
+    version: 15,
+    name: 'dimension_results',
+    /** 끊긴 리뷰를 이어서 돌리기 위한 차원별 출력. 리뷰가 성공하면 지운다 */
+    up: [
+      `CREATE TABLE IF NOT EXISTS dimension_results (
+        review_key TEXT NOT NULL,
+        dimension TEXT NOT NULL,
+        output TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (review_key, dimension)
+      )`,
+    ],
+  },
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)?.version ?? 0

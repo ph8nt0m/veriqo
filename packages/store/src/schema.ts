@@ -516,6 +516,27 @@ export const watchedOrgs = sqliteTable(
   (t) => [index('watched_enabled').on(t.enabled)],
 )
 
+/**
+ * 차원 하나의 모델 출력 — **끊긴 리뷰를 이어서 돌리기 위해** 둔다.
+ *
+ * 리뷰는 한도·재시작·상한 시간으로 중간에 끊긴다. 지금까지는 다시 돌릴 때 이미
+ * 끝난 차원까지 처음부터 돌렸다 — 하루에 차원 세션 73개 중 55개가 그렇게 버려졌다.
+ *
+ * 키는 `reviewKey` 다. 변경·설정·엔진 버전·차원 집합·프로바이더가 모두 들어
+ * 있으므로 **같은 리뷰일 때만** 다시 쓰인다. 리뷰가 성공하면 지운다.
+ */
+export const dimensionResults = sqliteTable(
+  'dimension_results',
+  {
+    reviewKey: text('review_key').notNull(),
+    dimension: text('dimension').notNull(),
+    /** 마스킹을 거친 구조화 출력 */
+    output: text('output', { mode: 'json' }).notNull(),
+    createdAt: integer('created_at').notNull().$defaultFn(now),
+  },
+  (t) => [primaryKey({ columns: [t.reviewKey, t.dimension] })],
+)
+
 export const schema = {
   repos,
   reviews,
@@ -533,4 +554,5 @@ export const schema = {
   processedComments,
   prState,
   watchedOrgs,
+  dimensionResults,
 }

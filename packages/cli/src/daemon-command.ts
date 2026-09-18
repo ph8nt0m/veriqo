@@ -340,6 +340,7 @@ function formatEvent(payload: unknown): string {
   if (kind === 'dimension_done')
     return `${String(e.dimension)} 완료 — finding ${String(e.findings)}개`
   if (kind === 'dimension_start') return `${String(e.dimension)} 시작`
+  if (kind === 'dimension_reused') return `${String(e.dimension)} 이어 돌리기`
   if (kind === 'verify_done') return `검증 ${String(e.verdict)}`
   if (kind === 'gated') return `게이트: ${String(e.posted)}개 게시, ${String(e.held)}개 보류`
   if (kind === 'skipped') return `건너뜀: ${String(e.reason)}`

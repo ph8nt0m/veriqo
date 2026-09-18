@@ -83,6 +83,8 @@ function progressLine(e: ProgressEvent): string | undefined {
       return `캐시 재사용 — 리뷰 #${e.reviewId}, finding ${e.findings}개`
     case 'dimension_start':
       return `${e.dimension} 시작 (프리픽스 ${e.prefixHash})`
+    case 'dimension_reused':
+      return `${e.dimension} 이어 돌리기 — 지난 시도의 출력을 쓴다`
     case 'tool':
       return undefined // 툴 호출은 너무 잦다. 카운트만 마지막에 낸다
     case 'dimension_done':

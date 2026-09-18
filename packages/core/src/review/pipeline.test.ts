@@ -375,6 +375,103 @@ describe('리뷰 파이프라인', () => {
     expect((await readFile(calls, 'utf8')).trim().split('\n')).toHaveLength(1)
   })
 
+  it('끊긴 리뷰를 다시 돌리면 끝난 차원은 건너뛴다', async () => {
+    /**
+     * 한도·재시작·상한 시간으로 끊긴 리뷰를 다시 돌릴 때 이미 끝난 차원까지
+     * 처음부터 돌렸다 — 하루에 차원 세션 73개 중 55개가 그렇게 버려졌다.
+     *
+     * 가짜 devin: correctness 는 늘 답한다. security 는 **첫 번째만** 한도에 걸린다.
+     */
+    const dir = await mkdtemp(join(tmpdir(), 'veriqo-fake-devin-'))
+    const exe = join(dir, 'devin')
+    const log = join(dir, 'calls')
+    const fence = `\`\`\`json\n${JSON.stringify({ findings: [CANDIDATE] })}\n\`\`\``
+    await writeFile(
+      exe,
+      [
+        '#!/bin/sh',
+        'for a; do last="$a"; done',
+        'case "$last" in',
+        "  *'관점: security'*)",
+        `    echo security >> '${log}'`,
+        `    if [ ! -f '${dir}/limited' ]; then`,
+        `      touch '${dir}/limited'`,
+        "      echo 'Reached free model rate limit. Your limit will reset in 1 minutes.' >&2",
+        '      exit 1',
+        '    fi',
+        `    echo '{"findings":[]}'`,
+        '    ;;',
+        '  *)',
+        `    echo correctness >> '${log}'`,
+        "    cat <<'OUT'",
+        fence,
+        'OUT',
+        '    ;;',
+        'esac',
+        '',
+      ].join('\n'),
+    )
+    await chmod(exe, 0o755)
+    const cwd = await repoWithChange()
+    const over = {
+      verify: false,
+      dimensions: ['correctness', 'security'],
+      provider: { kind: 'devin', model: 'swe-2-max', executable: exe },
+    }
+
+    await expect(run(exe, cwd, over)).rejects.toThrow(/한도/)
+    const reused: string[] = []
+    const r = await run(exe, cwd, {
+      ...over,
+      onProgress: (e: { kind: string; dimension?: string }) => {
+        if (e.kind === 'dimension_reused' && e.dimension !== undefined) reused.push(e.dimension)
+      },
+    })
+
+    const calls = (await readFile(log, 'utf8')).trim().split('\n')
+    // correctness 는 **한 번만** 돌았다. security 는 한도 한 번 + 성공 한 번.
+    expect(calls.filter((c) => c === 'correctness')).toHaveLength(1)
+    expect(calls.filter((c) => c === 'security')).toHaveLength(2)
+    expect(reused).toEqual(['correctness'])
+    // 이어 돌린 차원의 결과도 빠지지 않는다.
+    expect(r.findings).toHaveLength(1)
+  })
+
+  it('force 는 남겨 둔 차원 출력도 쓰지 않는다', async () => {
+    // 끊긴 리뷰가 남긴 출력이 있어도 `--force` 는 전부 새로 본다.
+    const dir = await mkdtemp(join(tmpdir(), 'veriqo-fake-devin-'))
+    const exe = join(dir, 'devin')
+    const log = join(dir, 'calls')
+    await writeFile(
+      exe,
+      [
+        '#!/bin/sh',
+        'for a; do last="$a"; done',
+        'case "$last" in',
+        "  *'관점: security'*)",
+        `    if [ ! -f '${dir}/limited' ]; then touch '${dir}/limited'; echo 'rate limit' >&2; exit 1; fi`,
+        `    echo '{"findings":[]}'`,
+        '    ;;',
+        '  *)',
+        `    echo correctness >> '${log}'`,
+        `    echo '{"findings":[]}'`,
+        '    ;;',
+        'esac',
+        '',
+      ].join('\n'),
+    )
+    await chmod(exe, 0o755)
+    const cwd = await repoWithChange()
+    const over = {
+      verify: false,
+      dimensions: ['correctness', 'security'],
+      provider: { kind: 'devin', model: 'swe-2-max', executable: exe },
+    }
+    await expect(run(exe, cwd, over)).rejects.toThrow()
+    await run(exe, cwd, { ...over, force: true })
+    expect((await readFile(log, 'utf8')).trim().split('\n')).toHaveLength(2)
+  })
+
   it('Devin 에게 스키마를 프롬프트로 알린다', async () => {
     /**
      * Devin 에는 `--json-schema` 가 없어서 스키마는 프롬프트로만 전달된다.

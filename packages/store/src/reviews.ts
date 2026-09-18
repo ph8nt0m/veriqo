@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray, isNotNull, isNull, notExists, sql } from 'drizzle-orm'
 import type { Db } from './db.js'
-import { dismissals, findings, rejectedCandidates, reviews } from './schema.js'
+import { dimensionResults, dismissals, findings, rejectedCandidates, reviews } from './schema.js'
 
 export type ReviewStatus =
   | 'running'
@@ -153,11 +153,7 @@ export function cancelStaleRunning(db: Db, olderThanSeconds: number): number {
  * 돌므로, 시작 시점에 `running` 인 `watch` 행은 **이전 프로세스가 남긴 것**이다.
  * 나이로 기다리면(`cancelStaleRunning`) 그 PR 의 재리뷰가 몇 시간 막힌다.
  */
-export function cancelRunningByTrigger(
-  db: Db,
-  trigger: TriggerKind,
-  detail: string,
-): number {
+export function cancelRunningByTrigger(db: Db, trigger: TriggerKind, detail: string): number {
   const res = db
     .update(reviews)
     .set({
@@ -168,6 +164,43 @@ export function cancelRunningByTrigger(
     .where(and(eq(reviews.status, 'running'), eq(reviews.trigger, trigger)))
     .run()
   return res.changes
+}
+
+/** 끝난 차원의 출력을 남긴다. 같은 리뷰를 다시 돌릴 때 그 차원을 건너뛴다 */
+export function saveDimensionResult(
+  db: Db,
+  reviewKey: string,
+  dimension: string,
+  output: unknown,
+): void {
+  db.insert(dimensionResults)
+    .values({ reviewKey, dimension, output })
+    .onConflictDoUpdate({
+      target: [dimensionResults.reviewKey, dimensionResults.dimension],
+      set: { output, createdAt: Math.floor(Date.now() / 1000) },
+    })
+    .run()
+}
+
+/** 남겨 둔 차원 출력. 없으면 undefined */
+export function loadDimensionResult(
+  db: Db,
+  reviewKey: string,
+  dimension: string,
+): unknown | undefined {
+  const row = db
+    .select({ output: dimensionResults.output })
+    .from(dimensionResults)
+    .where(
+      and(eq(dimensionResults.reviewKey, reviewKey), eq(dimensionResults.dimension, dimension)),
+    )
+    .get()
+  return row?.output
+}
+
+/** 그 리뷰의 차원 출력을 지운다. 성공했거나 `--force` 일 때 */
+export function clearDimensionResults(db: Db, reviewKey: string): number {
+  return db.delete(dimensionResults).where(eq(dimensionResults.reviewKey, reviewKey)).run().changes
 }
 
 /** id 로 리뷰 행을 찾는다. 대시보드 상세 화면이 쓴다 */

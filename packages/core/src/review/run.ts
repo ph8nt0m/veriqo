@@ -4,10 +4,13 @@ import type { Db, NewFinding, TriggerKind } from '@veriqo/store'
 import {
   activeFindings,
   cancelStaleRunning,
+  clearDimensionResults,
   deleteReview,
   findByKey,
   findReusable,
   finishReview,
+  loadDimensionResult,
+  saveDimensionResult,
   saveFindings,
   saveRejected,
   startReview,
@@ -294,6 +297,8 @@ export type ProgressEvent =
     }
   | { kind: 'cached'; reviewId: number; findings: number }
   | { kind: 'dimension_start'; dimension: Dimension; prefixHash: string }
+  /** 끊긴 리뷰를 이어 돌리며 이 차원은 남겨 둔 출력을 썼다 */
+  | { kind: 'dimension_reused'; dimension: Dimension }
   | { kind: 'tool'; dimension: Dimension; name: string }
   | { kind: 'dimension_done'; dimension: Dimension; findings: number; rejected: number }
   | { kind: 'masked'; line: string }
@@ -683,6 +688,8 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
   // dryRun 분기를 지났으므로 db 가 존재한다 (위 가드가 보장한다).
   if (db === undefined) throw new ReviewError('dryRun 이 아니면 DB 핸들이 필요하다')
 
+  // `--force` 는 전부 새로 본다 — 이어 돌리기용 차원 출력도 버린다.
+  if (req.force === true) clearDimensionResults(db, key)
   if (req.force !== true) {
     const reusable = findReusable(db, key)
     if (reusable !== undefined) {
@@ -1053,11 +1060,21 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     const assembled = assemblePrompt({ systemPrompt: sysPrompt, pack, dimension })
     req.onProgress?.({ kind: 'dimension_start', dimension, prefixHash: assembled.prefixHash })
 
-    const result = await callClaude(dimension, assembled, REVIEW_OUTPUT_SCHEMA, (name) =>
-      req.onProgress?.({ kind: 'tool', dimension, name }),
-    )
+    /**
+     * **끝난 차원은 다시 돌리지 않는다.** 같은 리뷰가 한도·재시작·상한 시간으로
+     * 끊겼다가 다시 돌 때, 이미 답을 받은 차원의 출력을 그대로 쓴다.
+     */
+    const saved = loadDimensionResult(db, key, dimension)
+    if (saved !== undefined) req.onProgress?.({ kind: 'dimension_reused', dimension })
+    const structured =
+      saved ??
+      (
+        await callClaude(dimension, assembled, REVIEW_OUTPUT_SCHEMA, (name) =>
+          req.onProgress?.({ kind: 'tool', dimension, name }),
+        )
+      ).structuredOutput
 
-    const parsed = parseReviewOutput(result.structuredOutput)
+    const parsed = parseReviewOutput(structured)
     schemaRejected += parsed.rejected.length
     if (parsed.rejected.length > 0) {
       // 버리지 않고 기록한다 — 스키마 위반율이 프롬프트 품질의 지표다 (ADR-0009).
@@ -1088,6 +1105,9 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
           `"결함 없음"으로 읽을 수 없다 (${parsed.rejected[0]?.reason.slice(0, 200) ?? ''})`,
       )
     }
+
+    // 가드를 지난 출력만 남긴다 — 읽지 못한 출력을 다음 시도에 물려주면 안 된다.
+    if (saved === undefined) saveDimensionResult(db, key, dimension, structured)
 
     // id 는 라인 번호를 쓰지 않으므로(ADR-0007) 같은 파일의 동일 스니펫을 두 번
     // 지적하거나 두 차원이 같은 category 로 같은 코드를 짚으면 id 가 겹친다.
@@ -1198,6 +1218,8 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
       ...finalFindings.map((f) => findingToRow(f, review.id)),
       ...heldFindings.map((h) => ({ ...findingToRow(h.finding, review.id), heldReason: h.reason })),
     ])
+    // 리뷰가 통째로 캐시되므로 차원별 출력은 더 필요 없다.
+    clearDimensionResults(db, key)
     finishReview(db, review.id, {
       status: 'success',
       costUsdMicros: Math.round(usage.costUsd * 1_000_000),
