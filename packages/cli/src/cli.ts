@@ -63,6 +63,7 @@ const USAGE = `veriqo — 로컬 코드 리뷰
   --dimension <이름>     차원을 골라 돌린다. 여러 번 쓸 수 있다 (기본: 6차원 전부)
   --no-verify            적대적 검증을 끈다. 빠르지만 오탐이 늘어난다
   --combined             여섯 관점을 한 세션에서 본다 (에이전트 프로바이더용 실험)
+  --full-files           바뀐 파일의 전문을 프롬프트에 싣는다 (툴 호출을 줄이는 실험)
   --no-static-analysis   린터를 돌리지 않는다. 린터가 잡을 것도 Opus 가 찾아야 한다
   --no-checks            pre-merge 체크를 돌리지 않는다 (기본: 스키마 기본값대로 돈다)
 
@@ -198,6 +199,7 @@ async function main(argv: string[]): Promise<number> {
         dimension: { type: 'string', multiple: true },
         'no-verify': { type: 'boolean' },
         combined: { type: 'boolean' },
+        'full-files': { type: 'boolean' },
         'no-static-analysis': { type: 'boolean' },
         'no-commands': { type: 'boolean' },
         'no-checks': { type: 'boolean' },
@@ -262,6 +264,7 @@ async function main(argv: string[]): Promise<number> {
   }
   if (v['no-verify'] === true) flags.noVerify = true
   if (v.combined === true) flags.combined = true
+  if (v['full-files'] === true) flags.fullFiles = true
   if (v['no-static-analysis'] === true) flags.noStaticAnalysis = true
   if (typeof v.cwd === 'string') flags.cwd = v.cwd
   if (v['no-skip-rules'] === true) flags.noSkipRules = true

@@ -602,6 +602,36 @@ describe('리뷰 파이프라인', () => {
     expect(activeReviews().map((r) => r.id)).not.toContain(reviewId)
   }, 20_000)
 
+  it('fullFiles 면 바뀐 파일의 전문을 싣고 다시 열지 말라고 한다', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'veriqo-fake-devin-'))
+    const exe = join(dir, 'devin')
+    const prompts = join(dir, 'prompts')
+    await writeFile(
+      exe,
+      [
+        '#!/bin/sh',
+        'for a; do last="$a"; done',
+        `printf '%s' "$last" > '${prompts}'`,
+        `echo '{"findings":[]}'`,
+        '',
+      ].join('\n'),
+    )
+    await chmod(exe, 0o755)
+    const cwd = await repoWithChange()
+    const base = { verify: false, provider: { kind: 'devin', model: 'swe-2-max', executable: exe } }
+
+    const plain = await run(exe, cwd, base)
+    expect(await readFile(prompts, 'utf8')).not.toContain('전문이 각 diff 아래에 있다')
+
+    const full = await run(exe, cwd, { ...base, fullFiles: true })
+    const sent = await readFile(prompts, 'utf8')
+    expect(sent).toContain('전문이 각 diff 아래에 있다')
+    // 변경 후 전문이 줄 번호와 함께 실렸다.
+    expect(sent).toContain('    1 | export const n = 2')
+    // 프롬프트가 다르니 캐시를 나눈다.
+    expect(full.reviewKey).not.toBe(plain.reviewKey)
+  })
+
   it('Devin 에게 스키마를 프롬프트로 알린다', async () => {
     /**
      * Devin 에는 `--json-schema` 가 없어서 스키마는 프롬프트로만 전달된다.

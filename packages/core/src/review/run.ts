@@ -53,6 +53,7 @@ import { runOpenRouter } from '../provider/openrouter.js'
 import type { WalkthroughData } from '../scm/walkthrough.js'
 import { trackReview } from './active.js'
 import { runStaticAnalysis } from './analyze.js'
+import { readFullFiles } from './full-files.js'
 import {
   applyGate,
   type GateConfig,
@@ -190,6 +191,13 @@ export type ReviewRequest = {
    * 73분). 결과가 줄어드는지는 실측으로 비교해 정한다.
    */
   combined?: boolean
+  /**
+   * 바뀐 파일의 **전문**을 프롬프트에 싣는다 (예산 안에서).
+   *
+   * 에이전트 프로바이더는 diff 만 받으면 나머지를 툴로 하나씩 연다. 툴 한 번이
+   * 모델 응답 한 번이라, 30분 걸린 리뷰가 툴을 22~36번 불렀다.
+   */
+  fullFiles?: boolean
   /** 게시 게이트 설정 (ADR-0009 §4). 기본은 조용한 쪽이다 */
   gate?: GateConfig
   /** 문서·락파일만 바뀐 변경도 리뷰한다 */
@@ -644,7 +652,7 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
      * 바로 그 순간에 비교가 거짓이 된다.
      */
     // 한 세션으로 본 결과와 관점별로 본 결과는 다르다 — 캐시를 나눈다.
-    engineVersion: `${ENGINE_VERSION}:${combined ? 'combined:' : ''}${[...dimensions].sort().join('+')}:${providerKey(req.provider)}`,
+    engineVersion: `${ENGINE_VERSION}:${combined ? 'combined:' : ''}${req.fullFiles === true ? 'full:' : ''}${[...dimensions].sort().join('+')}:${providerKey(req.provider)}`,
   })
 
   // **값싼 경로를 먼저 쓴다** (ADR-0005). 진단을 컨텍스트에 넣어 리뷰어가
@@ -686,8 +694,14 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
   // 리뷰는 이 블록을 통째로 건너뛴다.
   const linkedText = await collectLinkedContext(req, files)
 
+  /**
+   * 바뀐 파일의 전문을 미리 싣는다 — 모델이 툴로 하나씩 열지 않게.
+   * 에이전트 프로바이더에서는 툴 한 번이 모델 응답 한 번(1분 안팎)이다.
+   */
+  const fileContents = req.fullFiles === true ? await readFullFiles(req.cwd, files) : undefined
   const pack: ContextPack = {
     files: masked.files,
+    ...(fileContents !== undefined && fileContents.size > 0 ? { fileContents } : {}),
     rules,
     referenceDocs: [],
     linterDiagnostics: analysis?.diagnostics ?? [],

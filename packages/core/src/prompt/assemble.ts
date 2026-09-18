@@ -141,7 +141,13 @@ function stableSections(pack: ContextPack): Section[] {
   // ③ 변경 — 파일 경로로 정렬
   const files = [...pack.files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
   const diffBody = files.map((f) => renderFileDiff(f, pack.fileContents?.get(f.path))).join('\n\n')
-  out.push({ key: 'diff', origin: 'verbatim', text: `## 변경\n\n${diffBody}` })
+  const withFull = pack.fileContents?.size ?? 0
+  // 전문을 실었으면 다시 열지 말라고 알린다 — 툴 한 번이 모델 응답 한 번이다.
+  const fullNote =
+    withFull > 0
+      ? `바뀐 파일 ${withFull}개는 **변경 후 전문이 각 diff 아래에 있다** (줄 번호 포함). 그 파일들을 툴로 다시 열지 마라 — 툴은 이 PR 밖의 파일(호출하는 쪽·설정·테스트)을 볼 때만 쓴다.\n\n`
+      : ''
+  out.push({ key: 'diff', origin: 'verbatim', text: `## 변경\n\n${fullNote}${diffBody}` })
 
   // ④ 린터 진단 — 이미 잡힌 것을 다시 지적하지 않게 알려준다 (ADR-0014 §5 값싼 경로 우선)
   if (pack.linterDiagnostics.length > 0) {
@@ -231,7 +237,7 @@ export function renderFileDiff(f: FileDiff, fullContent: string | undefined): st
 
   const full =
     fullContent !== undefined
-      ? `\n\n<details>\n<summary>파일 전문</summary>\n\n\`\`\`\n${fullContent.trimEnd()}\n\`\`\`\n\n</details>`
+      ? `\n\n<details>\n<summary>파일 전문 (변경 후)</summary>\n\n\`\`\`\n${fullContent.trimEnd()}\n\`\`\`\n\n</details>`
       : ''
   return `${head}\n\n${hunks}${full}`
 }

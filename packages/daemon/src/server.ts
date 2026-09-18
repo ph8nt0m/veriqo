@@ -332,6 +332,8 @@ export type ReviewRequestBody = {
   gate?: ReviewRequest['gate']
   /** 여섯 관점을 한 세션에서 본다 */
   combined?: boolean
+  /** 바뀐 파일의 전문을 프롬프트에 싣는다 */
+  fullFiles?: boolean
 }
 
 /** 진행 중 리뷰의 SSE 구독자 */
@@ -1523,6 +1525,7 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
          */
         provider: providerFromEnv(process.env),
         ...(body.combined === true ? { combined: true } : {}),
+        ...(body.fullFiles === true ? { fullFiles: true } : {}),
         ...(body.scope !== undefined ? { scope: body.scope } : {}),
         ...(body.dimensions !== undefined ? { dimensions: body.dimensions } : {}),
         ...(body.force === true ? { force: true } : {}),
