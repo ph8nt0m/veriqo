@@ -145,10 +145,19 @@ describe('읽기 전용 체크는 한 세션에서 판정한다', () => {
     const { exe } = await fakeModel({
       results: [{ name: 'title', status: 'passed', explanation: 'ok' }],
     })
-    const r = await runPreMergeChecks({ cwd: tmpdir(), config, pr, executable: exe })
+    const lines: string[] = []
+    const r = await runPreMergeChecks({
+      cwd: tmpdir(),
+      config,
+      pr,
+      executable: exe,
+      onProgress: (l) => lines.push(l),
+    })
     const byName = Object.fromEntries(r.results.map((x) => [x.name, x.status]))
     expect(byName.description).toBe('inconclusive')
     expect(byName.issue_assessment).toBe('inconclusive')
+    // **왜 판정하지 못했는지 로그에 남는다** — PR 코멘트에만 있으면 운영 중에 못 찾는다.
+    expect(lines).toContain('description 체크: 판정 못 함 — 묶음 판정에 이 기준의 답이 없었다')
   })
 })
 

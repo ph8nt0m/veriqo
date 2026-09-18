@@ -299,6 +299,15 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
          */
         const reviewOne = async (pr: OrgPr): Promise<void> => {
           const key = prKey(pr)
+          /**
+           * **이 PR 의 로그 줄에는 PR 을 붙인다.** 여러 PR 이 동시에 돌면 줄이
+           * 뒤섞이는데, 게시 단계의 줄(`pre-merge 체크: ❓ Inconclusive 4`)에는 어느
+           * PR 의 것인지가 없어서 원인을 찾으려면 세션 DB 를 뒤져야 했다.
+           */
+          const prIo: CommandIo = {
+            ...io,
+            stderr: (l) => io.stderr(`[${pr.repo}#${pr.number}] ${l}`),
+          }
           try {
             const blocked = autoReviewBlocked(db, `github.com/${pr.owner}/${pr.repo}`, pr.number)
             if (blocked !== undefined) {
@@ -308,7 +317,7 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
 
             io.stderr(`${key} 준비 (head ${pr.headSha.slice(0, 8)})`)
             const { dir } = await preparePr(
-              { root: workspace, onLog: (l) => io.stderr(l) },
+              { root: workspace, onLog: (l) => prIo.stderr(l) },
               { owner: pr.owner, repo: pr.repo, number: pr.number, baseRef: pr.baseRef },
             )
 
@@ -337,7 +346,7 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
                 ...(flags.dryRun === true ? { dryRun: true } : {}),
                 ...(flags.failOn !== undefined ? { failOn: flags.failOn } : {}),
               },
-              io,
+              prIo,
             )
             // **끝까지 처리했을 때만** 적는다. 0 이 아니면 데몬 종료로 끊긴 것이고,
             // 적으면 재시작 뒤 그 PR 이 다시는 리뷰되지 않는다.

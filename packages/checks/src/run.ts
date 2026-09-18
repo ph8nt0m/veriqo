@@ -174,7 +174,7 @@ async function runBatch(
     usage.costUsd += result?.costUsd ?? 0
 
     const whole = (reason: string): CheckResult[] =>
-      jobs.map((j) => failed(j, modeFor(j.name, opts.config), reason))
+      jobs.map((j) => failLogged(opts, j, modeFor(j.name, opts.config), reason))
     if (result === undefined) return whole('result 이벤트 없이 끝났다')
     if (result.isError) return whole(`모델이 오류로 끝났다 (${result.subtype})`)
     if (didNoWork(result)) return whole('모델이 아무 작업도 하지 않았다')
@@ -183,14 +183,14 @@ async function runBatch(
     return jobs.map((job) => {
       const mode = modeFor(job.name, opts.config)
       const v = verdicts.get(job.name)
-      if (v === undefined) return failed(job, mode, '묶음 판정에 이 기준의 답이 없었다')
+      if (v === undefined) return failLogged(opts, job, mode, '묶음 판정에 이 기준의 답이 없었다')
       opts.onProgress?.(`${job.name} 체크: ${v.status}`)
       return toCheckResult(job.name, job.objective, v, mode)
     })
   } catch (e) {
     // 세션 하나가 실패하면 그 안의 체크가 전부 판정되지 않은 것이다.
     const reason = e instanceof Error ? e.message : String(e)
-    return jobs.map((j) => failed(j, modeFor(j.name, opts.config), reason))
+    return jobs.map((j) => failLogged(opts, j, modeFor(j.name, opts.config), reason))
   }
 }
 
@@ -229,18 +229,19 @@ async function runOne(
     usage.cacheReadTokens += result?.usage?.cacheReadInputTokens ?? 0
     usage.costUsd += result?.costUsd ?? 0
 
-    if (result === undefined) return failed(job, mode, 'result 이벤트 없이 끝났다')
-    if (result.isError) return failed(job, mode, `claude 가 오류로 끝났다 (${result.subtype})`)
-    if (didNoWork(result)) return failed(job, mode, 'claude 가 아무 작업도 하지 않았다')
+    if (result === undefined) return failLogged(opts, job, mode, 'result 이벤트 없이 끝났다')
+    if (result.isError)
+      return failLogged(opts, job, mode, `claude 가 오류로 끝났다 (${result.subtype})`)
+    if (didNoWork(result)) return failLogged(opts, job, mode, 'claude 가 아무 작업도 하지 않았다')
 
     const parsed = parseVerdict(result.structuredOutput)
-    if (parsed === undefined) return failed(job, mode, '구조화 출력을 읽지 못했다')
+    if (parsed === undefined) return failLogged(opts, job, mode, '구조화 출력을 읽지 못했다')
 
     opts.onProgress?.(`${job.name} 체크: ${parsed.status}`)
     return toCheckResult(job.name, job.objective, parsed, mode)
   } catch (e) {
     // 한 체크의 실패가 나머지를 막지 않는다.
-    return failed(job, mode, e instanceof Error ? e.message : String(e))
+    return failLogged(opts, job, mode, e instanceof Error ? e.message : String(e))
   }
 }
 
@@ -250,6 +251,22 @@ async function runOne(
  * `error` 로 하면 모델 오류가 머지를 막고, `passed` 로 하면 검사하지 않은 것을
  * 통과로 만든다. 둘 다 거짓이다.
  */
+/**
+ * 판정하지 못한 체크. **이유를 로그에도 남긴다.**
+ *
+ * 이유가 PR 코멘트에만 있으면 운영 중에 원인을 찾을 수 없다 — 로그에는
+ * `pre-merge 체크: ❓ Inconclusive 4` 만 남아 세션 DB 를 뒤져야 했다.
+ */
+function failLogged(
+  opts: RunChecksOptions,
+  job: JobLike,
+  mode: string,
+  reason: string,
+): CheckResult {
+  opts.onProgress?.(`${job.name} 체크: 판정 못 함 — ${reason.slice(0, 200)}`)
+  return failed(job, mode, reason)
+}
+
 function failed(job: JobLike, _mode: string, reason: string): CheckResult {
   return {
     name: job.name,
