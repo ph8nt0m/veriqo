@@ -276,7 +276,7 @@ describe('프롬프트 내용', () => {
       pack: pack({ fileContents: new Map([['src/a.ts', 'const a = 1\nconst b = 3\n']]) }),
       dimension: 'correctness',
     })
-    expect(a.prefix).toContain('<summary>파일 전문</summary>')
+    expect(a.prefix).toContain('<summary>파일 전문 (변경 후)</summary>')
   })
 
   it('바이너리 파일을 표시하고 diff 를 넣지 않는다', () => {
