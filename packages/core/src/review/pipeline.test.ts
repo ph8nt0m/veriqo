@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { activeFindings, type Db, openDb } from '@veriqo/store'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { git } from '../git/run.js'
+import { DIMENSION_INSTRUCTIONS, DIMENSIONS } from '../prompt/assemble.js'
 import { ReviewError, runReview, STALE_RUNNING_SECONDS } from './run.js'
 import type { CandidateFinding } from './schema.js'
 
@@ -470,6 +471,66 @@ describe('리뷰 파이프라인', () => {
     await expect(run(exe, cwd, over)).rejects.toThrow()
     await run(exe, cwd, { ...over, force: true })
     expect((await readFile(log, 'utf8')).trim().split('\n')).toHaveLength(2)
+  })
+
+  it('combined 는 여섯 관점을 세션 하나로 보고 워크스루도 같이 받는다', async () => {
+    /**
+     * 관점마다 세션을 띄우면 세션 여섯이 같은 파일을 각자 처음부터 읽는다.
+     * 워크스루 세션도 같은 diff 를 한 번 더 읽는다.
+     */
+    const dir = await mkdtemp(join(tmpdir(), 'veriqo-fake-devin-'))
+    const exe = join(dir, 'devin')
+    const prompts = join(dir, 'prompts')
+    const out = {
+      findings: [CANDIDATE],
+      walkthrough: { highLevelSummary: '합계 계산의 경계를 고쳤다' },
+    }
+    await writeFile(
+      exe,
+      [
+        '#!/bin/sh',
+        'for a; do last="$a"; done',
+        `printf '%s\\n=====\\n' "$last" >> '${prompts}'`,
+        "cat <<'OUT'",
+        `\`\`\`json\n${JSON.stringify(out)}\n\`\`\``,
+        'OUT',
+        '',
+      ].join('\n'),
+    )
+    await chmod(exe, 0o755)
+
+    const r = await runReview(db, {
+      cwd: await repoWithChange(),
+      repoId: 'test/repo',
+      scope: { uncommitted: true },
+      config: {},
+      verify: false,
+      combined: true,
+      walkthrough: true,
+      provider: { kind: 'devin', model: 'swe-2-max', executable: exe },
+    })
+    const sent = (await readFile(prompts, 'utf8')).split('\n=====\n').filter((x) => x !== '')
+    // 세션은 **하나**다 — 관점 여섯도, 워크스루도 따로 뜨지 않았다.
+    expect(sent).toHaveLength(1)
+    // 여섯 관점의 지시가 **전부** 실렸다.
+    for (const d of DIMENSIONS) {
+      const heading = DIMENSION_INSTRUCTIONS[d].split('\n')[0]?.replace(/^## /, '### ') ?? ''
+      expect(sent[0], d).toContain(heading)
+    }
+    expect(sent[0]).toContain('결함 하나는 finding 하나다')
+    expect(sent[0]).toContain('"walkthrough"')
+    expect(r.findings).toHaveLength(1)
+    expect(r.findings[0]?.provenance.dimension).toBe('combined')
+    expect(r.walkthroughData?.highLevelSummary).toBe('합계 계산의 경계를 고쳤다')
+  })
+
+  it('combined 와 관점별 리뷰는 캐시를 나눈다', async () => {
+    const exe = await fakeClaude([CANDIDATE])
+    const cwd = await repoWithChange()
+    const split = await run(exe, cwd)
+    const combined = await run(exe, cwd, { combined: true })
+    expect(combined.fromCache).toBe(false)
+    expect(combined.reviewKey).not.toBe(split.reviewKey)
   })
 
   it('Devin 에게 스키마를 프롬프트로 알린다', async () => {

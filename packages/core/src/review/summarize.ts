@@ -92,9 +92,8 @@ export function parseSummaryOutput(raw: unknown): WalkthroughData | { error: str
   return { error: ajv.errorsText(validate.errors, { separator: '; ' }) }
 }
 
-const BASE = [
-  '너는 이 변경의 **워크스루**를 만든다. 결함을 찾는 것이 아니다 — 그건 다른 패스가 한다.',
-  '',
+/** 워크스루 작성 규칙. 따로 도는 세션과 리뷰 세션에 얹을 때가 같이 쓴다 */
+export const WALKTHROUGH_RULES = [
   '규칙:',
   '- 요약은 **무엇이 왜 바뀌었는지**를 쓴다. diff 를 다시 읽어 주는 것이 아니다.',
   '- 관련된 변경은 **한 행으로 통합하라.** 번역 파일 27개가 같은 이유로 바뀌었으면 한 행이다.',
@@ -102,6 +101,33 @@ const BASE = [
   '- 난이도는 리뷰어가 이 변경을 이해하는 데 드는 비용이다. 줄 수가 아니라 얽힘 정도다.',
   '- 확실하지 않은 항목은 **비워 둔다.** 채우려고 추측하지 마라.',
 ]
+
+const BASE = [
+  '너는 이 변경의 **워크스루**를 만든다. 결함을 찾는 것이 아니다 — 그건 다른 패스가 한다.',
+  '',
+  ...WALKTHROUGH_RULES,
+]
+
+/**
+ * 리뷰 세션에 **함께** 얹는 워크스루 지시.
+ *
+ * 워크스루 세션을 따로 띄우면 같은 diff 를 한 번 더 읽는다. 에이전트 프로바이더
+ * 에서는 그것만으로 세션 하나다. 리뷰가 한 세션일 때는 그 세션이 같이 쓴다.
+ */
+export function walkthroughAddendum(config: CodeRabbitConfig): string {
+  const lang = languageInstruction(config.language)
+  return [
+    '## 함께 낼 것: 워크스루',
+    '',
+    '결함과 **별개로** 이 변경의 워크스루를 `walkthrough` 에 쓴다. 결함 찾기와 섞지 마라 —',
+    '워크스루는 결함이 아니라 무엇이 왜 바뀌었는지다.',
+    '',
+    ...WALKTHROUGH_RULES,
+    ...(lang !== undefined ? ['', lang] : []),
+    '',
+    summarySuffix(config).replace('## 이번 패스: 워크스루 생성', '### 워크스루 항목'),
+  ].join('\n')
+}
 
 /** 켜진 섹션만 요청한다 — 끈 섹션을 생성하면 토큰과 시간을 버린다 */
 export function summarySuffix(config: CodeRabbitConfig): string {

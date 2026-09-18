@@ -349,6 +349,39 @@ export function withSuffix(built: BuiltPrefix, suffix: string): AssembledPrompt 
   }
 }
 
+/**
+ * 여섯 관점을 **한 세션**에서 보는 지시.
+ *
+ * 관점마다 세션을 띄우면 세션 여섯이 같은 파일을 각자 처음부터 읽는다. 에이전트
+ * 프로바이더(Devin)에서는 세션 하나가 몇 분에서 수십 분이고, 실측으로 후보 9개 중
+ * 4개가 관점 간 중복이었다 — 같은 README 결함이 카테고리만 바꿔 두 번 게시됐다.
+ *
+ * 관점별 지시의 "~만 본다"는 **그 관점 안의 범위**다. 한 세션에서는 전부 적용한다.
+ */
+export const COMBINED_INSTRUCTIONS = [
+  '## 이번 패스: 모든 관점을 한 번에',
+  '',
+  '아래 여섯 관점을 **전부** 적용해 한 번에 리뷰한다. 관점마다 따로 훑지 말고, 코드를',
+  '한 번 읽으며 모든 관점으로 본다. 각 관점의 "~만 본다"는 그 관점 안의 범위를 뜻한다.',
+  '',
+  '- **결함 하나는 finding 하나다.** 여러 관점에 걸리는 결함은 가장 맞는 category 하나로',
+  '  한 번만 쓴다.',
+  '- 관점 하나에서 아무것도 못 찾았다고 억지로 채우지 마라.',
+  '',
+  ...DIMENSIONS.map((d) => DIMENSION_INSTRUCTIONS[d].replace(/^## /, '### ')),
+].join('\n')
+
+/** 여섯 관점을 한 세션에서 보는 프롬프트. `extra` 는 같은 세션에서 함께 낼 것 */
+export function assembleCombinedPrompt(
+  opts: Omit<AssembleOptions, 'dimension'>,
+  extra?: string,
+): AssembledPrompt {
+  return withSuffix(
+    buildPrefix(opts.systemPrompt, opts.pack),
+    extra === undefined ? COMBINED_INSTRUCTIONS : `${COMBINED_INSTRUCTIONS}\n\n${extra}`,
+  )
+}
+
 export function assemblePrompt(opts: AssembleOptions): AssembledPrompt {
   return withSuffix(
     buildPrefix(opts.systemPrompt, opts.pack),

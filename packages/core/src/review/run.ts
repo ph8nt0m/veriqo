@@ -30,6 +30,7 @@ import {
 import { git, headSha } from '../git/run.js'
 import {
   type AssembledPrompt,
+  assembleCombinedPrompt,
   assemblePrompt,
   auditPrefix,
   type ContextPack,
@@ -64,7 +65,12 @@ import { renderLinkInfo, resolveLinkedRepos } from './linked.js'
 import { changedSymbols, renderUsages, scanUsages, type UsageScan } from './linked-usage.js'
 import { Semaphore } from './pool.js'
 import { parseReviewOutput, REVIEW_OUTPUT_SCHEMA, toFinding } from './schema.js'
-import { assembleSummaryPrompt, parseSummaryOutput, SUMMARY_OUTPUT_SCHEMA } from './summarize.js'
+import {
+  assembleSummaryPrompt,
+  parseSummaryOutput,
+  SUMMARY_OUTPUT_SCHEMA,
+  walkthroughAddendum,
+} from './summarize.js'
 import {
   applyVerdict,
   assembleVerifyPrompt,
@@ -174,6 +180,15 @@ export type ReviewRequest = {
    * `veriqo pr` 이 켠다. 차원들과 프리픽스를 공유하므로 추가 비용이 작다.
    */
   walkthrough?: boolean
+  /**
+   * 여섯 관점을 **한 세션**에서 본다. `walkthrough` 가 켜져 있으면 워크스루도 그
+   * 세션의 출력으로 받는다.
+   *
+   * 관점마다 세션을 띄우면 세션 여섯이 같은 파일을 각자 처음부터 읽는다. 에이전트
+   * 프로바이더에서는 그것이 리뷰 시간의 대부분이었다 (governance#15: 차원 세션
+   * 73분). 결과가 줄어드는지는 실측으로 비교해 정한다.
+   */
+  combined?: boolean
   /** 게시 게이트 설정 (ADR-0009 §4). 기본은 조용한 쪽이다 */
   gate?: GateConfig
   /** 문서·락파일만 바뀐 변경도 리뷰한다 */
@@ -296,11 +311,11 @@ export type ProgressEvent =
       window?: string
     }
   | { kind: 'cached'; reviewId: number; findings: number }
-  | { kind: 'dimension_start'; dimension: Dimension; prefixHash: string }
+  | { kind: 'dimension_start'; dimension: ReviewPass; prefixHash: string }
   /** 끊긴 리뷰를 이어 돌리며 이 차원은 남겨 둔 출력을 썼다 */
-  | { kind: 'dimension_reused'; dimension: Dimension }
-  | { kind: 'tool'; dimension: Dimension; name: string }
-  | { kind: 'dimension_done'; dimension: Dimension; findings: number; rejected: number }
+  | { kind: 'dimension_reused'; dimension: ReviewPass }
+  | { kind: 'tool'; dimension: ReviewPass; name: string }
+  | { kind: 'dimension_done'; dimension: ReviewPass; findings: number; rejected: number }
   | { kind: 'masked'; line: string }
   | { kind: 'skipped'; reason: string }
   | { kind: 'merged'; count: number }
@@ -323,6 +338,9 @@ export type ProgressEvent =
       verdict: VerifyResult['verdict'] | 'SCHEMA_ERROR'
       rebuttal: string
     }
+
+/** 리뷰 한 세션이 맡는 범위 — 관점 하나 또는 전부(`combined`) */
+export type ReviewPass = Dimension | 'combined'
 
 export type ReviewUsage = {
   inputTokens: number
@@ -612,7 +630,8 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
      * 더 나쁘게는 그 finding 이 새 모델이 낸 것처럼 보인다 — 품질을 비교하려는
      * 바로 그 순간에 비교가 거짓이 된다.
      */
-    engineVersion: `${ENGINE_VERSION}:${[...dimensions].sort().join('+')}:${providerKey(req.provider)}`,
+    // 한 세션으로 본 결과와 관점별로 본 결과는 다르다 — 캐시를 나눈다.
+    engineVersion: `${ENGINE_VERSION}:${req.combined === true ? 'combined:' : ''}${[...dimensions].sort().join('+')}:${providerKey(req.provider)}`,
   })
 
   // **값싼 경로를 먼저 쓴다** (ADR-0005). 진단을 컨텍스트에 넣어 리뷰어가
@@ -1056,8 +1075,28 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     survivors.push(kept)
   }
 
-  const runDimension = async (dimension: Dimension): Promise<void> => {
-    const assembled = assemblePrompt({ systemPrompt: sysPrompt, pack, dimension })
+  /** 한 세션에서 워크스루까지 받나 */
+  const foldWalkthrough = req.combined === true && req.walkthrough === true
+  const combinedSchema = {
+    type: 'object',
+    additionalProperties: false,
+    required: ['findings', 'walkthrough'],
+    properties: {
+      findings: REVIEW_OUTPUT_SCHEMA.properties.findings,
+      walkthrough: SUMMARY_OUTPUT_SCHEMA,
+    },
+  } as const
+
+  const runDimension = async (dimension: ReviewPass): Promise<void> => {
+    const assembled =
+      dimension === 'combined'
+        ? assembleCombinedPrompt(
+            { systemPrompt: sysPrompt, pack },
+            foldWalkthrough ? walkthroughAddendum(req.config) : undefined,
+          )
+        : assemblePrompt({ systemPrompt: sysPrompt, pack, dimension })
+    const schema =
+      dimension === 'combined' && foldWalkthrough ? combinedSchema : REVIEW_OUTPUT_SCHEMA
     req.onProgress?.({ kind: 'dimension_start', dimension, prefixHash: assembled.prefixHash })
 
     /**
@@ -1069,12 +1108,29 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     const structured =
       saved ??
       (
-        await callClaude(dimension, assembled, REVIEW_OUTPUT_SCHEMA, (name) =>
+        await callClaude(dimension, assembled, schema, (name) =>
           req.onProgress?.({ kind: 'tool', dimension, name }),
         )
       ).structuredOutput
 
-    const parsed = parseReviewOutput(structured)
+    // 워크스루를 함께 받았으면 떼어 낸다. **워크스루 실패가 리뷰를 막지 않는다.**
+    if (dimension === 'combined' && foldWalkthrough) {
+      const w = parseSummaryOutput((structured as { walkthrough?: unknown } | null)?.walkthrough)
+      if ('error' in w) {
+        req.onProgress?.({ kind: 'walkthrough_done', sections: 0 })
+      } else {
+        walkthroughData = w
+        req.onProgress?.({ kind: 'walkthrough_done', sections: Object.keys(w).length })
+      }
+    }
+    const reviewPart =
+      dimension === 'combined' &&
+      foldWalkthrough &&
+      structured !== null &&
+      typeof structured === 'object'
+        ? { findings: (structured as { findings?: unknown }).findings }
+        : structured
+    const parsed = parseReviewOutput(reviewPart)
     schemaRejected += parsed.rejected.length
     if (parsed.rejected.length > 0) {
       // 버리지 않고 기록한다 — 스키마 위반율이 프롬프트 품질의 지표다 (ADR-0009).
@@ -1165,8 +1221,13 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     // 차원을 병렬로 돌린다. 하나가 실패해도 나머지를 기다린 뒤 던진다 —
     // 즉시 던지면 아직 도는 claude 프로세스가 고아로 남는다.
     const dimSettled = await Promise.allSettled([
-      ...dimensions.map((d) => sem.run(async () => await runDimension(d))),
-      ...(req.walkthrough === true ? [sem.run(async () => await runWalkthrough())] : []),
+      ...(req.combined === true ? (['combined'] as const) : dimensions).map((d) =>
+        sem.run(async () => await runDimension(d)),
+      ),
+      // 한 세션에서 함께 받았으면 따로 띄우지 않는다.
+      ...(req.walkthrough === true && !foldWalkthrough
+        ? [sem.run(async () => await runWalkthrough())]
+        : []),
     ])
     // 검증은 차원 실행 중에 이미 시작되었다. 여기서 마무리만 기다린다.
     // 이미 `settled` 를 지났으므로 이 프로미스들은 **거부하지 않는다.**

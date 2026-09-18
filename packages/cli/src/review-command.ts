@@ -43,6 +43,8 @@ export type ReviewFlags = {
   cwd?: string
   /** 적대적 검증을 끈다. 정밀도를 포기하는 선택이다 */
   noVerify?: boolean
+  /** 여섯 관점을 한 세션에서 본다 */
+  combined?: boolean
   /** 정적분석을 끈다 */
   noStaticAnalysis?: boolean
   strictness?: 1 | 2 | 3
@@ -162,6 +164,7 @@ export async function reviewCommand(flags: ReviewFlags, io: CommandIo): Promise<
         scope,
         ...(flags.force === true ? { force: true } : {}),
         ...(flags.noVerify === true ? { verify: false } : {}),
+        ...(flags.combined === true ? { combined: true } : {}),
         ...(flags.noStaticAnalysis === true ? { staticAnalysis: false } : {}),
         ...(flags.noSkipRules === true ? { noSkipRules: true } : {}),
         ...(flags.concurrency !== undefined ? { concurrency: flags.concurrency } : {}),
@@ -216,6 +219,7 @@ export async function reviewCommand(flags: ReviewFlags, io: CommandIo): Promise<
       ...(flags.dryRun === true ? { dryRun: true } : {}),
       ...(flags.force === true ? { force: true } : {}),
       ...(flags.noVerify === true ? { verify: false } : {}),
+      ...(flags.combined === true ? { combined: true } : {}),
       ...(flags.noStaticAnalysis === true ? { staticAnalysis: false } : {}),
       ...(flags.noSkipRules === true ? { noSkipRules: true } : {}),
       ...(flags.strictness !== undefined || flags.minConfidence !== undefined
