@@ -10,6 +10,7 @@ import {
   extractJson,
   normalizeOutput,
   normalizeSeverity,
+  parseDevinRateLimit,
   parseLineRange,
   repairEscapes,
   runDevin,
@@ -363,5 +364,35 @@ describe('자식 프로세스 환경', () => {
     expect(seen).not.toContain(secret)
     // 빈 환경으로 띄운 것이 아니다 — PATH 는 있어야 devin 이 돈다.
     expect(seen).toMatch(/^PATH=/m)
+  })
+})
+
+describe('Devin 한도', () => {
+  // 실측 stderr 그대로다.
+  const REAL = [
+    'Error: Agent error: Reached free model rate limit. Upgrade to Max for higher limits, or switch',
+    'to a different model. Your limit will reset in 16 minutes. (trace ID: 8be37476): {',
+    '  "cognition.ai/errorKind": "unavailable",',
+    '  "cognition.ai/retryable": true',
+    '}',
+  ].join('\n')
+
+  it('한도 오류를 알아보고 해제 시각을 적힌 대로 읽는다', () => {
+    const now = 1_790_000_000_000
+    expect(parseDevinRateLimit(REAL, now)).toEqual({ resetsAt: 1_790_000_000 + 16 * 60 })
+  })
+
+  it('시간·초 단위도 읽는다', () => {
+    expect(parseDevinRateLimit('rate limit. reset in 2 hours', 0)).toEqual({ resetsAt: 7200 })
+    expect(parseDevinRateLimit('rate limit. reset in 30 seconds', 0)).toEqual({ resetsAt: 30 })
+  })
+
+  it('해제 시각이 없으면 지어내지 않는다', () => {
+    expect(parseDevinRateLimit('Reached free model rate limit.')).toEqual({})
+  })
+
+  it('한도가 아닌 오류는 한도가 아니다', () => {
+    expect(parseDevinRateLimit('Error: authentication failed')).toBeUndefined()
+    expect(parseDevinRateLimit('')).toBeUndefined()
   })
 })

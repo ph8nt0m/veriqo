@@ -377,6 +377,30 @@ export function normalizeOutput(parsed: unknown): unknown {
   return parsed
 }
 
+/**
+ * Devin 의 한도 오류를 읽는다. 한도가 아니면 undefined.
+ *
+ * 실측 (2026-09-18, 동시 세션 12개 무렵):
+ *
+ *     Error: Agent error: Reached free model rate limit. Upgrade to Max for higher
+ *     limits, or switch to a different model. Your limit will reset in 16 minutes.
+ *     { "cognition.ai/errorKind": "unavailable", "cognition.ai/retryable": true }
+ *
+ * 해제 시각은 **적힌 대로만** 읽는다. 없으면 비운다 — 지어낸 시각으로 기다리면
+ * 너무 일찍 두드리거나 너무 오래 쉰다.
+ */
+export function parseDevinRateLimit(
+  stderr: string,
+  now: number = Date.now(),
+): { resetsAt?: number } | undefined {
+  if (!/rate limit/i.test(stderr)) return undefined
+  const m = /reset in (\d+)\s*(second|minute|hour)s?/i.exec(stderr)
+  if (m === null) return {}
+  const unit = m[2]?.toLowerCase()
+  const seconds = Number(m[1]) * (unit === 'hour' ? 3600 : unit === 'minute' ? 60 : 1)
+  return { resetsAt: Math.floor(now / 1000) + seconds }
+}
+
 /** Devin CLI 를 돌리고 이벤트를 낸다. `runClaude` 와 같은 모양이다 */
 export function runDevin(prompt: string, opts: DevinOptions): DevinHandle {
   let child: ChildProcess | undefined
@@ -485,6 +509,17 @@ async function* iterate(
   if (hooks.isCancelled()) return
 
   if (exitCode !== 0 && exitCode !== null) {
+    // **한도는 한도로 알린다.** 일반 실패로 던지면 PR 에 failure 가 올라간다 —
+    // 코드에는 아무 문제가 없고 작성자가 고칠 수도 없다. `rate_limit` 이벤트를
+    // 먼저 흘리면 리뷰 쪽이 `claude` 한도와 같은 경로(통과 + 코멘트 + 대기)로 다룬다.
+    const limit = parseDevinRateLimit(stderr)
+    if (limit !== undefined) {
+      yield {
+        type: 'rate_limit',
+        status: 'rejected',
+        ...(limit.resetsAt !== undefined ? { resetsAt: limit.resetsAt } : {}),
+      }
+    }
     throw new DevinError(
       `devin 이 비정상 종료했다 (exit ${exitCode}): ${stderr.trim() || '(stderr 없음)'}`,
       stderr,

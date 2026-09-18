@@ -256,6 +256,37 @@ describe('리뷰 파이프라인', () => {
     }
   })
 
+  it('Devin 한도는 실패가 아니라 rate-limited 다 — PR 을 막지 않는다', async () => {
+    /**
+     * 실측: SWE-2 가 "free model rate limit" 에 걸려 exit 1 로 죽었고, 일반
+     * 실패로 처리돼 PR 에 failure 가 올라갔다. 코드에는 아무 문제가 없었다.
+     */
+    const dir = await mkdtemp(join(tmpdir(), 'veriqo-fake-devin-'))
+    const exe = join(dir, 'devin')
+    await writeFile(
+      exe,
+      [
+        '#!/bin/sh',
+        "echo 'Error: Agent error: Reached free model rate limit. Your limit will reset in 16 minutes.' >&2",
+        'exit 1',
+        '',
+      ].join('\n'),
+    )
+    await chmod(exe, 0o755)
+
+    const before = Math.floor(Date.now() / 1000)
+    const err = await run(exe, await repoWithChange(), {
+      verify: false,
+      provider: { kind: 'devin', model: 'swe-2-max', executable: exe },
+    }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(ReviewError)
+    expect((err as ReviewError).code).toBe('rate-limited')
+    // 적힌 16분을 그대로 들고 온다 — 그만큼 쉬었다가 다시 두드린다.
+    const retryAt = (err as ReviewError).retryAt ?? 0
+    expect(retryAt).toBeGreaterThanOrEqual(before + 16 * 60)
+    expect(retryAt).toBeLessThanOrEqual(before + 16 * 60 + 60)
+  })
+
   it('Devin 에게 스키마를 프롬프트로 알린다', async () => {
     /**
      * Devin 에는 `--json-schema` 가 없어서 스키마는 프롬프트로만 전달된다.

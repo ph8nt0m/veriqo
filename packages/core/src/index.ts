@@ -165,6 +165,7 @@ export {
   extractJson,
   normalizeOutput,
   normalizeSeverity,
+  parseDevinRateLimit,
   runDevin,
   stripRepoConfig,
 } from './provider/devin.js'
