@@ -524,6 +524,32 @@ describe('리뷰 파이프라인', () => {
     expect(r.walkthroughData?.highLevelSummary).toBe('합계 계산의 경계를 고쳤다')
   })
 
+  it('Devin 경로는 기본으로 한 세션이다 — 관점을 고르면 관점별로 돈다', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'veriqo-fake-devin-'))
+    const exe = join(dir, 'devin')
+    const calls = join(dir, 'calls')
+    await writeFile(
+      exe,
+      ['#!/bin/sh', `echo x >> '${calls}'`, `echo '{"findings":[]}'`, ''].join('\n'),
+    )
+    await chmod(exe, 0o755)
+    const provider = { kind: 'devin' as const, model: 'swe-2-max', executable: exe }
+    const base = { repoId: 'test/repo', scope: { uncommitted: true }, config: {}, verify: false }
+
+    const r = await runReview(db, { ...base, cwd: await repoWithChange(), provider })
+    expect((await readFile(calls, 'utf8')).trim().split('\n')).toHaveLength(1)
+    expect(r.reviewKey).toContain('combined')
+
+    // 관점을 직접 고르면 그 관점들로 돈다.
+    await runReview(db, {
+      ...base,
+      cwd: await repoWithChange(),
+      provider,
+      dimensions: ['correctness', 'security'],
+    })
+    expect((await readFile(calls, 'utf8')).trim().split('\n')).toHaveLength(3)
+  })
+
   it('combined 와 관점별 리뷰는 캐시를 나눈다', async () => {
     const exe = await fakeClaude([CANDIDATE])
     const cwd = await repoWithChange()

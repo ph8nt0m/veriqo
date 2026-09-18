@@ -527,6 +527,16 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
   }
   // 기본은 6차원 전부다. effort 로 차원을 끄지 않는다 (ADR-0004 · 0014).
   const dimensions = req.dimensions ?? DIMENSIONS
+  /**
+   * **Devin 경로의 기본은 한 세션이다.** 관점을 직접 고르면 관점별로 돈다.
+   *
+   * governance#15 실측 (둘 다 SWE-2): 관점 6개는 33분·세션 15개·자리 시간 124분,
+   * 한 세션은 12분·세션 1개. 게시된 결함은 같았고(CRLF·범위 스펙) 관점 6개에만
+   * 있던 중복 게시가 사라졌다. 놓친 둘은 관점 6개에서도 게이트가 보류한 것이었다.
+   * `claude` 경로는 관점별로 둔다 — 그쪽은 측정하지 않았다.
+   */
+  const combined =
+    req.combined ?? ((req.provider?.kind ?? 'claude') === 'devin' && req.dimensions === undefined)
   const collected = await collectDiffWithScope(req.cwd, req.scope ?? {})
   const all = collected.files
   if (all.length === 0) throw new ReviewError('변경된 파일이 없다', 'no-changes')
@@ -631,7 +641,7 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
      * 바로 그 순간에 비교가 거짓이 된다.
      */
     // 한 세션으로 본 결과와 관점별로 본 결과는 다르다 — 캐시를 나눈다.
-    engineVersion: `${ENGINE_VERSION}:${req.combined === true ? 'combined:' : ''}${[...dimensions].sort().join('+')}:${providerKey(req.provider)}`,
+    engineVersion: `${ENGINE_VERSION}:${combined ? 'combined:' : ''}${[...dimensions].sort().join('+')}:${providerKey(req.provider)}`,
   })
 
   // **값싼 경로를 먼저 쓴다** (ADR-0005). 진단을 컨텍스트에 넣어 리뷰어가
@@ -1076,7 +1086,7 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
   }
 
   /** 한 세션에서 워크스루까지 받나 */
-  const foldWalkthrough = req.combined === true && req.walkthrough === true
+  const foldWalkthrough = combined && req.walkthrough === true
   const combinedSchema = {
     type: 'object',
     additionalProperties: false,
@@ -1221,7 +1231,7 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     // 차원을 병렬로 돌린다. 하나가 실패해도 나머지를 기다린 뒤 던진다 —
     // 즉시 던지면 아직 도는 claude 프로세스가 고아로 남는다.
     const dimSettled = await Promise.allSettled([
-      ...(req.combined === true ? (['combined'] as const) : dimensions).map((d) =>
+      ...(combined ? (['combined'] as const) : dimensions).map((d) =>
         sem.run(async () => await runDimension(d)),
       ),
       // 한 세션에서 함께 받았으면 따로 띄우지 않는다.
