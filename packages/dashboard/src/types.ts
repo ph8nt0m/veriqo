@@ -180,7 +180,7 @@ export type LayerSummary = {
 
 export type StackResponse = {
   stack: { snapshotId: string; origin: string; layers: StackLayer[]; notes: string[] }
-  origin: 'generated' | 'repaired' | 'synthetic'
+  origin: 'generated' | 'repaired' | 'synthetic' | 'deferred'
   originLabel: string
   notes: string[]
   overview: {
@@ -212,7 +212,7 @@ export type StackResponse = {
 
 export type SnapshotEntry = {
   snapshotId: string
-  origin: 'generated' | 'repaired' | 'synthetic'
+  origin: 'generated' | 'repaired' | 'synthetic' | 'deferred'
   layers: number
   createdAt: number
   reviewId?: number

@@ -271,3 +271,32 @@ export function synthetic(input: BuildInput, reason: string): ChangeStack {
     ],
   }
 }
+
+/**
+ * **아직 만들지 않은** 스택. 파일 목록만 있고 레이어는 열 때 만든다.
+ *
+ * 모든 PR 에 레이어를 미리 만들면 PR 마다 모델 세션이 하나씩 더 든다. 대부분의
+ * PR 은 대시보드에서 열리지 않는다.
+ */
+export function deferred(input: BuildInput): ChangeStack {
+  const s = synthetic(input, '레이어는 이 화면을 열 때 만든다')
+  const layer = s.layers[0]
+  return {
+    ...s,
+    origin: 'deferred',
+    layers:
+      layer === undefined
+        ? []
+        : [
+            {
+              ...layer,
+              title: '전체 변경 (레이어를 만드는 중)',
+              rationale: '레이어는 이 화면을 열 때 만든다. 만들어지면 자동으로 바뀐다.',
+              files: layer.files.map((f) => ({
+                ...f,
+                ranges: f.ranges.map((r) => ({ ...r, summary: '아직 요약하지 않았다' })),
+              })),
+            },
+          ],
+  }
+}

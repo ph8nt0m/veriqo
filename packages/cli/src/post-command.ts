@@ -76,7 +76,7 @@ import { renderTouches, simulateMerge, touchesFrom } from '@veriqo/touches'
 import { NO_SELF_LOGIN, recordAcceptance, recordMissed } from './acceptance-service.js'
 import { ciFindings, mergeCiFindings } from './ci-analysis.js'
 import type { CommandIo } from './review-command.js'
-import { ensureStack } from './stack-service.js'
+import { deferStack } from './stack-service.js'
 import { toolsCacheDir } from './tools-command.js'
 import { currentLogin } from './watch-command.js'
 
@@ -370,10 +370,15 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
       )
     }
 
-    // Change Stack 레이어 (ADR-0020). **실패해도 리뷰를 깨뜨리지 않는다** —
-    // 레이어는 읽기 보조이고, 없다고 결함이 사라지는 것은 아니다.
+    /**
+     * Change Stack 레이어 (ADR-0020) — **여기서는 자리만 잡는다.**
+     *
+     * 모든 PR 에 레이어를 미리 만들면 PR 마다 모델 세션이 하나씩 더 든다. 대부분의
+     * PR 은 대시보드에서 열리지 않는다. 대시보드가 열거나 다이어그램 명령이 오면
+     * 그때 만든다 (`generateDeferredStack`).
+     */
     if (result.skipped === undefined) {
-      await ensureStack(db, {
+      deferStack(db, {
         repoId,
         repoRoot: root,
         snapshotId: result.patchId,

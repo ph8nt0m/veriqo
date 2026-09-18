@@ -515,17 +515,25 @@ export function App(): JSX.Element {
       return
     }
     let live = true
-    void client
-      .stack(patchId)
-      .then((s) => {
-        if (live) setStack(s)
-      })
-      .catch(() => {
-        // 404 가 정상이다. 오류 배너를 띄우면 없는 문제를 보여주게 된다.
-        if (live) setStack(undefined)
-      })
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const load = (): void => {
+      void client
+        .stack(patchId)
+        .then((s) => {
+          if (!live) return
+          setStack(s)
+          // **레이어는 열 때 만든다.** 아직이면 다 될 때까지 다시 읽는다.
+          if (s.origin === 'deferred') timer = setTimeout(load, 10_000)
+        })
+        .catch(() => {
+          // 404 가 정상이다. 오류 배너를 띄우면 없는 문제를 보여주게 된다.
+          if (live) setStack(undefined)
+        })
+    }
+    load()
     return () => {
       live = false
+      if (timer !== undefined) clearTimeout(timer)
     }
   }, [patchId])
 

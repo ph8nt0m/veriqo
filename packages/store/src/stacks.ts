@@ -16,7 +16,7 @@ export type NewStack = {
   snapshotId: string
   repoId: string
   reviewId?: number
-  origin: 'generated' | 'repaired' | 'synthetic'
+  origin: 'generated' | 'repaired' | 'synthetic' | 'deferred'
   layers: unknown[]
   notes: string[]
 }
@@ -31,10 +31,18 @@ export type NewStack = {
 export function saveStack(db: Db, input: NewStack): { saved: boolean; reason?: string } {
   const existing = findStack(db, input.snapshotId)
   if (existing !== undefined) {
-    if (input.origin === 'synthetic' && existing.origin !== 'synthetic') {
+    // 아직 만들지 않은 것은 있는 것을 덮지 않는다.
+    if (input.origin === 'deferred') {
+      return { saved: false, reason: '이 스냅샷의 스택이 이미 있다' }
+    }
+    if (
+      input.origin === 'synthetic' &&
+      existing.origin !== 'synthetic' &&
+      existing.origin !== 'deferred'
+    ) {
       return { saved: false, reason: '이미 정상 생성된 스택이 있어 합성으로 덮지 않았다' }
     }
-    if (existing.origin !== 'synthetic') {
+    if (existing.origin !== 'synthetic' && existing.origin !== 'deferred') {
       return { saved: false, reason: '이 스냅샷의 스택이 이미 있다 — 레이어를 고정한다' }
     }
   }

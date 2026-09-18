@@ -72,7 +72,11 @@ export type Diagram = {
  * **`synthetic` 을 정상으로 취급하지 않는다.** 생성이 누락됐을 때 만든
  * 대체물이고, 내용을 "finding 없음"이 아니라 **불완전**으로 읽어야 한다.
  */
-export const STACK_ORIGINS = ['generated', 'repaired', 'synthetic'] as const
+/**
+ * `deferred` — **아직 만들지 않았다.** 모든 PR 에 미리 만들면 PR 마다 모델 세션이
+ * 하나씩 더 든다. 대시보드에서 열 때 만든다.
+ */
+export const STACK_ORIGINS = ['generated', 'repaired', 'synthetic', 'deferred'] as const
 export type StackOrigin = (typeof STACK_ORIGINS)[number]
 
 export type ChangeStack = {
@@ -93,12 +97,14 @@ export function originLabel(origin: StackOrigin): string {
       return '생성 후 복구됨'
     case 'synthetic':
       return '⚠️ 합성 — 생성이 누락되어 대체했다. 내용이 불완전하다'
+    case 'deferred':
+      return '레이어를 지금 만드는 중이다 — 1~3분 뒤 자동으로 바뀐다'
   }
 }
 
 /** 이 스택을 믿고 "결함 없음"이라고 말해도 되나 */
 export function isComplete(stack: ChangeStack): boolean {
-  return stack.origin !== 'synthetic'
+  return stack.origin !== 'synthetic' && stack.origin !== 'deferred'
 }
 
 export type AnchoredFinding = {

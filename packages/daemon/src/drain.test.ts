@@ -1,6 +1,7 @@
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { closeDb, openDb, saveStack } from '@veriqo/store'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { DEFAULT_PORT, findFreePort, HOST } from './discovery.js'
 import { startDaemon } from './server.js'
@@ -103,6 +104,56 @@ describe('운영 API', () => {
       const res = await fetch(`http://${HOST}:${port}/api/reviews/1/cancel`, { method: 'POST' })
       expect(res.status).toBe(403)
     } finally {
+      await handle.close()
+    }
+  })
+})
+
+describe('Change Stack 은 열 때 만든다', () => {
+  /**
+   * 모든 PR 에 레이어를 미리 만들면 PR 마다 모델 세션이 하나씩 더 든다. 대시보드가
+   * 열면 그때 만들고, 화면은 다 될 때까지 다시 읽는다 — 그 사이 같은 것을 두 번
+   * 만들면 안 된다.
+   */
+  it('처음 열면 만들기 시작하고, 다시 열어도 겹쳐 만들지 않는다', async () => {
+    const db = openDb()
+    saveStack(db, {
+      snapshotId: 'snap-deferred',
+      repoId: 'github.com/acme/app',
+      origin: 'deferred',
+      layers: [],
+      notes: ['레이어는 이 화면을 열 때 만든다'],
+    })
+    closeDb(db)
+
+    const port = await findFreePort(DEFAULT_PORT + 1480)
+    if (port === undefined) throw new Error('포트를 찾지 못했다')
+    const calls: string[] = []
+    let finish: () => void = () => {}
+    const handle = await startDaemon({
+      port,
+      noStatic: true,
+      generateStack: (id) => {
+        calls.push(id)
+        return new Promise<void>((r) => {
+          finish = r
+        })
+      },
+    })
+    try {
+      const url = `http://${HOST}:${port}/api/stacks/snap-deferred`
+      const first = (await (await fetch(url)).json()) as { origin: string; originLabel: string }
+      expect(first.origin).toBe('deferred')
+      expect(first.originLabel).toContain('만드는 중')
+      await fetch(url)
+      expect(calls).toEqual(['snap-deferred'])
+      // 끝난 뒤에 다시 열면 (아직 deferred 라면) 다시 시도한다.
+      finish()
+      await new Promise((r) => setTimeout(r, 20))
+      await fetch(url)
+      expect(calls).toHaveLength(2)
+    } finally {
+      finish()
       await handle.close()
     }
   })

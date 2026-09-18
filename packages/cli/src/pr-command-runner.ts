@@ -47,7 +47,7 @@ import { buildChatService, buildImportService } from './learning-service.js'
 import { buildPlanService } from './plan-service.js'
 import { ownerRepoFrom } from './post-command.js'
 import type { CommandIo } from './review-command.js'
-import { stackDiagrams } from './stack-service.js'
+import { generateDeferredStack, stackDiagrams } from './stack-service.js'
 import { buildTouchService } from './touch-service.js'
 import { buildProposalService, buildVocabularyService } from './vocab-service.js'
 
@@ -252,6 +252,8 @@ export function buildServices(deps: ServiceDeps): CommandServices {
     if (snapshot === undefined) {
       return { diagrams: [], reason: '이 PR 을 아직 리뷰하지 않았다 — 리뷰를 먼저 돌려라.' }
     }
+    // 레이어를 PR 마다 미리 만들지 않는다 — 아직이면 지금 만든다.
+    await generateDeferredStack(deps.db, snapshot, { repoRoot: deps.repoRoot })
     return stackDiagrams(deps.db, snapshot)
   }
   services.touch =

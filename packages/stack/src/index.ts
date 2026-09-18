@@ -4,7 +4,7 @@
  * **range 가 핵심이다.** 요약·finding·앵커가 파일이 아니라 range 에 붙는다.
  */
 
-export { type BuildInput, buildStack, synthetic } from './build.js'
+export { type BuildInput, buildStack, deferred, synthetic } from './build.js'
 export {
   type AnchoredFinding,
   allPaths,

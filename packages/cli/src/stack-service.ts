@@ -1,19 +1,23 @@
 import {
   collectResult,
   type FileDiff,
+  git,
+  parseUnifiedDiff,
   REVIEW_TOOL_POLICY,
   renderFileDiff,
+  repoDir,
   runModel,
 } from '@veriqo/core'
 import {
   buildStack,
   buildStackPrompt,
   type ChangeStack,
+  deferred,
   STACK_DIFF_BUDGET,
   STACK_OUTPUT_SCHEMA,
   synthetic,
 } from '@veriqo/stack'
-import { type Db, findStack, saveStack } from '@veriqo/store'
+import { type Db, findReviewById, findStack, saveStack } from '@veriqo/store'
 
 /**
  * 레이어 생성 (ADR-0020).
@@ -87,7 +91,8 @@ export async function ensureStack(db: Db, input: StackInput): Promise<StackOutco
   // **스냅샷 단위로 고정한다.** 같은 변경을 다시 리뷰해도 레이어를 다시
   // 만들지 않는다 — 재생성하면 제목·순서가 달라져 링크와 앵커가 깨진다.
   const existing = findStack(db, input.snapshotId)
-  if (existing !== undefined && existing.origin !== 'synthetic') {
+  // 합성(실패 대체물)과 아직 안 만든 것은 다시 만든다.
+  if (existing !== undefined && existing.origin !== 'synthetic' && existing.origin !== 'deferred') {
     input.onLog?.(`레이어 재사용 (${existing.origin})`)
     return {
       created: false,
@@ -219,4 +224,62 @@ export function priority(path: string): number {
   if (LOW_VALUE.some((re) => re.test(path))) return 3
   if (TEST.test(path)) return 2
   return 1
+}
+
+/**
+ * 레이어를 **만들지 않고** 자리만 잡는다 — PR 을 게시할 때 쓴다.
+ *
+ * 모든 PR 에 레이어를 미리 만들면 PR 마다 모델 세션이 하나씩 더 든다. 대부분의
+ * PR 은 대시보드에서 열리지 않는다. 파일 목록만 남기고, 열 때 만든다
+ * (`generateDeferredStack`).
+ */
+export function deferStack(db: Db, input: StackInput): void {
+  const stack = deferred({ snapshotId: input.snapshotId, files: input.files, raw: undefined })
+  const saved = saveStack(db, {
+    snapshotId: input.snapshotId,
+    repoId: input.repoId,
+    origin: stack.origin,
+    layers: stack.layers,
+    notes: stack.notes,
+    ...(input.reviewId !== undefined ? { reviewId: input.reviewId } : {}),
+  })
+  input.onLog?.(
+    saved.saved ? '레이어는 열 때 만든다' : `레이어 자리 잡기 생략: ${saved.reason ?? ''}`,
+  )
+}
+
+/**
+ * 아직 안 만든 레이어를 **지금** 만든다 — 대시보드가 열었거나 다이어그램 명령이 왔다.
+ *
+ * 입력은 리뷰 기록에서 다시 세운다: 관리 클론에서 그 리뷰의 base..head diff.
+ * 이미 만들어졌거나 리뷰 기록이 없으면 아무것도 하지 않는다.
+ */
+export async function generateDeferredStack(
+  db: Db,
+  snapshotId: string,
+  /** 관리 클론의 루트(작업공간) 또는 그 리포의 클론 경로 */
+  where: { workspace: string } | { repoRoot: string },
+  onLog?: (line: string) => void,
+  /** 테스트에서 가짜 `claude` 로 바꾼다 */
+  executable?: string,
+): Promise<void> {
+  const row = findStack(db, snapshotId)
+  if (row === undefined || row.origin !== 'deferred' || row.reviewId === null) return
+  const review = findReviewById(db, row.reviewId)
+  if (review === undefined || review.baseSha === null || review.headSha === null) return
+  const [owner, repo] = review.repoId.split('/').slice(-2)
+  if (owner === undefined || repo === undefined) return
+  const repoRoot = 'repoRoot' in where ? where.repoRoot : repoDir(where.workspace, owner, repo)
+  const diff = await git(['diff', '--no-color', '--no-ext-diff', review.baseSha, review.headSha], {
+    cwd: repoRoot,
+  })
+  await ensureStack(db, {
+    repoId: review.repoId,
+    repoRoot,
+    snapshotId,
+    reviewId: row.reviewId,
+    files: parseUnifiedDiff(diff),
+    ...(onLog !== undefined ? { onLog } : {}),
+    ...(executable !== undefined ? { executable } : {}),
+  })
 }

@@ -446,7 +446,7 @@ export const changeStacks = sqliteTable(
     /** 어느 리뷰가 만들었나. 리뷰가 지워져도 스택은 남는다 */
     reviewId: integer('review_id'),
     /** `generated` · `repaired` · **`synthetic`** — 신뢰 신호다 */
-    origin: text('origin', { enum: ['generated', 'repaired', 'synthetic'] }).notNull(),
+    origin: text('origin', { enum: ['generated', 'repaired', 'synthetic', 'deferred'] }).notNull(),
     /** JSON. `Layer[]` */
     layers: text('layers', { mode: 'json' }).notNull().$type<unknown[]>(),
     /** JSON. 복구·대체 기록. **사용자에게 보여 준다** */

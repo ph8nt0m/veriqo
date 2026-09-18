@@ -66,6 +66,21 @@ describe('스택 저장', () => {
     expect(findStack(db, 'snap1')?.notes).toEqual(['ghost.ts 를 뺐다'])
   })
 
+  it('아직 안 만든 자리는 무엇도 덮지 않는다', () => {
+    save({ origin: 'generated' })
+    expect(save({ origin: 'deferred', notes: ['열 때 만든다'] }).saved).toBe(false)
+    expect(findStack(db, 'snap1')?.origin).toBe('generated')
+  })
+
+  it('아직 안 만든 자리는 만든 것으로 덮인다 — 열었을 때 만든 결과가 올라와야 한다', () => {
+    save({ origin: 'deferred', notes: ['열 때 만든다'] })
+    expect(save({ origin: 'generated' }).saved).toBe(true)
+    expect(findStack(db, 'snap1')?.origin).toBe('generated')
+    // 생성이 실패하면 합성으로라도 바뀐다 — "만드는 중"에 영원히 머물면 안 된다.
+    save({ snapshotId: 'snap2', origin: 'deferred', notes: [] })
+    expect(save({ snapshotId: 'snap2', origin: 'synthetic', notes: ['실패'] }).saved).toBe(true)
+  })
+
   it('없는 스냅샷은 undefined 다', () => {
     expect(findStack(db, 'nope')).toBeUndefined()
   })

@@ -5,14 +5,17 @@ import {
   appCredentialsFrom,
   applyCredentials,
   beginShutdown,
+  defaultWorkspaceRoot,
   interruptAllChildren,
   loadCredentialsFile,
   providerFromEnv,
   waitForChildren,
 } from '@veriqo/core'
 import { baseUrl, configDir, type DaemonInfo, discoverDaemon, startDaemon } from '@veriqo/daemon'
+import { closeDb, dataDir, openDb } from '@veriqo/store'
 import { orgWatchCommand } from './org-watch-command.js'
 import type { CommandIo } from './review-command.js'
+import { generateDeferredStack } from './stack-service.js'
 
 /**
  * `veriqo daemon` + CLI 위임 (ADR-0012).
@@ -106,6 +109,20 @@ export async function daemonCommand(flags: DaemonFlags, io: CommandIo): Promise<
     ...(flags.staticDir !== undefined ? { staticDir: flags.staticDir } : {}),
     ...(flags.publicUrl !== undefined ? { publicUrl: flags.publicUrl } : {}),
     ...(password !== undefined ? { password } : {}),
+    // 대시보드가 연 Change Stack 을 그때 만든다 — PR 마다 미리 만들지 않는다.
+    generateStack: async (snapshotId) => {
+      const db = openDb()
+      try {
+        await generateDeferredStack(
+          db,
+          snapshotId,
+          { workspace: defaultWorkspaceRoot(dataDir()) },
+          (l) => io.stderr(`레이어: ${l}`),
+        )
+      } finally {
+        closeDb(db)
+      }
+    },
     // **데몬이 감시를 소유한다.** 별도 터미널 프로세스를 띄우지 않아도
     // 대시보드에서 켠 조직이 돌아간다 (ADR-0012).
     poll: async (org, cfg) => {

@@ -112,6 +112,13 @@ export type ServerOptions = {
    * 종료 경로가 정리를 하고, launchd(KeepAlive)가 새 코드로 다시 띄운다.
    */
   onDrained?: () => void
+  /**
+   * 아직 안 만든 Change Stack 을 만든다 — 대시보드가 열었을 때.
+   *
+   * 레이어 생성은 CLI 쪽(`stack-service`)에 있어 주입받는다. 없으면 만들지 않고
+   * 자리만 보여 준다.
+   */
+  generateStack?: (snapshotId: string) => Promise<void>
   port?: number
   /** localhost 밖으로 열려면 인증이 필요하다. v1 은 인증이 없으므로 거부한다 */
   host?: string
@@ -898,6 +905,21 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
     const row = findStack(db, id)
     if (row === undefined) return c.json({ error: `스냅샷 ${id} 의 레이어가 없다` }, 404)
 
+    // **열었으니 지금 만든다.** 모든 PR 에 미리 만들면 PR 마다 세션이 하나씩 더 든다.
+    // 같은 스냅샷을 두 번 만들지 않는다 — 화면은 다 될 때까지 다시 읽는다.
+    if (
+      row.origin === 'deferred' &&
+      opts.generateStack !== undefined &&
+      !generatingStacks.has(id)
+    ) {
+      generatingStacks.add(id)
+      log(`레이어 생성 시작 (${id.slice(0, 7)}) — 대시보드가 열었다`)
+      void opts
+        .generateStack(id)
+        .catch((e: unknown) => log(`레이어 생성 실패 (${id.slice(0, 7)}): ${String(e)}`))
+        .finally(() => generatingStacks.delete(id))
+    }
+
     const stack: ChangeStack = {
       snapshotId: row.snapshotId,
       origin: row.origin,
@@ -1409,6 +1431,9 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
       },
     )
   })
+
+  /** 지금 만들고 있는 Change Stack. 같은 스냅샷을 겹쳐 만들지 않는다 */
+  const generatingStacks = new Set<string>()
 
   /**
    * 지금 무엇이 돌고 무엇이 기다리나.
