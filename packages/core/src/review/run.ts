@@ -15,13 +15,14 @@ import {
 import { patchId, reviewKey, stableHash } from '../diff/normalize.js'
 import type { FileDiff } from '../diff/parse.js'
 import { baseOf, collectDiffWithScope, type ScopeFlags } from '../diff/scope.js'
-import type {
-  Category,
-  Exploitability,
-  Finding,
-  FindingType,
-  Reachability,
-  Severity,
+import {
+  type Category,
+  type Exploitability,
+  type Finding,
+  type FindingType,
+  type Reachability,
+  type Severity,
+  severityRank,
 } from '../finding.js'
 import { git, headSha } from '../git/run.js'
 import {
@@ -148,6 +149,12 @@ export type ReviewRequest = {
    * 선택이므로 기본값이 아니다.
    */
   verify?: boolean
+  /**
+   * 머지를 막는 severity (게이트의 `failOn`). 검증 범위를 정하는 데 쓴다.
+   *
+   * Devin 경로는 이 severity **이상만** 적대적 검증을 한다 — 기본 `critical`.
+   */
+  blockSeverity?: 'critical' | 'major' | 'minor'
   /** 동시 `claude` 프로세스 수. 기본 4 */
   concurrency?: number
   /**
@@ -938,6 +945,20 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
   }
 
   const verifyEnabled = req.verify !== false
+  /**
+   * **검증할 가치가 있는 것만 검증한다** (Devin 경로).
+   *
+   * SWE-2 의 적대적 검증은 오늘 15번 전부 CONFIRMED 였다 — 같은 모델이 자기
+   * 결과를 반박하지 못했고, SWE-2 는 리뷰 중에 이미 `exec` 로 코드를 돌려 확인한다.
+   * 그런데 PR 하나의 세션 시간 중 41% 를 썼다 (governance#15: 차원 73분 · 검증 51분).
+   *
+   * 검증이 막아야 할 사고는 **오탐이 머지를 막는 것**이다. 그래서 머지를 막을 수
+   * 있는 severity 이상만 검증한다. `claude` 경로는 그대로 전부 검증한다.
+   */
+  const verifyFloor: Severity | undefined =
+    (req.provider?.kind ?? 'claude') === 'devin' ? (req.blockSeverity ?? 'critical') : undefined
+  const needsVerify = (f: Finding): boolean =>
+    verifyFloor === undefined || severityRank(f.severity) >= severityRank(verifyFloor)
   const survivors: Finding[] = []
   /**
    * 검증 작업. **거부를 즉시 붙잡아 둔 형태로만 담는다.**
@@ -1088,7 +1109,19 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     // **파이프라이닝**: 이 차원이 끝나는 즉시 검증을 건다. 다른 차원이 아직
     // 돌고 있어도 세마포어에 빈 자리가 생기면 검증이 시작된다 (ADR-0004).
     if (verifyEnabled) {
-      for (const f of fresh) verifyTasks.push(settled(sem.run(async () => await verifyOne(f))))
+      for (const f of fresh) {
+        if (needsVerify(f)) {
+          verifyTasks.push(settled(sem.run(async () => await verifyOne(f))))
+        } else {
+          survivors.push({
+            ...f,
+            provenance: {
+              ...f.provenance,
+              verifySkipped: `${f.severity} — 머지를 막는 ${verifyFloor} 미만이라 검증하지 않았다`,
+            },
+          })
+        }
+      }
     } else {
       survivors.push(...fresh)
     }

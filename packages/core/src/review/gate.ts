@@ -132,7 +132,8 @@ export function applyGate(findings: readonly Finding[], config: GateConfig = {})
       })
       continue
     }
-    if (holdPlausible && f.verdict === 'PLAUSIBLE') {
+    // 정책으로 검증하지 않은 것은 "확정하지 못했다"가 아니다 — 보류 사유가 아니다.
+    if (holdPlausible && f.verdict === 'PLAUSIBLE' && f.provenance.verifySkipped === undefined) {
       held.push({
         finding: f,
         reason: '검증이 실행 경로를 확정하지 못했다 (PLAUSIBLE)',

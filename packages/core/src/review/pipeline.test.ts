@@ -287,6 +287,94 @@ describe('리뷰 파이프라인', () => {
     expect(retryAt).toBeLessThanOrEqual(before + 16 * 60 + 60)
   })
 
+  it('Devin 경로는 머지를 막을 수 있는 것만 검증한다', async () => {
+    /**
+     * SWE-2 의 적대적 검증은 15번 전부 CONFIRMED 였고 PR 하나의 세션 시간 중
+     * 41% 를 썼다. 오탐이 머지를 막는 사고만 막으면 된다.
+     */
+    const dir = await mkdtemp(join(tmpdir(), 'veriqo-fake-devin-'))
+    const exe = join(dir, 'devin')
+    const calls = join(dir, 'verify-calls')
+    const critical = {
+      ...CANDIDATE,
+      severity: 'critical',
+      snippet: '치명',
+      lineStart: 1,
+      lineEnd: 1,
+    }
+    const minor = { ...CANDIDATE, severity: 'minor', snippet: '사소', lineStart: 30, lineEnd: 30 }
+    const fence = (o: unknown): string => `\`\`\`json\n${JSON.stringify(o)}\n\`\`\``
+    await writeFile(
+      exe,
+      [
+        '#!/bin/sh',
+        'for a; do last="$a"; done',
+        'case "$last" in',
+        "  *'검증자'*)",
+        `    echo x >> '${calls}'`,
+        "    cat <<'OUT'",
+        fence({ verdict: 'CONFIRMED', rebuttal: '반증하지 못했다' }),
+        'OUT',
+        '    ;;',
+        '  *)',
+        "    cat <<'OUT'",
+        fence({ findings: [critical, minor] }),
+        'OUT',
+        '    ;;',
+        'esac',
+        '',
+      ].join('\n'),
+    )
+    await chmod(exe, 0o755)
+
+    const r = await run(exe, await repoWithChange(), {
+      provider: { kind: 'devin', model: 'swe-2-max', executable: exe },
+    })
+    // 검증은 critical 하나에만 떴다.
+    expect((await readFile(calls, 'utf8')).trim().split('\n')).toHaveLength(1)
+    const bySeverity = Object.fromEntries(r.findings.map((f) => [f.severity, f]))
+    expect(bySeverity.critical?.verdict).toBe('CONFIRMED')
+    // 검증하지 않은 것도 **게시된다** — PLAUSIBLE 이라는 이유로 보류되면 사라진다.
+    expect(bySeverity.minor?.verdict).toBe('PLAUSIBLE')
+    expect(bySeverity.minor?.provenance.verifySkipped).toContain('critical 미만')
+    expect(r.held).toHaveLength(0)
+  })
+
+  it('머지 차단 기준을 낮추면 검증 범위도 따라 넓어진다', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'veriqo-fake-devin-'))
+    const exe = join(dir, 'devin')
+    const calls = join(dir, 'verify-calls')
+    const major = { ...CANDIDATE, severity: 'major' }
+    const fence = (o: unknown): string => `\`\`\`json\n${JSON.stringify(o)}\n\`\`\``
+    await writeFile(
+      exe,
+      [
+        '#!/bin/sh',
+        'for a; do last="$a"; done',
+        'case "$last" in',
+        "  *'검증자'*)",
+        `    echo x >> '${calls}'`,
+        "    cat <<'OUT'",
+        fence({ verdict: 'CONFIRMED', rebuttal: '반증하지 못했다' }),
+        'OUT',
+        '    ;;',
+        '  *)',
+        "    cat <<'OUT'",
+        fence({ findings: [major] }),
+        'OUT',
+        '    ;;',
+        'esac',
+        '',
+      ].join('\n'),
+    )
+    await chmod(exe, 0o755)
+    await run(exe, await repoWithChange(), {
+      blockSeverity: 'major',
+      provider: { kind: 'devin', model: 'swe-2-max', executable: exe },
+    })
+    expect((await readFile(calls, 'utf8')).trim().split('\n')).toHaveLength(1)
+  })
+
   it('Devin 에게 스키마를 프롬프트로 알린다', async () => {
     /**
      * Devin 에는 `--json-schema` 가 없어서 스키마는 프롬프트로만 전달된다.

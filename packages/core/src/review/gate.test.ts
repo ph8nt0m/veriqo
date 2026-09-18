@@ -61,6 +61,16 @@ describe('기본값은 조용한 쪽이다', () => {
 })
 
 describe('strictness 3단계', () => {
+  it('정책으로 검증하지 않은 PLAUSIBLE 은 보류하지 않는다', () => {
+    // "확정하지 못했다"가 아니라 "검증하지 않았다" 다. 보류하면 게시될 것이 사라진다.
+    const f = finding({ verdict: 'PLAUSIBLE' })
+    const skipped = {
+      ...f,
+      provenance: { ...f.provenance, verifySkipped: 'minor — critical 미만' },
+    }
+    expect(applyGate([skipped]).post).toHaveLength(1)
+  })
+
   it('1 은 관대하다 (info 까지 게시, PLAUSIBLE 허용)', () => {
     const t = thresholdsFor(1)
     expect(t.minSeverity).toBe('info')

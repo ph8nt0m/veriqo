@@ -278,6 +278,8 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
       ...(lastReviewed !== undefined ? { incrementalFrom: lastReviewed.headSha } : {}),
       // **어디로 코드가 나가는지는 설정이 정한다.** 기본은 로컬 `claude` 다.
       provider: providerFromEnv(process.env),
+      // 검증 범위가 이것을 따른다 — 머지를 막을 수 있는 것만 검증한다 (Devin 경로).
+      ...(flags.failOn !== undefined ? { blockSeverity: flags.failOn } : {}),
       onProgress: (e: ProgressEvent) => {
         if (e.kind === 'started') {
           // 여기서부터 이 프로세스가 이 리뷰의 주인이다.
