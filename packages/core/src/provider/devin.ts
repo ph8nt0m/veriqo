@@ -184,6 +184,18 @@ function holdSlot(sem: Semaphore): Promise<() => void> {
   })
 }
 
+/** 답 없이 끝난 세션을 다시 물을 때 덧붙이는 말. 출력 형식 안내보다 앞에 온다 */
+export const DEVIN_RETRY_NOTE = [
+  '',
+  '',
+  '---',
+  '',
+  '## 다시 묻는다',
+  '',
+  '앞선 시도가 답(JSON)을 내지 않고 끝났다. 탐색을 줄이고, **지금까지 확인한 것만으로**',
+  '결론을 내서 반드시 마지막에 JSON 을 낸다. 확인하지 못한 부분은 지어내지 말고 확신을 낮춘다.',
+].join('\n')
+
 export type DevinOptions = {
   /** 리뷰 대상 리포 */
   cwd: string
@@ -498,7 +510,7 @@ async function* iterate(
     pluginErrors: [],
   }
 
-  const args = [
+  const argsFor = (extra: string): string[] => [
     '--model',
     opts.model,
     // CI 스크립트용. 대화형 신뢰 확인을 건너뛴다.
@@ -510,83 +522,116 @@ async function* iterate(
     sanitizeArg(
       DEVIN_TOOL_NOTE +
         prompt +
+        extra +
         (opts.jsonSchema !== undefined ? devinOutputNote(opts.jsonSchema) : ''),
     ),
   ]
 
-  // 계정 전체의 동시 세션 한도. 자리가 날 때까지 줄을 선다 — 상한 시간은 뜬 뒤부터 잰다.
-  const release = await holdSlot(DEVIN_SLOTS)
-  if (hooks.isCancelled()) {
-    release()
-    return
+  /** 세션 한 번. 취소됐으면 undefined */
+  const attempt = async (
+    args: string[],
+  ): Promise<{ exitCode: number | null; stdout: string; stderr: string } | undefined> => {
+    // 계정 전체의 동시 세션 한도. 자리가 날 때까지 줄을 선다 — 상한 시간은 뜬 뒤부터 잰다.
+    const release = await holdSlot(DEVIN_SLOTS)
+    if (hooks.isCancelled()) {
+      release()
+      return undefined
+    }
+    /**
+     * **종료가 시작됐으면 새 세션을 띄우지 않는다.**
+     *
+     * 종료는 떠 있는 세션에 SIGINT 를 보낸다. 그 세션이 끝나며 비운 자리를 줄 서
+     * 있던 호출이 잡으면, 데몬이 막 내려가는 순간 새 세션이 떠서 고아가 된다 —
+     * 실측으로 재시작 한 번에 3개가 ppid 1 로 남았다.
+     */
+    if (isShuttingDown()) {
+      release()
+      throw new DevinError('데몬 종료 중이라 새 세션을 띄우지 않는다')
+    }
+
+    let child: ChildProcess
+    try {
+      child = spawn(opts.executable ?? 'devin', args, {
+        cwd: opts.cwd,
+        // 자격증명을 물려주지 않는다 — 셸이 열려 있다.
+        env: { ...scrubEnv(process.env), PAGER: 'cat' },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached: true,
+      })
+    } catch (e) {
+      release()
+      throw e
+    }
+    // **프로세스가 실제로 끝났을 때** 자리를 돌려준다. 상한 시간에 걸리면 SIGINT
+    // 뒤 곧바로 실패로 넘어가는데, 그때 돌려주면 끝나 가는 세션과 새 세션이 겹친다.
+    child.once('exit', release)
+    child.once('error', release)
+    hooks.setChild(child)
+    // 부모가 죽어도 이 그룹은 살아남는다. 종료할 때 끊을 수 있게 적어 둔다.
+    const untrack = trackChild(child.pid)
+    child.once('exit', untrack)
+    child.once('error', untrack)
+
+    let stdout = ''
+    let stderr = ''
+    child.stdout?.setEncoding('utf8')
+    child.stderr?.setEncoding('utf8')
+    child.stdout?.on('data', (d: string) => {
+      stdout += d
+    })
+    child.stderr?.on('data', (d: string) => {
+      stderr += d
+    })
+
+    const timeoutMs = opts.timeoutMs ?? DEVIN_TIMEOUT_MS
+    const exitCode = await new Promise<number | null>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        try {
+          if (child.pid !== undefined) process.kill(-child.pid, 'SIGINT')
+        } catch {
+          child.kill('SIGINT')
+        }
+        reject(new DevinError(`${Math.round(timeoutMs / 60000)}분 안에 끝나지 않았다`, stderr))
+      }, timeoutMs)
+      child.on('error', (e) => {
+        clearTimeout(timer)
+        reject(new DevinError(`devin 을 실행하지 못했다: ${e.message}`))
+      })
+      child.on('close', (code) => {
+        clearTimeout(timer)
+        resolve(code)
+      })
+    })
+    return { exitCode, stdout, stderr }
   }
+
   /**
-   * **종료가 시작됐으면 새 세션을 띄우지 않는다.**
+   * **답 없이 끝나면 한 번만 다시 묻는다.**
    *
-   * 종료는 떠 있는 세션에 SIGINT 를 보낸다. 그 세션이 끝나며 비운 자리를 줄 서
-   * 있던 호출이 잡으면, 데몬이 막 내려가는 순간 새 세션이 떠서 고아가 된다 —
-   * 실측으로 재시작 한 번에 3개가 ppid 1 로 남았다.
+   * 실측으로 SWE-2 가 탐색하던 중에 JSON 을 내지 않고 세션을 끝냈다 ("Let me
+   * check the governance policy…" 가 마지막 말이었다). 리뷰가 한 세션이 된 뒤로는
+   * 그 한 번의 실패가 리뷰 전체의 실패이고, PR 에 failure 가 올라간다.
+   *
+   * 한도·비정상 종료는 다시 묻지 않는다 — 다시 물어도 같다. 두 번째도 답이 없으면
+   * 지어내지 않고 실패한다.
    */
-  if (isShuttingDown()) {
-    release()
-    throw new DevinError('데몬 종료 중이라 새 세션을 띄우지 않는다')
+  let outcome: { exitCode: number | null; stdout: string; stderr: string } | undefined
+  let noAnswer: string | undefined
+  let tries = 0
+  for (let n = 1; n <= 2; n++) {
+    tries = n
+    outcome = await attempt(argsFor(n === 1 ? '' : DEVIN_RETRY_NOTE))
+    if (outcome === undefined || hooks.isCancelled()) return
+    if (outcome.exitCode !== 0 && outcome.exitCode !== null) break
+    noAnswer =
+      outcome.stdout.trim() === ''
+        ? `devin 이 아무 출력도 내지 않았다 (exit ${outcome.exitCode})`
+        : extractJson(outcome.stdout) === undefined
+          ? `출력에서 JSON 을 찾지 못했다: ${outcome.stdout.slice(0, 200)}`
+          : undefined
+    if (noAnswer === undefined || isShuttingDown()) break
   }
-
-  let child: ChildProcess
-  try {
-    child = spawn(opts.executable ?? 'devin', args, {
-      cwd: opts.cwd,
-      // 자격증명을 물려주지 않는다 — 셸이 열려 있다.
-      env: { ...scrubEnv(process.env), PAGER: 'cat' },
-      stdio: ['ignore', 'pipe', 'pipe'],
-      detached: true,
-    })
-  } catch (e) {
-    release()
-    throw e
-  }
-  // **프로세스가 실제로 끝났을 때** 자리를 돌려준다. 상한 시간에 걸리면 SIGINT
-  // 뒤 곧바로 실패로 넘어가는데, 그때 돌려주면 끝나 가는 세션과 새 세션이 겹친다.
-  child.once('exit', release)
-  child.once('error', release)
-  hooks.setChild(child)
-  // 부모가 죽어도 이 그룹은 살아남는다. 종료할 때 끊을 수 있게 적어 둔다.
-  const untrack = trackChild(child.pid)
-  child.once('exit', untrack)
-  child.once('error', untrack)
-
-  let stdout = ''
-  let stderr = ''
-  child.stdout?.setEncoding('utf8')
-  child.stderr?.setEncoding('utf8')
-  child.stdout?.on('data', (d: string) => {
-    stdout += d
-  })
-  child.stderr?.on('data', (d: string) => {
-    stderr += d
-  })
-
-  const timeoutMs = opts.timeoutMs ?? DEVIN_TIMEOUT_MS
-  const exitCode = await new Promise<number | null>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      try {
-        if (child.pid !== undefined) process.kill(-child.pid, 'SIGINT')
-      } catch {
-        child.kill('SIGINT')
-      }
-      reject(new DevinError(`${Math.round(timeoutMs / 60000)}분 안에 끝나지 않았다`, stderr))
-    }, timeoutMs)
-    child.on('error', (e) => {
-      clearTimeout(timer)
-      reject(new DevinError(`devin 을 실행하지 못했다: ${e.message}`))
-    })
-    child.on('close', (code) => {
-      clearTimeout(timer)
-      resolve(code)
-    })
-  })
-
-  if (hooks.isCancelled()) return
+  const { exitCode, stdout, stderr } = outcome ?? { exitCode: null, stdout: '', stderr: '' }
 
   if (exitCode !== 0 && exitCode !== null) {
     // **한도는 한도로 알린다.** 일반 실패로 던지면 PR 에 failure 가 올라간다 —
@@ -612,14 +657,10 @@ async function* iterate(
    * 실측에서 exit 0 인데 출력이 0자인 경우를 봤다. 그대로 넘기면 "결함 없음"
    * 으로 읽히는데, 그것은 모델이 답을 안 준 것과 전혀 다르다.
    */
-  if (stdout.trim() === '') {
-    throw new DevinError(`devin 이 아무 출력도 내지 않았다 (exit ${exitCode})`, stderr)
+  if (noAnswer !== undefined) {
+    throw new DevinError(`${noAnswer} (${tries}번 물었다)`, stderr)
   }
-
   const parsed = extractJson(stdout)
-  if (parsed === undefined) {
-    throw new DevinError(`출력에서 JSON 을 찾지 못했다: ${stdout.slice(0, 200)}`, stderr)
-  }
 
   yield {
     type: 'result',

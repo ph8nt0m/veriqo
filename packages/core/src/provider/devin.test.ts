@@ -396,3 +396,66 @@ describe('Devin 한도', () => {
     expect(parseDevinRateLimit('')).toBeUndefined()
   })
 })
+
+describe('답 없이 끝난 세션', () => {
+  /**
+   * 실측으로 SWE-2 가 탐색하던 중에 JSON 을 내지 않고 세션을 끝냈다. 리뷰가 한
+   * 세션이 된 뒤로는 그 한 번의 실패가 리뷰 전체의 실패다.
+   */
+  const fake = async (lines: string[]): Promise<{ exe: string; dir: string }> => {
+    const dir = await mkdtemp(join(tmpdir(), 'veriqo-fake-devin-'))
+    const exe = join(dir, 'devin')
+    await writeFile(exe, ['#!/bin/sh', 'for a; do last="$a"; done', ...lines, ''].join('\n'))
+    await chmod(exe, 0o755)
+    return { exe, dir }
+  }
+  const drain = async (h: ReturnType<typeof runDevin>): Promise<unknown> => {
+    let out: unknown
+    for await (const ev of h.events) if (ev.type === 'result') out = ev.structuredOutput
+    return out
+  }
+
+  it('한 번 더 묻고, 그 답을 쓴다', async () => {
+    const { exe, dir } = await fake([])
+    await writeFile(
+      exe,
+      [
+        '#!/bin/sh',
+        'for a; do last="$a"; done',
+        `printf '%s\n=====\n' "$last" >> '${dir}/prompts'`,
+        `if [ ! -f '${dir}/once' ]; then touch '${dir}/once'; echo 'Let me check the policy.'; exit 0; fi`,
+        `echo '{"findings":[]}'`,
+        '',
+      ].join('\n'),
+    )
+    const out = await drain(runDevin('리뷰하라', { cwd: dir, model: 'm', executable: exe }))
+    expect(out).toEqual({ findings: [] })
+    const prompts = (await readFile(join(dir, 'prompts'), 'utf8'))
+      .split('\n=====\n')
+      .filter(Boolean)
+    expect(prompts).toHaveLength(2)
+    expect(prompts[0]).not.toContain('다시 묻는다')
+    expect(prompts[1]).toContain('다시 묻는다')
+  })
+
+  it('두 번째도 답이 없으면 지어내지 않고 실패한다', async () => {
+    const { exe, dir } = await fake([`echo x >> '/dev/null'`, "echo 'Let me check.'"])
+    await expect(drain(runDevin('x', { cwd: dir, model: 'm', executable: exe }))).rejects.toThrow(
+      /JSON 을 찾지 못했다[\s\S]*2번 물었다/,
+    )
+  })
+
+  it('비정상 종료는 다시 묻지 않는다 — 다시 물어도 같다', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'veriqo-fake-devin-'))
+    const exe = join(dir, 'devin')
+    await writeFile(
+      exe,
+      ['#!/bin/sh', `echo x >> '${dir}/calls'`, "echo 'boom' >&2", 'exit 1', ''].join('\n'),
+    )
+    await chmod(exe, 0o755)
+    await expect(drain(runDevin('x', { cwd: dir, model: 'm', executable: exe }))).rejects.toThrow(
+      /비정상 종료/,
+    )
+    expect((await readFile(join(dir, 'calls'), 'utf8')).trim().split('\n')).toHaveLength(1)
+  })
+})
