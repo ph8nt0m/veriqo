@@ -301,6 +301,11 @@ describe('리뷰 파이프라인', () => {
     expect(r.findings[0]?.failureScenario).toContain('NaN')
     // Devin 은 사용량을 알려 주지 않는다. 0 으로 채워 "공짜"로 보이면 안 된다.
     expect(r.usage.unknown).toBe(true)
+    // 실측으로 `local-claude-code` 로 기록됐다 — 어느 모델이 낸 finding 인지 잃는다.
+    const row = db.$client.prepare('SELECT provider FROM reviews WHERE id = ?').get(r.reviewId) as {
+      provider: string
+    }
+    expect(row.provider).toBe('devin:swe-2-max')
   })
 
   it('스키마를 어긴 후보를 버리고 개수를 보고한다', async () => {

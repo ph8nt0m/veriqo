@@ -177,7 +177,9 @@ export async function daemonCommand(flags: DaemonFlags, io: CommandIo): Promise<
     io.stdout(
       choice.kind === 'openrouter'
         ? `리뷰 모델: OpenRouter ${choice.model} — 리뷰 대상 코드가 외부로 나간다`
-        : '리뷰 모델: 로컬 claude CLI',
+        : choice.kind === 'devin'
+          ? `리뷰 모델: Devin CLI ${choice.model} — 리뷰 대상 코드가 Cognition 으로 나간다 · 셸(exec) 허용`
+          : '리뷰 모델: 로컬 claude CLI',
     )
   } catch (e) {
     // 설정이 반만 돼 있으면 **돌지 않는다.** 조용히 claude 로 떨어지면

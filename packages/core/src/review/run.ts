@@ -734,10 +734,10 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     trigger: req.trigger ?? 'cli',
     // **어디서 돌았는지 기록한다.** 나중에 "이 finding 은 어느 모델이 냈나"에
     // 답할 수 있어야 하고, 프로바이더를 바꾼 구간이 데이터에 남아야 한다.
+    // 실측으로 Devin 리뷰가 `local-claude-code` 로 기록됐다 — 분기가 openrouter
+    // 만 알았다. 캐시 키와 같은 함수를 써서 새 프로바이더가 빠질 수 없게 한다.
     provider:
-      (req.provider ?? { kind: 'claude' }).kind === 'openrouter'
-        ? `openrouter:${req.provider?.kind === 'openrouter' ? req.provider.model : ''}`
-        : 'local-claude-code',
+      providerKey(req.provider) === 'claude' ? 'local-claude-code' : providerKey(req.provider),
     ...(sha !== undefined ? { headSha: sha } : {}),
     // **무엇과 비교했는지 기록한다.** 이것이 없으면 나중에 "이 리뷰가 본
     // 코드를 보여 달라"에 답할 수 없다 — 대시보드가 diff 를 못 그린 이유다.
