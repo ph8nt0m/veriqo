@@ -60,6 +60,88 @@ describe('증분 계획', () => {
     expect(p.reason).toContain('조상이 아니다')
   })
 
+  /**
+   * rebase 뒤에도 **PR 이 그 파일에 한 일이 그대로인 파일**은 다시 보지 않는다.
+   *
+   * main 에 x.ts 를 바꾼 커밋이 들어왔고, PR 은 그 위로 rebase 됐다. PR 이 손댄
+   * a.ts 는 그대로, b.ts 는 rebase 하며 고쳤다.
+   */
+  async function rebasedPr(): Promise<{
+    base0: string
+    reviewed: string
+    base1: string
+    rebased: string
+  }> {
+    await commit('x.ts', 'x0')
+    await commit('shared.ts', 's0')
+    const base0 = (await git(['rev-parse', 'HEAD'], { cwd: repo })).trim()
+    await git(['checkout', '-b', 'pr'], { cwd: repo })
+    await commit('a.ts', 'a')
+    const reviewed = await commit('b.ts', 'b1')
+
+    await git(['checkout', 'main'], { cwd: repo })
+    const base1 = await commit('x.ts', 'x1')
+    await git(['checkout', '-b', 'pr2'], { cwd: repo })
+    await commit('a.ts', 'a')
+    const rebased = await commit('b.ts', 'b2')
+    return { base0, reviewed, base1, rebased }
+  }
+
+  it('rebase 뒤에는 PR 이 한 일이 달라진 파일만 다시 본다', async () => {
+    const r = await rebasedPr()
+    const p = await planIncremental(repo, {
+      sinceSha: r.reviewed,
+      headSha: r.rebased,
+      sinceBase: r.base0,
+      base: r.base1,
+    })
+    expect(p.kind).toBe('incremental')
+    if (p.kind !== 'incremental') return
+    expect(p.rebased).toBe(true)
+    // a.ts 는 그대로라 이어받는다. x.ts 는 base 가 바뀐 파일이라 함께 잡힌다 —
+    // PR diff 에 없으면 리뷰 쪽에서 걸러진다.
+    expect(p.changedPaths.sort()).toEqual(['b.ts', 'x.ts'])
+  })
+
+  it('base 쪽 내용이 바뀐 파일도 다시 본다 — 같은 head 라도 diff 가 다르다', async () => {
+    await commit('shared.ts', 's0')
+    const base0 = (await git(['rev-parse', 'HEAD'], { cwd: repo })).trim()
+    await git(['checkout', '-b', 'pr'], { cwd: repo })
+    const reviewed = await commit('a.ts', 'a')
+    await git(['checkout', 'main'], { cwd: repo })
+    // main 이 PR 과 같은 파일을 먼저 만들었다 — rebase 뒤 PR 의 a.ts diff 가 달라진다.
+    const base1 = await commit('a.ts', 'a-from-main')
+    await git(['checkout', '-b', 'pr2'], { cwd: repo })
+    const rebased = await commit('a.ts', 'a')
+
+    const p = await planIncremental(repo, {
+      sinceSha: reviewed,
+      headSha: rebased,
+      sinceBase: base0,
+      base: base1,
+    })
+    expect(p.kind).toBe('incremental')
+    if (p.kind !== 'incremental') return
+    expect(p.changedPaths).toContain('a.ts')
+  })
+
+  it('직전 base 를 모르면 rebase 뒤에는 전체다 — 예전 동작 그대로', async () => {
+    const r = await rebasedPr()
+    const p = await planIncremental(repo, { sinceSha: r.reviewed, headSha: r.rebased })
+    expect(p.kind).toBe('full')
+  })
+
+  it('직전 커밋이 클론에 없으면 전체다', async () => {
+    const r = await rebasedPr()
+    const p = await planIncremental(repo, {
+      sinceSha: r.reviewed,
+      headSha: r.rebased,
+      sinceBase: 'deadbeef'.repeat(5),
+      base: r.base1,
+    })
+    expect(p.kind).toBe('full')
+  })
+
   it('같은 head 면 전체다 — 증분으로 볼 것이 없다', async () => {
     const head = await commit('a.ts', 'a')
     const p = await planIncremental(repo, { sinceSha: head, headSha: head })

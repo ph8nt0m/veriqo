@@ -3,9 +3,11 @@ import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { SECRET_ENV_NAME } from '../prompt/mask.js'
 import { Semaphore } from '../review/pool.js'
+import { queuePriority } from '../review/priority.js'
 import { isShuttingDown, trackChild } from './children.js'
 import { sanitizeArg } from './claude.js'
 import type { ProviderEvent } from './events.js'
+import { enterSessionDir } from './leftovers.js'
 
 /**
  * Devin CLI 프로바이더 (SWE-2 Max 등).
@@ -167,8 +169,11 @@ export function devinSlots(): { inFlight: number; queued: number } {
  *
  * `Semaphore` 는 `run(fn)` 만 연다. 세션은 제너레이터 안에서 뜨고 끝나므로 잡은
  * 채로 나와야 한다 — `run` 에 "돌려줄 때까지 끝나지 않는 작업"을 넘겨 만든다.
+ *
+ * 줄 순서는 **그 PR 이 줄에 선 시각**이다(`queuePriority`). 자리가 꽉 찼을 때
+ * 거의 끝난 PR 의 검증이 방금 들어온 PR 의 본 리뷰 뒤에 서지 않게 한다.
  */
-function holdSlot(sem: Semaphore): Promise<() => void> {
+function holdSlot(sem: Semaphore, priority: number): Promise<() => void> {
   return new Promise((gotSlot) => {
     void sem.run(
       () =>
@@ -180,6 +185,7 @@ function holdSlot(sem: Semaphore): Promise<() => void> {
             done()
           })
         }),
+      priority,
     )
   })
 }
@@ -465,6 +471,19 @@ export function parseDevinRateLimit(
   return { resetsAt: Math.floor(now / 1000) + seconds }
 }
 
+/**
+ * 정리한 것을 데몬 로그에 남긴다.
+ *
+ * 드물게 일어나고, 일어났다면 모델이 리뷰 대상 코드를 띄워 두고 떠났다는 뜻이다 —
+ * 조용히 끄면 그런 일이 있었는지 알 수 없다.
+ */
+function logSwept(dir: string, killed: readonly { pid: number; name: string }[]): void {
+  const what = killed.map((k) => `${k.name}(${k.pid})`).join(', ')
+  process.stderr.write(
+    `정리: 끝난 Devin 세션이 ${dir} 에 남긴 프로세스 ${killed.length}개를 끝냈다 — ${what}\n`,
+  )
+}
+
 /** Devin CLI 를 돌리고 이벤트를 낸다. `runClaude` 와 같은 모양이다 */
 export function runDevin(prompt: string, opts: DevinOptions): DevinHandle {
   let child: ChildProcess | undefined
@@ -532,7 +551,7 @@ async function* iterate(
     args: string[],
   ): Promise<{ exitCode: number | null; stdout: string; stderr: string } | undefined> => {
     // 계정 전체의 동시 세션 한도. 자리가 날 때까지 줄을 선다 — 상한 시간은 뜬 뒤부터 잰다.
-    const release = await holdSlot(DEVIN_SLOTS)
+    const release = await holdSlot(DEVIN_SLOTS, queuePriority())
     if (hooks.isCancelled()) {
       release()
       return undefined
@@ -549,6 +568,10 @@ async function* iterate(
       throw new DevinError('데몬 종료 중이라 새 세션을 띄우지 않는다')
     }
 
+    // 셸로 띄워 놓고 버린 프로세스는 그 디렉터리의 마지막 세션이 끝날 때 정리한다.
+    // **띄우기 전에** 들어간다 — 뒤에 하면 금방 끝난 세션이 나가는 것을 놓쳐
+    // 그 디렉터리가 영영 "쓰는 중"으로 남는다.
+    const leave = await enterSessionDir(opts.cwd, logSwept)
     let child: ChildProcess
     try {
       child = spawn(opts.executable ?? 'devin', args, {
@@ -560,6 +583,7 @@ async function* iterate(
       })
     } catch (e) {
       release()
+      void leave()
       throw e
     }
     // **프로세스가 실제로 끝났을 때** 자리를 돌려준다. 상한 시간에 걸리면 SIGINT
@@ -571,6 +595,8 @@ async function* iterate(
     const untrack = trackChild(child.pid)
     child.once('exit', untrack)
     child.once('error', untrack)
+    child.once('close', () => void leave())
+    child.once('error', () => void leave())
 
     let stdout = ''
     let stderr = ''

@@ -459,6 +459,25 @@ const MIGRATIONS: Migration[] = [
       )`,
     ],
   },
+  {
+    version: 16,
+    name: 'check_results',
+    /**
+     * pre-merge 체크 결과 — **입력이 같으면 다시 판정하지 않는다.**
+     *
+     * 리뷰는 `reviewKey` 로 캐시되는데 체크는 매번 돌았다. 같은 head 를 두 번
+     * 처리하면(웹훅 두 개가 겹치거나 재시작 뒤) 리뷰는 캐시로 넘어가도 체크 세션이
+     * 다시 떴다 — 실측으로 acme-chat#71 이 그렇게 세션 하나(3.5분)를 더 썼다.
+     */
+    up: [
+      `CREATE TABLE IF NOT EXISTS check_results (
+        cache_key TEXT PRIMARY KEY,
+        results TEXT NOT NULL,
+        config_issues TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      )`,
+    ],
+  },
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)?.version ?? 0

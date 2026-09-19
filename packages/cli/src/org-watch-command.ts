@@ -1,3 +1,5 @@
+import { readdir } from 'node:fs/promises'
+import { join } from 'node:path'
 import { loadConfig } from '@veriqo/config'
 import {
   AppTokenSource,
@@ -12,13 +14,19 @@ import {
   listOrgOpenPrs,
   maskCredentials,
   type OrgPr,
-  preparePr,
+  preparePrWorktree,
+  prLockKey,
+  providerFromEnv,
+  prunePrWorktrees,
   ReviewError,
   repoLockKey,
+  SEARCH_PAGE,
   Semaphore,
   shouldReview,
+  sweepLeftoversUnder,
   syncMergeQueue,
   validateOrg,
+  withQueuePriority,
   withRepoLock,
 } from '@veriqo/core'
 import { closeDb, dataDir, getPrState, openDb, setPrState } from '@veriqo/store'
@@ -57,23 +65,46 @@ export type OrgWatchFlags = {
   selfLogin?: string
   /** 한 회차에 리뷰할 최대 PR 수. 조직이 크면 한 번에 다 돌리면 안 된다 */
   maxPerCycle?: number
-  /** 동시에 리뷰할 리포 수. 같은 리포는 어차피 순차다 */
-  concurrentRepos?: number
+  /** 이 프로세스 전체에서 동시에 리뷰할 PR 수 */
+  concurrentReviews?: number
 }
 
 export const DEFAULT_MAX_PER_CYCLE = 5
 
 /**
- * 동시에 리뷰할 **리포 수** 상한.
+ * 동시에 리뷰할 **PR 수** 상한 — **이 프로세스 전체에서** 하나다.
  *
- * 같은 리포는 클론이 하나라 어차피 순차다(`withRepoLock`). 이 값이 정하는
- * 것은 서로 다른 리포를 몇 개까지 한꺼번에 도느냐다.
+ * 예전에는 감시 한 회차마다 상한을 새로 만들었다. 데몬은 웹훅 하나마다 회차를 따로
+ * 돌리므로 상한이 웹훅 수만큼 늘어났다 — 3으로 적어 두고 실제로는 4개가 동시에 돌았다.
  *
- * 3 인 이유는 **돈과 기계**다. 리뷰 하나가 10분에 $10 쯤이고 각 리뷰가
- * 내부적으로 `claude` 를 4-way 로 돌리므로, 3이면 최대 12개 프로세스가
- * 동시에 뜬다. 더 올리면 노트북이 먼저 지치고 비용이 한꺼번에 나간다.
+ * `claude` 는 3 이다. **돈과 기계** 때문이다 — 리뷰 하나가 10분에 $10 쯤이고 각
+ * 리뷰가 내부적으로 `claude` 를 여러 개 띄운다.
+ *
+ * Devin 은 6 이다. 무료라 돈이 아니라 **계정의 세션 자리**가 한도인데, 그것은
+ * `DEVIN_SLOTS` 가 따로 묶는다. PR 을 더 들여도 세션 자리는 먼저 줄 선 PR 이 먼저
+ * 받으므로(`withQueuePriority`) 앞 PR 이 늦어지지 않고, 뒤 PR 은 그동안 작업 트리
+ * 준비·정적분석처럼 모델이 필요 없는 일을 먼저 끝내 둔다.
  */
-export const DEFAULT_CONCURRENT_REPOS = 3
+export function defaultConcurrentReviews(env: Record<string, string | undefined>): number {
+  try {
+    return providerFromEnv(env).kind === 'devin' ? 6 : 3
+  } catch {
+    // 설정이 깨졌으면 리뷰가 어차피 실패한다. 상한은 보수적인 쪽으로 둔다.
+    return 3
+  }
+}
+
+const reviewPools = new Map<number, Semaphore>()
+
+/** 한도별로 하나 — 웹훅 회차와 폴링 회차가 **같은 자리**를 나눠 쓴다 */
+function reviewPool(limit: number): Semaphore {
+  let pool = reviewPools.get(limit)
+  if (pool === undefined) {
+    pool = new Semaphore(limit)
+    reviewPools.set(limit, pool)
+  }
+  return pool
+}
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
@@ -212,7 +243,9 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
   const workspace = flags.workspace ?? defaultWorkspaceRoot(dataDir())
   const intervalMs = (flags.intervalSeconds ?? 60) * 1000
   const maxPerCycle = flags.maxPerCycle ?? DEFAULT_MAX_PER_CYCLE
-  const concurrentRepos = flags.concurrentRepos ?? DEFAULT_CONCURRENT_REPOS
+  const concurrentReviews = flags.concurrentReviews ?? defaultConcurrentReviews(process.env)
+  // 이 클론들에서 일한 모델 세션이 버리고 간 프로세스를 세션이 끝날 때 정리한다.
+  await sweepLeftoversUnder(workspace)
 
   const commandsOn = flags.noCommands !== true
   const selfLogin = flags.selfLogin ?? (commandsOn ? await currentLogin(process.cwd()) : undefined)
@@ -253,6 +286,13 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
         const prs = onlyRepos.size === 0 ? all : all.filter((p) => onlyRepos.has(p.repo))
         io.stderr(`열린 PR ${prs.length}개 (리포 ${new Set(prs.map((p) => p.repo)).size}개)`)
 
+        // 닫힌 PR 의 작업 트리를 치운다. **조직 전체를 본 회차에서만** 한다 — 웹훅
+        // 회차는 리포 하나만 보므로 나머지 PR 이 닫힌 것처럼 보인다.
+        // 목록이 한 페이지를 꽉 채웠으면 잘렸을 수 있다 — 열린 PR 을 닫힌 것으로 보지 않게 건너뛴다.
+        if (onlyRepos.size === 0 && flags.dryRun !== true && all.length < SEARCH_PAGE) {
+          await pruneClosedWorktrees(workspace, org, all, io)
+        }
+
         // 명령을 **리뷰보다 먼저** 본다. 같은 회차에 pause 가 들어왔는데 리뷰를
         // 먼저 돌리면 사용자가 멈추라고 한 뒤에 한 번 더 돈다.
         if (commandsOn && selfLogin !== undefined) {
@@ -285,18 +325,14 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
         }
 
         /**
-         * PR 을 **리포끼리는 병렬로, 같은 리포 안에서는 순차로** 돈다.
+         * PR 을 **병렬로** 돈다 — 같은 리포의 PR 끼리도.
          *
-         * 예전에는 `for` 안에서 `await` 해 전부 순차였다. 리포가 12개인데
-         * 한 번에 하나만 도니 큐가 밀렸고, 게이트를 켠 뒤로는 **밀린 PR =
-         * 머지 불가**가 됐다.
+         * 예전에는 `for` 안에서 `await` 해 전부 순차였고, 그다음에는 리포끼리만
+         * 병렬이었다. 리포마다 관리 클론이 하나라 같은 리포의 두 리뷰가 겹치면 한쪽이
+         * 다른 쪽이 읽는 파일을 갈아치웠기 때문이다. 이제 PR 마다 작업 트리가 따로
+         * 있어서(`preparePrWorktree`) 같은 PR 의 두 실행만 막으면 된다.
          *
-         * 그렇다고 전부 병렬로 풀 수는 없다. 리포마다 관리 클론이 하나라
-         * 같은 리포의 두 리뷰가 겹치면 한쪽이 다른 쪽이 읽는 파일을
-         * 갈아치운다 — `withRepoLock` 이 그것을 막는다.
-         *
-         * 상한을 두는 이유는 돈이다. 리뷰 하나가 10분에 $10 쯤이므로, 조직에
-         * PR 이 쏟아지는 날 전부 동시에 돌면 그만큼이 한꺼번에 나간다.
+         * 상한(`concurrentReviews`)은 프로세스 전체에서 하나다.
          */
         const reviewOne = async (pr: OrgPr): Promise<void> => {
           const key = prKey(pr)
@@ -322,10 +358,31 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
             }
 
             io.stderr(`${key} 준비 (head ${pr.headSha.slice(0, 8)})`)
-            const { dir } = await preparePr(
-              { root: workspace, onLog: (l) => prIo.stderr(l) },
-              { owner: pr.owner, repo: pr.repo, number: pr.number, baseRef: pr.baseRef },
+            // 공유 저장소를 건드리는 동안만 리포 락을 잡는다 — 리뷰 내내 잡지 않는다.
+            const prepared = await withRepoLock(repoLockKey(pr.owner, pr.repo), () =>
+              preparePrWorktree(
+                { root: workspace, onLog: (l) => prIo.stderr(l) },
+                { owner: pr.owner, repo: pr.repo, number: pr.number, baseRef: pr.baseRef },
+              ),
             )
+            const dir = prepared.dir
+
+            /**
+             * **줄을 서는 사이 이미 처리된 head 면 건너뛴다.**
+             *
+             * 계획은 PR 목록을 뜬 시각에 세운다. 같은 PR 의 웹훅 두 개가 겹치면 둘 다
+             * 같은 head 를 계획하고, 뒤의 것은 앞의 리뷰가 끝날 때까지 기다렸다가 같은
+             * head 를 다시 처리했다 — 리뷰는 캐시로 넘어가도 체크 세션이 다시 뜨고
+             * 코멘트·상태가 다시 올라갔다 (실측: acme-chat#71). 비교는 **실제로
+             * 체크아웃한 커밋**으로 한다.
+             */
+            const done =
+              state.get(key)?.reviewedHead ??
+              getPrState(db, `github.com/${pr.owner}/${pr.repo}`, pr.number)?.watchedHeadSha
+            if (done === prepared.headSha) {
+              io.stderr(`${key} 건너뜀: head ${prepared.headSha.slice(0, 8)} 는 이미 처리했다`)
+              return
+            }
 
             // 리포의 자기 설정으로 라벨·브랜치 게이팅을 다시 본다.
             const config = await loadConfig({ repoRoot: dir })
@@ -344,6 +401,8 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
               {
                 target: String(pr.number),
                 cwd: dir,
+                // 작업 트리는 PR 이 닫히면 지운다. 대시보드가 쓸 경로는 관리 클론이다.
+                repoPath: prepared.repoDir,
                 // 관리 클론의 로컬 브랜치는 낡는다. 원격 추적 ref 를 쓴다.
                 baseOverride: baseRefFor(pr.baseRef),
                 // 폴링이 시작한 리뷰다. 사람이 친 `veriqo pr` 과 구별해야
@@ -356,11 +415,12 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
             )
             // **끝까지 처리했을 때만** 적는다. 0 이 아니면 데몬 종료로 끊긴 것이고,
             // 적으면 재시작 뒤 그 PR 이 다시는 리뷰되지 않는다.
+            // 적는 것은 **실제로 리뷰한 커밋**이다. 목록의 head 는 낡았을 수 있다.
             if (code === 0) {
               const st = state.get(key)
-              if (st !== undefined) st.reviewedHead = pr.headSha
+              if (st !== undefined) st.reviewedHead = prepared.headSha
               setPrState(db, `github.com/${pr.owner}/${pr.repo}`, pr.number, {
-                watchedHeadSha: pr.headSha,
+                watchedHeadSha: prepared.headSha,
               })
             }
           } catch (e) {
@@ -386,20 +446,26 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
          */
         let limitedUntil: number | undefined
 
-        const pool = new Semaphore(concurrentRepos)
+        const pool = reviewPool(concurrentReviews)
         // **거부가 뜨지 않게 `reviewOne` 이 스스로 삼킨다** — 위 `catch` 가
         // 그 일을 한다. 그래서 여기서는 `Promise.all` 로 충분하다.
         await Promise.all(
-          plan.review.map(async (pr) =>
-            pool.run(async () => {
-              // 이미 한도에 걸렸으면 **시작조차 하지 않는다.** 시작하면 그
-              // PR 도 `pending` 으로 표시됐다가 즉시 실패한다.
-              if (limitedUntil !== undefined) return
-              await withRepoLock(repoLockKey(pr.owner, pr.repo), async () => {
-                await reviewOne(pr)
-              })
-            }),
-          ),
+          plan.review.map(async (pr) => {
+            // 이 PR 이 줄에 선 시각. PR 자리도 모델 세션 자리도 이 순서로 받는다.
+            const queuedAt = Date.now()
+            await withQueuePriority(queuedAt, () =>
+              // 같은 PR 의 두 실행이 한 작업 트리를 갈아치우지 않게 한다. **자리를 잡기
+              // 전에** 줄을 선다 — 앞 실행을 기다리는 동안 남의 PR 자리를 막지 않게.
+              withRepoLock(prLockKey(pr.owner, pr.repo, pr.number), () =>
+                pool.run(async () => {
+                  // 이미 한도에 걸렸으면 **시작조차 하지 않는다.** 시작하면 그
+                  // PR 도 `pending` 으로 표시됐다가 즉시 실패한다.
+                  if (limitedUntil !== undefined) return
+                  await reviewOne(pr)
+                }, queuedAt),
+              ),
+            )
+          }),
         )
 
         if (limitedUntil !== undefined) {
@@ -427,6 +493,42 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
     }
   } finally {
     closeDb(db)
+  }
+}
+
+/**
+ * 닫힌 PR 의 작업 트리를 지운다. 실패해도 감시를 멈추지 않는다.
+ *
+ * 열린 PR 목록은 **조직 전체**여야 한다. 리포 하나만 본 목록을 넘기면 다른 리포의
+ * 열린 PR 까지 닫힌 것으로 보고 지운다.
+ */
+async function pruneClosedWorktrees(
+  workspace: string,
+  org: string,
+  open: readonly OrgPr[],
+  io: CommandIo,
+): Promise<void> {
+  const byRepo = new Map<string, Set<number>>()
+  for (const p of open) {
+    const k = `${p.owner}/${p.repo}`.toLowerCase()
+    byRepo.set(k, (byRepo.get(k) ?? new Set()).add(p.number))
+  }
+  try {
+    const base = join(workspace, '.worktrees')
+    const owners = (await readdir(base).catch(() => [] as string[])).filter(
+      (o) => o.toLowerCase() === org.toLowerCase(),
+    )
+    for (const owner of owners) {
+      for (const repo of await readdir(join(base, owner))) {
+        const openHere = byRepo.get(`${owner}/${repo}`.toLowerCase()) ?? new Set<number>()
+        const removed = await prunePrWorktrees({ root: workspace }, owner, repo, openHere)
+        if (removed.length > 0) {
+          io.stderr(`${owner}/${repo} 닫힌 PR 의 작업 트리 ${removed.length}개를 지웠다`)
+        }
+      }
+    }
+  } catch (e) {
+    io.stderr(`작업 트리 정리 실패: ${e instanceof Error ? e.message : String(e)}`)
   }
 }
 

@@ -199,7 +199,9 @@ export async function daemonCommand(flags: DaemonFlags, io: CommandIo): Promise<
       choice.kind === 'openrouter'
         ? `리뷰 모델: OpenRouter ${choice.model} — 리뷰 대상 코드가 외부로 나간다`
         : choice.kind === 'devin'
-          ? `리뷰 모델: Devin CLI ${choice.model} — 리뷰 대상 코드가 Cognition 으로 나간다 · 셸(exec) 허용`
+          ? `리뷰 모델: Devin CLI ${choice.model}${
+              choice.lightModel !== undefined ? ` (워크스루·체크 ${choice.lightModel})` : ''
+            } — 리뷰 대상 코드가 Cognition 으로 나간다 · 셸(exec) 허용`
           : '리뷰 모델: 로컬 claude CLI',
     )
   } catch (e) {

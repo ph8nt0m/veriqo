@@ -33,11 +33,13 @@ import {
   headSha,
   isShuttingDown,
   labelRulesFrom,
+  lightProvider,
   maskCredentials,
   type ProgressEvent,
   type PrRef,
   parsePrUrl,
   partitionByProfile,
+  patchId,
   profileOf,
   providerFromEnv,
   ReviewError,
@@ -49,6 +51,7 @@ import {
   runReview,
   shouldWriteSummary,
   shouldWriteTitle,
+  stableHash,
   togglesFrom,
 } from '@veriqo/core'
 import {
@@ -68,8 +71,10 @@ import {
   dismissalHistory,
   findLastReviewed,
   isTrusted,
+  loadCheckResults,
   openDb,
   recordUsage,
+  saveCheckResults,
   upsertRepo,
 } from '@veriqo/store'
 import { renderTouches, simulateMerge, touchesFrom } from '@veriqo/touches'
@@ -113,6 +118,13 @@ export type PostFlags = {
   baseOverride?: string
   /** 무엇이 이 리뷰를 시작했나. 기본은 `cli` */
   trigger?: TriggerKind
+  /**
+   * `repos` 에 적을 이 리포의 경로. 기본은 리뷰하는 작업 트리다.
+   *
+   * 조직 감시는 PR 마다 작업 트리를 두고 닫히면 지운다. 그 경로를 적으면 PR 이
+   * 닫힌 뒤 대시보드가 diff 를 못 그린다 — 관리 클론 경로를 넘긴다.
+   */
+  repoPath?: string
 }
 
 /** `owner/repo` 를 리포 식별자에서 뽑는다. `github.com/owner/repo` 형태다 */
@@ -193,7 +205,7 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
      * 관리 클론 경로를 적는다. 사용자의 작업 클론이 따로 있으면 그쪽이
      * 나중에 덮어쓴다 (`upsertRepo` 는 경로 변경을 허용한다).
      */
-    upsertRepo(db, { repoId, path: root })
+    upsertRepo(db, { repoId, path: flags.repoPath ?? root })
     // learnings 를 리뷰 프롬프트에 넣는다 (ADR-0008). **파일 목록이 먼저
     // 필요하다** — 파일 한정 learning 을 관계없는 변경에 적용하지 않기 위해서다.
     const diffForChecks = await collectDiff(root, {
@@ -252,29 +264,71 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
      * 결과는 리뷰가 끝난 뒤 워크스루에 함께 싣는다.
      */
     const preMerge = preMergeFrom(config.config)
+    const checkInput = {
+      cwd: root,
+      config: preMerge,
+      pr: {
+        title: meta.title,
+        description: meta.body,
+        linkedIssues: meta.linkedIssues,
+        files: diffForChecks,
+      },
+      // `allow_build` 는 신뢰 목록을 요구한다 (ADR-0010). 여기서 판단해
+      // 넘긴다 — 체크 실행기가 저장소를 알 이유가 없다.
+      trusted: isTrusted(db, repoId),
+      ...(flags.model !== undefined ? { model: flags.model } : {}),
+      ...(flags.effort !== undefined ? { effort: flags.effort } : {}),
+      onProgress: (l: string) => io.stderr(l),
+    }
+    /**
+     * **같은 입력이면 다시 판정하지 않는다.** 같은 head 를 두 번 처리하면 리뷰는
+     * 캐시로 넘어가는데 체크 세션은 다시 떴다. 키는 판정에 들어가는 것 전부다 —
+     * 제목·설명이 바뀌면 키가 바뀐다.
+     */
+    const checkKey = checkCacheKey({
+      config: preMerge,
+      title: meta.title,
+      description: meta.body,
+      linkedIssues: meta.linkedIssues,
+      patchId: patchId(diffForChecks),
+      trusted: checkInput.trusted,
+      model: flags.model ?? modelKey(),
+    })
+    const cachedChecks = flags.force === true ? undefined : loadCheckResults(db, checkKey)
     const checksRun =
       flags.noChecks === true || Object.keys(preMerge).length === 0
         ? undefined
-        : runPreMergeChecks({
-            cwd: root,
-            config: preMerge,
-            pr: {
-              title: meta.title,
-              description: meta.body,
-              linkedIssues: meta.linkedIssues,
-              files: diffForChecks,
-            },
-            // `allow_build` 는 신뢰 목록을 요구한다 (ADR-0010). 여기서 판단해
-            // 넘긴다 — 체크 실행기가 저장소를 알 이유가 없다.
-            trusted: isTrusted(db, repoId),
-            ...(flags.model !== undefined ? { model: flags.model } : {}),
-            ...(flags.effort !== undefined ? { effort: flags.effort } : {}),
-            onProgress: (l: string) => io.stderr(l),
-          }).catch((e: unknown) => {
-            // 리뷰가 먼저 실패해 이 결과를 아무도 기다리지 않을 수 있다 — 새지 않게 받는다.
-            io.stderr(`pre-merge 체크를 돌리지 못했다: ${asMessage(e)}`)
-            return undefined
-          })
+        : cachedChecks !== undefined
+          ? Promise.resolve({
+              results: cachedChecks.results as CheckResult[],
+              configIssues: cachedChecks.configIssues as string[],
+            }).then((r) => {
+              io.stderr('pre-merge 체크: 같은 입력의 판정을 다시 쓴다')
+              return r
+            })
+          : runPreMergeChecks(checkInput).then(
+              (r) => {
+                // **판정하지 못한 것이 섞이면 남기지 않는다.** 일시적인 실패를 굳히면
+                // 다음 실행이 다시 돌려 볼 기회를 잃는다.
+                if (r.results.every((c) => c.status !== 'inconclusive')) {
+                  try {
+                    saveCheckResults(db, checkKey, {
+                      results: r.results,
+                      configIssues: r.configIssues,
+                    })
+                  } catch {
+                    // 리뷰가 먼저 실패해 DB 가 이미 닫혔다. 여기서 던지면 아무도 받지
+                    // 않는 거부가 되어 데몬이 죽는다 — 캐시를 못 남길 뿐이다.
+                  }
+                }
+                return r
+              },
+              (e: unknown) => {
+                // 리뷰가 먼저 실패해 이 결과를 아무도 기다리지 않을 수 있다 — 새지 않게 받는다.
+                io.stderr(`pre-merge 체크를 돌리지 못했다: ${asMessage(e)}`)
+                return undefined
+              },
+            )
 
     const result = await runReview(db, {
       cwd: root,
@@ -309,6 +363,7 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
       ...(picked.selected.length > 0 ? { extraRules: toRuleEntries(picked.selected) } : {}),
       ...(decay.size > 0 ? { gate: { decay } } : {}),
       ...(lastReviewed !== undefined ? { incrementalFrom: lastReviewed.headSha } : {}),
+      ...(lastReviewed?.baseSha !== undefined ? { incrementalBase: lastReviewed.baseSha } : {}),
       // **어디로 코드가 나가는지는 설정이 정한다.** 기본은 로컬 `claude` 다.
       provider: providerFromEnv(process.env),
       // 검증 범위가 이것을 따른다 — 머지를 막을 수 있는 것만 검증한다 (Devin 경로).
@@ -343,8 +398,8 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
             io.stderr(`전체 리뷰 — ${e.reason ?? '증분 기준이 없다'}`)
           } else {
             io.stderr(
-              `증분 리뷰 — ${e.sinceSha?.slice(0, 8)} 이후 ${e.files}개 파일` +
-                ` (${e.skipped}개는 그대로)`,
+              `증분 리뷰${e.rebased === true ? ' (rebase 뒤 파일 단위 비교)' : ''} — ` +
+                `${e.sinceSha?.slice(0, 8)} 이후 ${e.files}개 파일 (${e.skipped}개는 그대로)`,
             )
           }
         }
@@ -371,7 +426,15 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
      * 지적이 남아 있으면 게이트가 멀쩡한 PR 을 막는다.
      */
     if (wasIncremental && lastReviewed !== undefined) {
-      const prior = activeFindings(db, lastReviewed.id).map(rowToFinding)
+      /**
+       * **지금 PR 에 없는 파일의 지적은 이어받지 않는다.** 되돌린 파일이나 rebase 로
+       * base 에 이미 들어간 파일은 PR diff 에서 빠진다 — 그 지적을 살려 두면 고칠
+       * 수도 없는 것이 게이트를 막는다.
+       */
+      const inPr = new Set(diffForChecks.map((f) => f.path))
+      const prior = activeFindings(db, lastReviewed.id)
+        .map(rowToFinding)
+        .filter((f) => inPr.has(f.file))
       carriedFindings = carryForward(prior, result.files)
       if (carriedFindings.length > 0) {
         io.stderr(`이전 지적 ${carriedFindings.length}개를 이어받는다 (다시 보지 않은 파일)`)
@@ -800,6 +863,34 @@ export async function postCommand(flags: PostFlags, io: CommandIo): Promise<numb
     throw e
   } finally {
     closeDb(db)
+  }
+}
+
+/**
+ * pre-merge 체크 캐시 키 — 판정에 들어가는 것 전부.
+ *
+ * 모델이 바뀌면 판정도 달라질 수 있으므로 넣는다. 설정·diff·신뢰 여부(`allow_build`
+ * 가 여기에 달렸다)도 마찬가지다.
+ */
+export function checkCacheKey(input: {
+  config: unknown
+  title: string
+  description: string
+  linkedIssues: unknown
+  patchId: string
+  trusted: boolean
+  model: string
+}): string {
+  return `checks:v1:${stableHash(input)}`
+}
+
+/** 체크를 돌릴 모델의 이름 — 캐시 키에 쓴다. 설정이 깨졌으면 그대로 실패하게 둔다 */
+function modelKey(): string {
+  try {
+    const p = lightProvider(providerFromEnv(process.env))
+    return p.kind === 'claude' ? 'claude' : `${p.kind}:${p.model}`
+  } catch {
+    return 'unknown'
   }
 }
 

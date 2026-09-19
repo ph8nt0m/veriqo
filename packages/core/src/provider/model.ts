@@ -44,3 +44,14 @@ export function runModel(
     title: 'Veriqo',
   })
 }
+
+/**
+ * 쉬운 일에 쓸 프로바이더 — Devin 이면 `lightModel` 로 바꾼다.
+ *
+ * pre-merge 체크처럼 코드를 깊이 파고들 필요가 없는 판정에 쓴다. 다른 프로바이더는
+ * 그대로다: `claude` 경로의 모델·effort 는 ADR-0014 가 정한다.
+ */
+export function lightProvider(provider: ProviderChoiceLike): ProviderChoiceLike {
+  if (provider.kind !== 'devin' || provider.lightModel === undefined) return provider
+  return { ...provider, model: provider.lightModel }
+}

@@ -537,6 +537,19 @@ export const dimensionResults = sqliteTable(
   (t) => [primaryKey({ columns: [t.reviewKey, t.dimension] })],
 )
 
+/**
+ * pre-merge 체크 결과. 키는 체크 입력 전부(설정·제목·설명·이슈·diff·모델)의 해시다.
+ *
+ * 입력이 하나라도 바뀌면 키가 바뀌므로 무효화가 따로 필요 없다. 판정하지 못한
+ * 체크가 섞인 결과는 저장하지 않는다 — 일시적인 실패를 굳히면 안 된다.
+ */
+export const checkResults = sqliteTable('check_results', {
+  cacheKey: text('cache_key').primaryKey(),
+  results: text('results', { mode: 'json' }).notNull(),
+  configIssues: text('config_issues', { mode: 'json' }).notNull(),
+  createdAt: integer('created_at').notNull().$defaultFn(now),
+})
+
 export const schema = {
   repos,
   reviews,
@@ -555,4 +568,5 @@ export const schema = {
   prState,
   watchedOrgs,
   dimensionResults,
+  checkResults,
 }

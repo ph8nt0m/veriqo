@@ -1,6 +1,13 @@
 import { and, desc, eq, inArray, isNotNull, isNull, notExists, sql } from 'drizzle-orm'
 import type { Db } from './db.js'
-import { dimensionResults, dismissals, findings, rejectedCandidates, reviews } from './schema.js'
+import {
+  checkResults,
+  dimensionResults,
+  dismissals,
+  findings,
+  rejectedCandidates,
+  reviews,
+} from './schema.js'
 
 export type ReviewStatus =
   | 'running'
@@ -82,7 +89,7 @@ export function findLastReviewed(
   db: Db,
   repoId: string,
   prNumber: number,
-): { id: number; headSha: string } | undefined {
+): { id: number; headSha: string; baseSha?: string } | undefined {
   const row = db
     .select()
     .from(reviews)
@@ -96,7 +103,11 @@ export function findLastReviewed(
     .orderBy(desc(reviews.id))
     .get()
   if (row?.headSha === null || row?.headSha === undefined) return undefined
-  return { id: row.id, headSha: row.headSha }
+  return {
+    id: row.id,
+    headSha: row.headSha,
+    ...(row.baseSha !== null ? { baseSha: row.baseSha } : {}),
+  }
 }
 
 export type FinishInput = {
@@ -196,6 +207,34 @@ export function loadDimensionResult(
     )
     .get()
   return row?.output
+}
+
+/** 저장해 둔 pre-merge 체크 결과. 없으면 undefined */
+export function loadCheckResults(
+  db: Db,
+  cacheKey: string,
+): { results: unknown; configIssues: unknown } | undefined {
+  return db
+    .select({ results: checkResults.results, configIssues: checkResults.configIssues })
+    .from(checkResults)
+    .where(eq(checkResults.cacheKey, cacheKey))
+    .get()
+}
+
+/** 체크 결과를 남긴다. 한 달 넘은 것은 이때 지운다 — 입력이 바뀌면 다시 쓰이지 않는다 */
+export function saveCheckResults(
+  db: Db,
+  cacheKey: string,
+  value: { results: unknown; configIssues: unknown },
+): void {
+  const at = Math.floor(Date.now() / 1000)
+  db.insert(checkResults)
+    .values({ cacheKey, ...value, createdAt: at })
+    .onConflictDoUpdate({ target: checkResults.cacheKey, set: { ...value, createdAt: at } })
+    .run()
+  db.delete(checkResults)
+    .where(sql`${checkResults.createdAt} < ${at - 30 * 86_400}`)
+    .run()
 }
 
 /** 그 리뷰의 차원 출력을 지운다. 성공했거나 `--force` 일 때 */

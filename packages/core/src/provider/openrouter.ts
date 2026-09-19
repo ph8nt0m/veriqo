@@ -252,7 +252,8 @@ export function providerFromEnv(env: Record<string, string | undefined>): Provid
   if (kind === 'devin') {
     const model = env.VERIQO_DEVIN_MODEL?.trim()
     if (!model) throw new OpenRouterError('VERIQO_DEVIN_MODEL 이 없다 (예: swe-2-max)')
-    return { kind: 'devin', model }
+    const light = env.VERIQO_DEVIN_LIGHT_MODEL?.trim() || defaultDevinLightModel(model)
+    return { kind: 'devin', model, ...(light !== model ? { lightModel: light } : {}) }
   }
   if (kind !== 'openrouter') {
     throw new OpenRouterError(`모르는 프로바이더다: ${kind} (claude | openrouter | devin)`)
@@ -264,8 +265,28 @@ export function providerFromEnv(env: Record<string, string | undefined>): Provid
   return { kind: 'openrouter', apiKey, model }
 }
 
+/**
+ * 쉬운 일(워크스루·pre-merge 체크)에 쓸 Devin 모델의 기본값.
+ *
+ * 시간은 모델이 생성하는 토큰 수에 비례하고, SWE-2 Max 가 내는 토큰은 대부분
+ * 추론이다 (실측: 본 리뷰 세션 43~67k 토큰, 초당 37개). 제목·설명 판정과 요약에
+ * 그만큼의 추론이 필요하지 않다. 같은 무료 계열의 한 단계 아래로 내린다.
+ *
+ * **Max 일 때만 내린다.** 사용자가 고른 모델이 이미 가볍거나 다른 계열이면 그대로
+ * 둔다 — 더 무거운 쪽으로 바꾸거나 유료 모델을 조용히 섞으면 안 된다.
+ */
+export function defaultDevinLightModel(model: string): string {
+  return model === 'swe-2-max' ? 'swe-2-high' : model
+}
+
 /** `ProviderChoice` 와 같은 모양. 순환 import 를 피하려고 여기 둔다 */
 export type ProviderChoiceLike =
   | { kind: 'claude' }
-  | { kind: 'devin'; model: string; timeoutMs?: number }
+  | {
+      kind: 'devin'
+      model: string
+      /** 쉬운 일에 쓸 모델. 없으면 `model` */
+      lightModel?: string
+      timeoutMs?: number
+    }
   | { kind: 'openrouter'; apiKey: string; model: string; baseUrl?: string; maxTurns?: number }

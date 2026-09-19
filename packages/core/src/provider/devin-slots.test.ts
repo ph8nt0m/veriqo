@@ -2,6 +2,7 @@ import { chmod, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { withQueuePriority } from '../review/priority.js'
 import { DEVIN_MAX_SESSIONS, devinSlots, parseMaxSessions, runDevin } from './devin.js'
 
 /**
@@ -94,6 +95,61 @@ describe('Devin 동시 세션 한도', () => {
     const peaks = (await readFile(join(dir, 'peaks'), 'utf8')).trim().split('\n')
     expect(peaks).toHaveLength(4)
     expect(devinSlots()).toEqual({ inFlight: 0, queued: 0 })
+  })
+})
+
+describe('Devin 세션 자리의 줄 순서', () => {
+  /**
+   * 자리가 꽉 찼을 때 **먼저 줄 선 PR 의 세션**이 먼저 뜬다.
+   *
+   * 부른 순서대로 주면, 거의 끝난 PR 의 검증 세션이 방금 들어온 PR 의 본 리뷰
+   * (25~35분) 뒤에 선다 — 먼저 온 PR 이 뒤에 온 PR 을 기다린다.
+   */
+  it('나중에 불렀어도 먼저 줄 선 PR 의 세션이 먼저 뜬다', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'veriqo-devin-order-'))
+    const exe = join(dir, 'devin')
+    await writeFile(
+      exe,
+      [
+        '#!/bin/sh',
+        'for a; do last="$a"; done',
+        // 프롬프트 끝의 표식을 시작 순서대로 적는다.
+        `echo "$last" | tail -1 >> '${dir}/order'`,
+        // 자리 하나만 먼저 비운다 — 둘이 한꺼번에 비면 뜨는 순서가 경합한다.
+        'case "$last" in *fill-0*) sleep 0.2 ;; *) sleep 0.8 ;; esac',
+        `echo '{"findings":[]}'`,
+        '',
+      ].join('\n'),
+    )
+    await chmod(exe, 0o755)
+
+    // 자리 4개를 먼저 채운다.
+    const fill = Array.from({ length: 4 }, (_, i) =>
+      runDevin(`fill-${i}`, { cwd: dir, model: 'm', executable: exe }),
+    )
+    const filling = fill.map(drain)
+    for (let i = 0; i < 100 && devinSlots().inFlight < 4; i++) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+
+    // 늦게 온 PR 이 먼저 부르고, 먼저 온 PR 이 나중에 부른다.
+    const late = withQueuePriority(2_000, async () => {
+      await drain(runDevin('late', { cwd: dir, model: 'm', executable: exe }))
+    })
+    for (let i = 0; i < 100 && devinSlots().queued < 1; i++) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    const early = withQueuePriority(1_000, async () => {
+      await drain(runDevin('early', { cwd: dir, model: 'm', executable: exe }))
+    })
+    for (let i = 0; i < 100 && devinSlots().queued < 2; i++) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    await Promise.all([...filling, late, early])
+
+    const order = (await readFile(join(dir, 'order'), 'utf8')).trim().split('\n')
+    // 첫 빈자리는 먼저 줄 선 PR 이 받는다.
+    expect(order.slice(4)).toEqual(['early', 'late'])
   })
 })
 

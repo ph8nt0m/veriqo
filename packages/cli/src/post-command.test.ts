@@ -1,6 +1,12 @@
 import { readMarker, renderFullWalkthrough, WALKTHROUGH_MARKER } from '@veriqo/core'
 import { describe, expect, it } from 'vitest'
-import { ownerRepoFrom, skippedCheck, statusTarget, walkthroughKeyFor } from './post-command.js'
+import {
+  checkCacheKey,
+  ownerRepoFrom,
+  skippedCheck,
+  statusTarget,
+  walkthroughKeyFor,
+} from './post-command.js'
 
 describe('리포 식별자에서 owner/repo 뽑기', () => {
   it('github.com/owner/repo 를 다룬다', () => {
@@ -103,5 +109,37 @@ describe('건너뛴 리뷰의 게시', () => {
   it('이어받은 지적이 살아 있으면 그것으로 판정한다', () => {
     expect(skippedCheck('문서만 바뀌었다', 2)).toBeUndefined()
     expect(skippedCheck(undefined, 0)).toBeUndefined()
+  })
+})
+
+describe('pre-merge 체크 캐시 키', () => {
+  const input = {
+    config: { title: { mode: 'warning' } },
+    title: 'feat: 로그인',
+    description: '본문',
+    linkedIssues: [{ ref: '#1', title: 'i', body: 'b' }],
+    patchId: 'p1',
+    trusted: false,
+    model: 'devin:swe-2-high',
+  }
+
+  it('입력이 같으면 같다 — 같은 head 를 다시 처리해도 체크 세션을 띄우지 않는다', () => {
+    expect(checkCacheKey(input)).toBe(checkCacheKey({ ...input }))
+  })
+
+  it('판정에 들어가는 것이 하나라도 바뀌면 달라진다', () => {
+    const base = checkCacheKey(input)
+    const variants = [
+      { title: 'feat: 로그인 고침' },
+      { description: '본문 수정' },
+      { linkedIssues: [] },
+      { patchId: 'p2' },
+      { trusted: true },
+      { model: 'devin:swe-2-max' },
+      { config: { title: { mode: 'error' } } },
+    ]
+    for (const v of variants) {
+      expect(checkCacheKey({ ...input, ...v }), JSON.stringify(v)).not.toBe(base)
+    }
   })
 })

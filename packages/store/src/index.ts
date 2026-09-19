@@ -84,6 +84,7 @@ export {
   finishReview,
   heldFindings,
   isDismissed,
+  loadCheckResults,
   loadDimensionResult,
   type NewFinding,
   type NewReview,
@@ -95,6 +96,7 @@ export {
   type ReviewStatus,
   recentReviews,
   repoSummaries,
+  saveCheckResults,
   saveDimensionResult,
   saveFindings,
   saveRejected,
@@ -104,6 +106,7 @@ export {
 export {
   agentTranscripts,
   changeStacks,
+  checkResults,
   dismissals,
   feedback,
   findings,

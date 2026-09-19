@@ -39,6 +39,8 @@ export type IncrementalPlan =
       changedPaths: string[]
       /** 기준이 된 직전 리뷰의 head */
       sinceSha: string
+      /** force-push·rebase 뒤인데 파일 단위로 비교해 좁혔다 */
+      rebased?: boolean
     }
 
 /**
@@ -54,7 +56,14 @@ export type IncrementalPlan =
  */
 export async function planIncremental(
   cwd: string,
-  input: { sinceSha: string | undefined; headSha: string | undefined },
+  input: {
+    sinceSha: string | undefined
+    headSha: string | undefined
+    /** 직전 리뷰가 비교한 base 커밋. 있으면 rebase 뒤에도 파일 단위로 좁힌다 */
+    sinceBase?: string
+    /** 이번 리뷰의 base (예: `origin/main`) */
+    base?: string
+  },
 ): Promise<IncrementalPlan> {
   const { sinceSha, headSha } = input
   if (sinceSha === undefined) return { kind: 'full', reason: '이 PR 의 첫 리뷰다' }
@@ -63,10 +72,20 @@ export async function planIncremental(
 
   const ancestor = await isAncestor(cwd, sinceSha, headSha)
   if (!ancestor) {
-    return {
-      kind: 'full',
-      reason: `직전 리뷰 ${sinceSha.slice(0, 8)} 가 현재 head 의 조상이 아니다 — force-push·rebase`,
+    const reason = `직전 리뷰 ${sinceSha.slice(0, 8)} 가 현재 head 의 조상이 아니다 — force-push·rebase`
+    if (input.sinceBase === undefined || input.base === undefined) return { kind: 'full', reason }
+    const changed = await changedAcrossRebase(cwd, {
+      sinceSha,
+      headSha,
+      sinceBase: input.sinceBase,
+      base: input.base,
+    })
+    if (changed === undefined) {
+      return { kind: 'full', reason: `${reason} (직전 커밋을 비교할 수 없다)` }
     }
+    // 파일마다 PR 이 한 일이 전부 같다 — 그러면 patchId 가 같아 캐시가 받는다.
+    if (changed.length === 0) return { kind: 'full', reason: `${reason} (파일 변경 없음)` }
+    return { kind: 'incremental', changedPaths: changed, sinceSha, rebased: true }
   }
 
   let changedPaths: string[]
@@ -86,6 +105,45 @@ export async function planIncremental(
     return { kind: 'full', reason: '직전 리뷰 이후 바뀐 파일이 없다' }
   }
   return { kind: 'incremental', changedPaths, sinceSha }
+}
+
+/**
+ * force-push·rebase 뒤에 **PR 이 그 파일에 한 일이 달라진** 파일.
+ *
+ * 조상 관계가 끊겼으니 `prev..head` 는 쓸 수 없다. 대신 파일마다 양 끝을 본다:
+ * head 쪽 내용과 merge-base 쪽 내용이 **둘 다** 직전 리뷰 때와 같으면, 그 파일의
+ * diff 는 직전 리뷰가 본 것과 같다 — 줄 번호까지 같으므로 이전 지적을 그대로
+ * 이어받아도 앵커가 맞는다. 하나라도 다르면 다시 본다.
+ *
+ * 실측으로 force-push 뒤 전체 리뷰가 하루 3번 있었고, 한 번이 35분이다. rebase 로
+ * base 가 움직여도 대부분의 파일은 그대로다.
+ *
+ * 직전 커밋이 클론에 없으면(gc) undefined — 전체를 본다.
+ */
+async function changedAcrossRebase(
+  cwd: string,
+  input: { sinceSha: string; headSha: string; sinceBase: string; base: string },
+): Promise<string[] | undefined> {
+  try {
+    const mergeBase = async (a: string, b: string): Promise<string> =>
+      (await git(['merge-base', a, b], { cwd })).trim()
+    const [prevBase, curBase] = await Promise.all([
+      mergeBase(input.sinceBase, input.sinceSha),
+      mergeBase(input.base, input.headSha),
+    ])
+    const names = async (a: string, b: string): Promise<string[]> =>
+      // 이름 바꾸기를 풀어서 본다 — 옛 이름과 새 이름이 **둘 다** 바뀐 것으로 잡힌다.
+      (await git(['diff', '--name-only', '--no-renames', '-z', a, b], { cwd }))
+        .split('\0')
+        .filter((p) => p !== '')
+    const [heads, bases] = await Promise.all([
+      names(input.sinceSha, input.headSha),
+      names(prevBase, curBase),
+    ])
+    return [...new Set([...heads, ...bases])]
+  } catch {
+    return undefined
+  }
 }
 
 /** `a` 가 `b` 의 조상인가. 모르면 **아니라고 답한다** — 그쪽이 전체 리뷰로 간다 */

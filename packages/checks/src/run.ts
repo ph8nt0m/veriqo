@@ -1,7 +1,10 @@
 import {
   BUILD_CHECK_TOOL_POLICY,
   didNoWork,
+  lightProvider,
+  type ProviderChoiceLike,
   type ProviderEvent,
+  providerFromEnv,
   REVIEW_TOOL_POLICY,
   type ReviewUsage,
   runModel,
@@ -46,7 +49,20 @@ export type RunChecksOptions = {
    * `allow_build` 가 조용히 무시되는 것이 아니라 **이유와 함께 거부된다.**
    */
   trusted?: boolean
+  /** 모델 제공자. 기본은 환경 설정이다 */
+  provider?: ProviderChoiceLike
   onProgress?: (line: string) => void
+}
+
+/**
+ * 체크를 돌릴 프로바이더 — **가벼운 모델**로 돈다 (Devin 경로).
+ *
+ * 제목·설명·이슈 판정은 코드를 깊이 파고드는 일이 아니다. 그런데 리뷰와 같은
+ * SWE-2 Max 로 돌려 PR 마다 세션 하나가 2~12분씩 계정의 동시 세션 자리를 잡았다.
+ * 시간은 모델이 생성하는 추론 토큰에 비례하므로 모델을 낮추면 자리를 빨리 비운다.
+ */
+function checkProvider(opts: RunChecksOptions): ProviderChoiceLike {
+  return lightProvider(opts.provider ?? providerFromEnv(process.env))
 }
 
 export type RunChecksResult = {
@@ -157,14 +173,18 @@ async function runBatch(
   const names = jobs.map((j) => j.name)
   const prompt = buildBatchCheckPrompt({ checks: jobs, pr: opts.pr })
   try {
-    const handle = runModel(prompt, {
-      cwd: opts.cwd,
-      ...REVIEW_TOOL_POLICY,
-      jsonSchema: batchCheckSchema(names),
-      ...(opts.model !== undefined ? { model: opts.model } : {}),
-      ...(opts.effort !== undefined ? { effort: opts.effort as never } : {}),
-      ...(opts.executable !== undefined ? { executable: opts.executable } : {}),
-    })
+    const handle = runModel(
+      prompt,
+      {
+        cwd: opts.cwd,
+        ...REVIEW_TOOL_POLICY,
+        jsonSchema: batchCheckSchema(names),
+        ...(opts.model !== undefined ? { model: opts.model } : {}),
+        ...(opts.effort !== undefined ? { effort: opts.effort as never } : {}),
+        ...(opts.executable !== undefined ? { executable: opts.executable } : {}),
+      },
+      checkProvider(opts),
+    )
     const result = await collectOne(handle)
 
     // **판정보다 먼저 회계한다.** 오류로 끝난 호출도 돈은 나갔다.
@@ -210,16 +230,20 @@ async function runOne(
   })
 
   try {
-    const handle = runModel(prompt, {
-      cwd: opts.cwd,
-      // 체크도 **읽기 전용**이다. 리뷰와 같은 툴 락을 쓴다 (ADR-0010).
-      // `allow_build` 를 켠 체크만 `Bash` 가 더해진다 — 쓰기 툴은 그때도 없다.
-      ...(job.allowBuild === true ? BUILD_CHECK_TOOL_POLICY : REVIEW_TOOL_POLICY),
-      jsonSchema: CHECK_SCHEMA,
-      ...(opts.model !== undefined ? { model: opts.model } : {}),
-      ...(opts.effort !== undefined ? { effort: opts.effort as never } : {}),
-      ...(opts.executable !== undefined ? { executable: opts.executable } : {}),
-    })
+    const handle = runModel(
+      prompt,
+      {
+        cwd: opts.cwd,
+        // 체크도 **읽기 전용**이다. 리뷰와 같은 툴 락을 쓴다 (ADR-0010).
+        // `allow_build` 를 켠 체크만 `Bash` 가 더해진다 — 쓰기 툴은 그때도 없다.
+        ...(job.allowBuild === true ? BUILD_CHECK_TOOL_POLICY : REVIEW_TOOL_POLICY),
+        jsonSchema: CHECK_SCHEMA,
+        ...(opts.model !== undefined ? { model: opts.model } : {}),
+        ...(opts.effort !== undefined ? { effort: opts.effort as never } : {}),
+        ...(opts.executable !== undefined ? { executable: opts.executable } : {}),
+      },
+      checkProvider(opts),
+    )
 
     const result = await collectOne(handle)
 

@@ -179,8 +179,15 @@ export {
   RETRY_CATEGORIES,
   type RetryCategory,
 } from './provider/events.js'
-export { type ModelHandle, runModel } from './provider/model.js'
 export {
+  enterSessionDir,
+  type SweptProcess,
+  sweepLeftovers,
+  sweepLeftoversUnder,
+} from './provider/leftovers.js'
+export { lightProvider, type ModelHandle, runModel } from './provider/model.js'
+export {
+  defaultDevinLightModel,
   MAX_TURNS as OPENROUTER_MAX_TURNS,
   OpenRouterError,
   type OpenRouterOptions,
@@ -256,6 +263,7 @@ export {
   type UsageScan,
 } from './review/linked-usage.js'
 export { mapPool, Semaphore } from './review/pool.js'
+export { queuePriority, withQueuePriority } from './review/priority.js'
 export {
   type RenderOptions,
   renderJson,
@@ -462,9 +470,14 @@ export {
   baseRefFor,
   defaultWorkspaceRoot,
   ensureRepo,
+  isLocked,
   lockedRepos,
   PR_REF_PREFIX,
   preparePr,
+  preparePrWorktree,
+  prLockKey,
+  prunePrWorktrees,
+  prWorktreeDir,
   repoDir,
   repoLockKey,
   type WorkspaceOptions,

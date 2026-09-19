@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { collectResult } from './claude.js'
-import { runModel } from './model.js'
+import { lightProvider, runModel } from './model.js'
+import { providerFromEnv } from './openrouter.js'
 
 /**
  * 부가 기능(pre-merge 체크·Change Stack·학습·용어집·계획)이 `runClaude` 를
@@ -154,5 +155,37 @@ describe('리뷰를 부르는 곳', () => {
       }
     }
     expect(offenders).toEqual([])
+  })
+})
+
+/**
+ * 쉬운 일(워크스루·pre-merge 체크)은 가벼운 모델로 돈다.
+ *
+ * 시간은 모델이 생성하는 토큰에 비례하고, SWE-2 Max 의 토큰은 대부분 추론이다.
+ */
+describe('가벼운 모델', () => {
+  const env = { VERIQO_PROVIDER: 'devin', VERIQO_DEVIN_MODEL: 'swe-2-max' }
+
+  it('Max 면 쉬운 일은 한 단계 아래(High)로 돈다', () => {
+    const p = providerFromEnv(env)
+    expect(p).toEqual({ kind: 'devin', model: 'swe-2-max', lightModel: 'swe-2-high' })
+    expect(lightProvider(p)).toMatchObject({ kind: 'devin', model: 'swe-2-high' })
+  })
+
+  it('설정으로 바꿀 수 있다', () => {
+    const p = providerFromEnv({ ...env, VERIQO_DEVIN_LIGHT_MODEL: 'swe-2-medium' })
+    expect(lightProvider(p)).toMatchObject({ model: 'swe-2-medium' })
+  })
+
+  it('Max 가 아니면 그대로 둔다 — 더 무겁거나 유료인 모델을 조용히 섞지 않는다', () => {
+    for (const model of ['swe-2-medium', 'claude-opus-5-high']) {
+      const p = providerFromEnv({ ...env, VERIQO_DEVIN_MODEL: model })
+      expect(p, model).toEqual({ kind: 'devin', model })
+      expect(lightProvider(p), model).toEqual(p)
+    }
+  })
+
+  it('다른 프로바이더는 건드리지 않는다', () => {
+    expect(lightProvider({ kind: 'claude' })).toEqual({ kind: 'claude' })
   })
 })

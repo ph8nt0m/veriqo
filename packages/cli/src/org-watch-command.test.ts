@@ -2,6 +2,7 @@ import type { OrgPr } from '@veriqo/core'
 import { describe, expect, it } from 'vitest'
 import {
   DEFAULT_MAX_PER_CYCLE,
+  defaultConcurrentReviews,
   planCycle,
   prKey,
   seedWatchedHeads,
@@ -192,5 +193,21 @@ describe('재시작 뒤의 회차', () => {
     ])
     seedWatchedHeads([pr()], s, () => 'head-1')
     expect(s.get(prKey(pr()))?.pushTimes).toEqual([1, 2])
+  })
+})
+
+describe('동시에 리뷰할 PR 수', () => {
+  it('claude 는 3 이다 — 돈과 기계', () => {
+    expect(defaultConcurrentReviews({})).toBe(3)
+  })
+
+  it('Devin 은 6 이다 — 세션 자리는 따로 묶이고 먼저 온 PR 이 먼저 받는다', () => {
+    expect(
+      defaultConcurrentReviews({ VERIQO_PROVIDER: 'devin', VERIQO_DEVIN_MODEL: 'swe-2-max' }),
+    ).toBe(6)
+  })
+
+  it('설정이 깨졌으면 보수적인 쪽이다', () => {
+    expect(defaultConcurrentReviews({ VERIQO_PROVIDER: 'devin' })).toBe(3)
   })
 })

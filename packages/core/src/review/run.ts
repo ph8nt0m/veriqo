@@ -140,6 +140,13 @@ export type ReviewRequest = {
    */
   incrementalFrom?: string
   /**
+   * 직전 성공 리뷰가 비교한 base 커밋 (`reviews.base_sha`).
+   *
+   * 있으면 force-push·rebase 뒤에도 **PR 이 그 파일에 한 일이 그대로인 파일**을
+   * 가려내 증분으로 본다. 없으면 예전처럼 전체를 본다.
+   */
+  incrementalBase?: string
+  /**
    * 리뷰를 돌릴 모델 제공자.
    *
    * 기본은 로컬 `claude` CLI 다 (ADR-0001) — 이미 인증돼 있고, 툴 샌드박스와
@@ -191,6 +198,15 @@ export type ReviewRequest = {
    * 73분). 결과가 줄어드는지는 실측으로 비교해 정한다.
    */
   combined?: boolean
+  /**
+   * `combined` 세션이 워크스루까지 함께 낸다. 기본 false — 워크스루는 따로 띄운다.
+   *
+   * 한 세션에 싣으면 세션이 하나 줄지만, 워크스루 생성이 **리뷰 시간의 가장 긴
+   * 경로** 끝에 붙는다. 실측으로 본 세션의 마지막 답(finding + 워크스루) 생성에만
+   * 2~7분이 들었다 — 모델은 토큰을 초당 37개 안팎으로 낸다. 따로 띄우면 워크스루는
+   * 본 세션과 **동시에** 가벼운 모델로 끝난다.
+   */
+  foldWalkthrough?: boolean
   /**
    * 바뀐 파일의 **전문**을 프롬프트에 싣는다 (예산 안에서).
    *
@@ -269,6 +285,13 @@ export type ProviderChoice =
   | {
       kind: 'devin'
       model: string
+      /**
+       * 쉬운 일(워크스루)에 쓸 모델. 없으면 `model`.
+       *
+       * finding 을 내는 세션과 그것을 검증하는 세션은 **언제나 `model`** 이다 —
+       * 머지를 막을 수 있는 판정을 가벼운 모델에 맡기지 않는다.
+       */
+      lightModel?: string
       timeoutMs?: number
       /** `devin` 대신 쓸 실행 파일. 테스트용 */
       executable?: string
@@ -304,6 +327,8 @@ export type ProgressEvent =
       sinceSha?: string
       /** 다시 보지 않은 파일 수 */
       skipped?: number
+      /** force-push·rebase 뒤인데 파일 단위로 비교해 좁혔다 */
+      rebased?: boolean
       files: number
     }
   /**
@@ -572,11 +597,14 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
    * 손대지 않은 파일의 이전 finding 은 호출자가 이어받는다(`carryForward`).
    * **그것을 빠뜨리면 1번 커밋의 critical 이 2번 푸시로 사라진다.**
    */
-  let incremental: { sinceSha: string; skipped: number } | undefined
+  let incremental: { sinceSha: string; skipped: number; rebased: boolean } | undefined
   if (req.incrementalFrom !== undefined) {
     const plan = await planIncremental(req.cwd, {
       sinceSha: req.incrementalFrom,
       headSha: await headSha(req.cwd).catch(() => undefined),
+      ...(req.incrementalBase !== undefined
+        ? { sinceBase: req.incrementalBase, base: baseOf(collected.scope) }
+        : {}),
     })
     if (plan.kind === 'incremental') {
       const changed = new Set(plan.changedPaths)
@@ -584,7 +612,11 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
       // **하나도 안 남으면 증분을 포기한다.** 경로 필터와 겹쳐 빈 집합이 되면
       // "리뷰할 것이 없다"로 끝나는데, 그것은 사실이 아니다.
       if (narrowed.length > 0) {
-        incremental = { sinceSha: plan.sinceSha, skipped: files.length - narrowed.length }
+        incremental = {
+          sinceSha: plan.sinceSha,
+          skipped: files.length - narrowed.length,
+          rebased: plan.rebased === true,
+        }
         files = narrowed
       }
     }
@@ -592,7 +624,12 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
       kind: 'incremental',
       ...(incremental === undefined
         ? { full: true, reason: plan.kind === 'full' ? plan.reason : '증분 대상이 남지 않았다' }
-        : { full: false, sinceSha: incremental.sinceSha, skipped: incremental.skipped }),
+        : {
+            full: false,
+            sinceSha: incremental.sinceSha,
+            skipped: incremental.skipped,
+            ...(incremental.rebased ? { rebased: true } : {}),
+          }),
       files: files.length,
     })
   }
@@ -863,6 +900,8 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     prompt: AssembledPrompt,
     jsonSchema: unknown,
     onTool?: (name: string) => void,
+    /** 쉬운 일이다 — Devin 이면 `lightModel` 로 돈다 */
+    light = false,
   ): Promise<ResultEvent> => {
     // 프리픽스가 비결정론적이면 호출마다 캐시가 깨진다. 호출 전에 막는다.
     // **auditable 만 본다** — 프리픽스 전체를 보면 리뷰 대상 코드의 UUID·/tmp
@@ -886,7 +925,7 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
       choice.kind === 'devin'
         ? runDevin(prompt.full, {
             cwd: req.cwd,
-            model: choice.model,
+            model: light ? (choice.lightModel ?? choice.model) : choice.model,
             // **스키마를 넘긴다.** 다른 두 경로는 런타임이 스키마를 강제하지만
             // Devin 은 프롬프트로만 안다 — 빠뜨리면 모델이 형식을 지어낸다.
             jsonSchema,
@@ -1124,8 +1163,8 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     survivors.push(kept)
   }
 
-  /** 한 세션에서 워크스루까지 받나 */
-  const foldWalkthrough = combined && req.walkthrough === true
+  /** 한 세션에서 워크스루까지 받나. 기본은 따로 띄운다 (`foldWalkthrough`) */
+  const foldWalkthrough = combined && req.walkthrough === true && req.foldWalkthrough === true
   const combinedSchema = {
     type: 'object',
     additionalProperties: false,
@@ -1255,7 +1294,8 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
   /** 워크스루 생성. 차원과 같은 세마포어를 쓴다 */
   const runWalkthrough = async (): Promise<void> => {
     const prompt = assembleSummaryPrompt(pack, req.config)
-    const result = await callClaude('워크스루', prompt, SUMMARY_OUTPUT_SCHEMA)
+    // 요약이다 — 머지를 막는 판정이 아니므로 가벼운 모델로 충분하다.
+    const result = await callClaude('워크스루', prompt, SUMMARY_OUTPUT_SCHEMA, undefined, true)
     const parsed = parseSummaryOutput(result.structuredOutput)
     if ('error' in parsed) {
       // 워크스루 실패가 리뷰를 막지 않는다 — finding 이 본체다.

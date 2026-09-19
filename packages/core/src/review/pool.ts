@@ -8,7 +8,9 @@
 
 export class Semaphore {
   private active = 0
-  private readonly waiting: Array<() => void> = []
+  /** 우선순위 오름차순, 같으면 들어온 순서. 앞이 먼저 자리를 받는다 */
+  private readonly waiting: Array<{ priority: number; seq: number; wake: () => void }> = []
+  private seq = 0
 
   constructor(readonly limit: number) {
     if (!Number.isInteger(limit) || limit < 1) {
@@ -26,8 +28,14 @@ export class Semaphore {
     return this.waiting.length
   }
 
-  async run<T>(fn: () => Promise<T>): Promise<T> {
-    await this.acquire()
+  /**
+   * 자리를 잡고 `fn` 을 돌린다.
+   *
+   * `priority` 가 작을수록 **줄의 앞**에 선다. 주지 않으면 전부 0 이라 들어온
+   * 순서 그대로다. 이미 떠 있는 작업을 밀어내지는 않는다 — 다음 자리의 주인만 바꾼다.
+   */
+  async run<T>(fn: () => Promise<T>, priority = 0): Promise<T> {
+    await this.acquire(priority)
     try {
       return await fn()
     } finally {
@@ -35,12 +43,19 @@ export class Semaphore {
     }
   }
 
-  private async acquire(): Promise<void> {
+  private async acquire(priority: number): Promise<void> {
     if (this.active < this.limit) {
       this.active += 1
       return
     }
-    await new Promise<void>((resolve) => this.waiting.push(resolve))
+    await new Promise<void>((wake) => {
+      const entry = { priority, seq: this.seq++, wake }
+      const at = this.waiting.findIndex(
+        (w) => w.priority > entry.priority || (w.priority === entry.priority && w.seq > entry.seq),
+      )
+      if (at === -1) this.waiting.push(entry)
+      else this.waiting.splice(at, 0, entry)
+    })
     // 슬롯을 **물려받았다**. `active` 는 이미 우리 몫으로 잡혀 있으므로 건드리지 않는다.
   }
 
@@ -56,7 +71,7 @@ export class Semaphore {
   private release(): void {
     const next = this.waiting.shift()
     if (next !== undefined) {
-      next()
+      next.wake()
       return
     }
     this.active -= 1

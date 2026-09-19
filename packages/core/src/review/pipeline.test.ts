@@ -474,7 +474,7 @@ describe('리뷰 파이프라인', () => {
     expect((await readFile(log, 'utf8')).trim().split('\n')).toHaveLength(2)
   })
 
-  it('combined 는 여섯 관점을 세션 하나로 보고 워크스루도 같이 받는다', async () => {
+  it('combined 에 foldWalkthrough 를 켜면 워크스루도 같은 세션에서 받는다', async () => {
     /**
      * 관점마다 세션을 띄우면 세션 여섯이 같은 파일을 각자 처음부터 읽는다.
      * 워크스루 세션도 같은 diff 를 한 번 더 읽는다.
@@ -508,6 +508,7 @@ describe('리뷰 파이프라인', () => {
       verify: false,
       combined: true,
       walkthrough: true,
+      foldWalkthrough: true,
       provider: { kind: 'devin', model: 'swe-2-max', executable: exe },
     })
     const sent = (await readFile(prompts, 'utf8')).split('\n=====\n').filter((x) => x !== '')
@@ -522,6 +523,47 @@ describe('리뷰 파이프라인', () => {
     expect(sent[0]).toContain('"walkthrough"')
     expect(r.findings).toHaveLength(1)
     expect(r.findings[0]?.provenance.dimension).toBe('combined')
+    expect(r.walkthroughData?.highLevelSummary).toBe('합계 계산의 경계를 고쳤다')
+  })
+
+  it('워크스루는 기본으로 따로, 가벼운 모델로 돈다 — 본 세션의 마지막 답이 짧아진다', async () => {
+    /**
+     * 본 세션의 마지막 답(finding + 워크스루) 생성에만 2~7분이 들었다. 워크스루를
+     * 떼어 내면 본 세션과 **동시에** 끝나고, 요약에는 Max 의 추론이 필요 없다.
+     */
+    const dir = await mkdtemp(join(tmpdir(), 'veriqo-fake-devin-'))
+    const exe = join(dir, 'devin')
+    const calls = join(dir, 'calls')
+    const summary = JSON.stringify({ highLevelSummary: '합계 계산의 경계를 고쳤다' })
+    await writeFile(
+      exe,
+      [
+        '#!/bin/sh',
+        // 인자: --model <모델> --respect-workspace-trust false -p <프롬프트>
+        'model="$2"',
+        'for a; do last="$a"; done',
+        'case "$last" in',
+        `  *highLevelSummary*) echo "walkthrough $model" >> '${calls}'; echo '${summary}' ;;`,
+        `  *) echo "review $model" >> '${calls}'; echo '${JSON.stringify({ findings: [CANDIDATE] })}' ;;`,
+        'esac',
+        '',
+      ].join('\n'),
+    )
+    await chmod(exe, 0o755)
+
+    const r = await runReview(db, {
+      cwd: await repoWithChange(),
+      repoId: 'test/repo',
+      scope: { uncommitted: true },
+      config: {},
+      verify: false,
+      walkthrough: true,
+      provider: { kind: 'devin', model: 'swe-2-max', lightModel: 'swe-2-high', executable: exe },
+    })
+    const lines = (await readFile(calls, 'utf8')).trim().split('\n').sort()
+    // 본 리뷰는 Max, 워크스루는 가벼운 모델로 **따로** 떴다.
+    expect(lines).toEqual(['review swe-2-max', 'walkthrough swe-2-high'])
+    expect(r.findings).toHaveLength(1)
     expect(r.walkthroughData?.highLevelSummary).toBe('합계 계산의 경계를 고쳤다')
   })
 

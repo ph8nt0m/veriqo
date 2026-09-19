@@ -10,19 +10,22 @@ import {
   cancelStaleRunning,
   dismissFinding,
   findingCounts,
+  findLastReviewed,
   findReusable,
   finishReview,
   isDismissed,
+  loadCheckResults,
   type NewFinding,
   precisionStats,
   prune,
   recentReviews,
   repoSummaries,
+  saveCheckResults,
   saveFindings,
   saveRejected,
   startReview,
 } from './reviews.js'
-import { findings, reviews } from './schema.js'
+import { checkResults, findings, reviews } from './schema.js'
 import { getWatchedOrg, upsertWatchedOrg } from './watch.js'
 
 let db: Db
@@ -385,6 +388,46 @@ describe('리뷰 생애주기', () => {
       'p1',
       'p0',
     ])
+  })
+})
+
+describe('pre-merge 체크 캐시', () => {
+  it('같은 키면 저장한 판정을 돌려준다', () => {
+    const value = { results: [{ name: 'title', status: 'passed' }], configIssues: ['x'] }
+    expect(loadCheckResults(db, 'k')).toBeUndefined()
+    saveCheckResults(db, 'k', value)
+    expect(loadCheckResults(db, 'k')).toEqual(value)
+    // 같은 키로 다시 쓰면 덮는다.
+    saveCheckResults(db, 'k', { results: [], configIssues: [] })
+    expect(loadCheckResults(db, 'k')).toEqual({ results: [], configIssues: [] })
+  })
+
+  it('한 달 넘은 것은 쓸 때 지운다 — 입력이 바뀐 키는 다시 쓰이지 않는다', () => {
+    saveCheckResults(db, 'old', { results: [], configIssues: [] })
+    db.$client.prepare('UPDATE check_results SET created_at = 0').run()
+    saveCheckResults(db, 'new', { results: [], configIssues: [] })
+    expect(
+      db
+        .select()
+        .from(checkResults)
+        .all()
+        .map((r) => r.cacheKey),
+    ).toEqual(['new'])
+  })
+})
+
+describe('직전 리뷰', () => {
+  it('비교한 base 도 돌려준다 — rebase 뒤 증분이 그것으로 파일을 가린다', () => {
+    const { review: r } = startReview(
+      db,
+      review({ prNumber: 7, headSha: 'h1', baseSha: 'b1', trigger: 'watch' }),
+    )
+    finishReview(db, r.id, { status: 'success' })
+    expect(findLastReviewed(db, 'github.com/acme/app', 7)).toEqual({
+      id: r.id,
+      headSha: 'h1',
+      baseSha: 'b1',
+    })
   })
 })
 

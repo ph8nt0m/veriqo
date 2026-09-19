@@ -86,6 +86,44 @@ describe('세마포어', () => {
     expect(sem.inFlight).toBe(0)
   })
 
+  it('우선순위가 작은 쪽이 먼저 자리를 받는다 — 같으면 들어온 순서다', async () => {
+    const sem = new Semaphore(1)
+    let open: () => void = () => {}
+    const holder = sem.run(
+      () =>
+        new Promise<void>((r) => {
+          open = r
+        }),
+    )
+    await tick()
+    const order: string[] = []
+    const queued = [
+      sem.run(async () => void order.push('늦게 온 PR'), 300),
+      sem.run(async () => void order.push('먼저 온 PR-1'), 100),
+      sem.run(async () => void order.push('중간 PR'), 200),
+      sem.run(async () => void order.push('먼저 온 PR-2'), 100),
+    ]
+    await tick()
+    expect(sem.queued).toBe(4)
+    open()
+    await Promise.all([holder, ...queued])
+    expect(order).toEqual(['먼저 온 PR-1', '먼저 온 PR-2', '중간 PR', '늦게 온 PR'])
+  })
+
+  it('우선순위를 안 주면 들어온 순서 그대로다', async () => {
+    const sem = new Semaphore(1)
+    const order: number[] = []
+    await Promise.all(
+      [1, 2, 3, 4].map((n) =>
+        sem.run(async () => {
+          await tick(1)
+          order.push(n)
+        }),
+      ),
+    )
+    expect(order).toEqual([1, 2, 3, 4])
+  })
+
   it('잘못된 한도를 거부한다', () => {
     expect(() => new Semaphore(0)).toThrow(/1 이상/)
     expect(() => new Semaphore(-1)).toThrow(/1 이상/)
