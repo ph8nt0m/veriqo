@@ -372,7 +372,7 @@ type StatusBody = {
   pid: number
   draining: boolean
   reviews: Array<{ id: number; repoId: string; elapsedSeconds: number }>
-  devin: { inFlight: number; queued: number }
+  devin: { inFlight: number; queued: number; limit?: number }
   watching: string[]
 }
 
@@ -394,7 +394,9 @@ export async function statusCommand(io: CommandIo): Promise<number> {
   for (const r of b.reviews) {
     io.stdout(`  #${r.id}  ${shortRepo(r.repoId)} — ${minutes(r.elapsedSeconds)}째`)
   }
-  io.stdout(`Devin 세션 ${b.devin.inFlight}개 사용 중 · 줄 선 호출 ${b.devin.queued}개`)
+  io.stdout(
+    `Devin 세션 ${b.devin.inFlight}/${b.devin.limit ?? '?'}개 사용 중 · 줄 선 호출 ${b.devin.queued}개`,
+  )
   if (b.watching.length > 0) io.stdout(`지금 회차를 도는 조직: ${b.watching.join(', ')}`)
   return 0
 }

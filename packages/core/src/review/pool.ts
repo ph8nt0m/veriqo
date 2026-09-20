@@ -8,13 +8,41 @@
 
 export class Semaphore {
   private active = 0
+  private max: number
   /** 우선순위 오름차순, 같으면 들어온 순서. 앞이 먼저 자리를 받는다 */
   private readonly waiting: Array<{ priority: number; seq: number; wake: () => void }> = []
   private seq = 0
 
-  constructor(readonly limit: number) {
+  constructor(limit: number) {
     if (!Number.isInteger(limit) || limit < 1) {
       throw new Error(`동시 실행 한도는 1 이상의 정수여야 한다: ${limit}`)
+    }
+    this.max = limit
+  }
+
+  get limit(): number {
+    return this.max
+  }
+
+  /**
+   * 한도를 바꾼다 — 계정 한도에 걸렸을 때 줄이고, 풀리면 되돌리기 위해.
+   *
+   * **줄일 때 이미 떠 있는 것을 끊지 않는다.** 모델 세션은 끊으면 그 일이 통째로
+   * 버려진다. 끝나면서 자리를 반납하고, 새 자리는 줄어든 한도만큼만 나간다.
+   * 늘릴 때는 늘어난 만큼 줄 선 것을 바로 깨운다.
+   */
+  setLimit(limit: number): void {
+    if (!Number.isInteger(limit) || limit < 1) {
+      throw new Error(`동시 실행 한도는 1 이상의 정수여야 한다: ${limit}`)
+    }
+    const grew = limit - this.max
+    this.max = limit
+    for (let i = 0; i < grew; i += 1) {
+      if (this.active >= this.max) break
+      const next = this.waiting.shift()
+      if (next === undefined) break
+      this.active += 1
+      next.wake()
     }
   }
 
@@ -44,7 +72,7 @@ export class Semaphore {
   }
 
   private async acquire(priority: number): Promise<void> {
-    if (this.active < this.limit) {
+    if (this.active < this.max) {
       this.active += 1
       return
     }
@@ -69,7 +97,8 @@ export class Semaphore {
    * 한도를 넘긴다. (한 번에 다 넣고 기다리는 테스트로는 드러나지 않는다.)
    */
   private release(): void {
-    const next = this.waiting.shift()
+    // 한도가 줄었으면 자리를 넘기지 않고 없앤다.
+    const next = this.active <= this.max ? this.waiting.shift() : undefined
     if (next !== undefined) {
       next.wake()
       return

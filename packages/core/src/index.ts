@@ -159,6 +159,7 @@ export {
 export {
   DEVIN_MAX_SESSIONS,
   DEVIN_PERMISSIONS,
+  DEVIN_RESTORE_STEP_MS,
   DEVIN_TIMEOUT_MS,
   DEVIN_TOOL_NOTE,
   DevinError,
@@ -167,7 +168,9 @@ export {
   extractJson,
   normalizeOutput,
   normalizeSeverity,
+  noteDevinRateLimit,
   parseDevinRateLimit,
+  restoreDevinSession,
   runDevin,
   stripRepoConfig,
 } from './provider/devin.js'

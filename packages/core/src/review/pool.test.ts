@@ -124,10 +124,72 @@ describe('세마포어', () => {
     expect(order).toEqual([1, 2, 3, 4])
   })
 
+  it('한도를 늘리면 줄 선 것을 그만큼 바로 깨운다', async () => {
+    const sem = new Semaphore(1)
+    let running = 0
+    let peak = 0
+    const gates: Array<() => void> = []
+    const spawn = () =>
+      sem.run(async () => {
+        running += 1
+        peak = Math.max(peak, running)
+        await new Promise<void>((r) => gates.push(r))
+        running -= 1
+      })
+    const all = [spawn(), spawn(), spawn(), spawn()]
+    await tick()
+    expect(sem.inFlight).toBe(1)
+    sem.setLimit(3)
+    await tick()
+    expect(sem.inFlight).toBe(3)
+    expect(sem.queued).toBe(1)
+    for (const g of [...gates]) g()
+    await tick()
+    for (const g of [...gates]) g()
+    await Promise.all(all)
+    expect(peak).toBe(3)
+    expect(sem.inFlight).toBe(0)
+  })
+
+  it('한도를 줄이면 떠 있는 것은 끊지 않고 새 자리만 줄인다', async () => {
+    const sem = new Semaphore(3)
+    let running = 0
+    let peak = 0
+    const gates: Array<() => void> = []
+    const spawn = () =>
+      sem.run(async () => {
+        running += 1
+        peak = Math.max(peak, running)
+        await new Promise<void>((r) => gates.push(r))
+        running -= 1
+      })
+    const all = Array.from({ length: 6 }, spawn)
+    await tick()
+    expect(sem.inFlight).toBe(3)
+    sem.setLimit(1)
+    // 떠 있는 셋은 그대로 돈다.
+    expect(sem.inFlight).toBe(3)
+    for (const g of [...gates]) g()
+    await tick(5)
+    // 셋이 자리를 반납했지만 새로 뜨는 것은 하나뿐이다.
+    expect(sem.inFlight).toBe(1)
+    while (gates.length > 0) {
+      for (const g of [...gates]) {
+        gates.splice(gates.indexOf(g), 1)
+        g()
+      }
+      await tick(5)
+    }
+    await Promise.all(all)
+    expect(peak).toBe(3)
+    expect(sem.inFlight).toBe(0)
+  })
+
   it('잘못된 한도를 거부한다', () => {
     expect(() => new Semaphore(0)).toThrow(/1 이상/)
     expect(() => new Semaphore(-1)).toThrow(/1 이상/)
     expect(() => new Semaphore(1.5)).toThrow(/정수/)
+    expect(() => new Semaphore(2).setLimit(0)).toThrow(/1 이상/)
   })
 })
 

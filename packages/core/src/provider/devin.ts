@@ -139,29 +139,75 @@ export function devinOutputNote(jsonSchema: unknown): string {
  * **이 프로세스 전체**에서 동시에 띄우는 Devin 세션 수.
  *
  * 무료 모델(SWE-2 등)은 일·주 쿼터를 쓰지 않는 대신 **짧은 창의 요청량 제한**이
- * 있어서, 몰리면 오류가 나고 약 15분 뒤에 풀린다. 실측으로 동시 4개로 두 시간
- * 넘게 돌 때는 한 번도 걸리지 않았고(5분당 요청 최대 78), 리뷰 안의 동시 실행을
- * 6으로 올리자 15분 만에 걸렸다(5분당 114→136).
+ * 있어서, 몰리면 오류가 나고 약 15분 뒤에 풀린다. 한도는 계정 단위이므로 리뷰
+ * 안의 동시 실행(`DEFAULT_CONCURRENCY`)만으로는 묶이지 않는다 — 데몬은 PR 을
+ * 여러 개 동시에 리뷰한다.
  *
- * 리뷰 안의 동시 실행(`DEFAULT_CONCURRENCY`)은 **PR 하나 안에서만** 센다. 데몬은
- * PR 을 여러 개 동시에 리뷰하므로 그것만으로는 계정 전체가 묶이지 않는다.
- * 한도는 계정 단위이므로 여기서 한 번 더 묶는다 — 세션을 더 띄워도 처리량은
- * 늘지 않고 15분 정지만 부른다.
+ * ## 6 인 근거 (실측)
  *
- * `VERIQO_DEVIN_MAX_SESSIONS` 로 바꾼다 (요금제를 올렸을 때).
+ * 4 로 묶어 두자 **자리가 병목이 됐다**: 2026-09-20 23:04 에 4개가 도는 동안 7개가
+ * 줄을 섰고, 전날 묶음에서 PR 당 대기가 중앙값 7.7분·최대 15.5분이었다. 같은 묶음의
+ * 요청량은 5분당 71회, 그 뒤 큰 PR 구간에서는 51회였다. 걸린 적이 있는 수치는
+ * 114~136 회이고 83 회까지는 문제가 없었다. 세션 하나가 분당 1.3~1.7회를 부르므로
+ * 6 이면 5분당 60~90 회다 — 여유가 크지는 않아서 **걸리면 스스로 줄인다**
+ * (`noteDevinRateLimit`).
+ *
+ * `VERIQO_DEVIN_MAX_SESSIONS` 로 바꾼다.
  */
 export const DEVIN_MAX_SESSIONS = parseMaxSessions(process.env.VERIQO_DEVIN_MAX_SESSIONS)
 
 export function parseMaxSessions(raw: string | undefined): number {
   const n = Number(raw?.trim())
-  return Number.isInteger(n) && n >= 1 ? n : 4
+  return Number.isInteger(n) && n >= 1 ? n : 6
 }
 
 const DEVIN_SLOTS = new Semaphore(DEVIN_MAX_SESSIONS)
 
-/** 지금 떠 있는 Devin 세션 수와 줄 선 수. 관측·테스트용 */
-export function devinSlots(): { inFlight: number; queued: number } {
-  return { inFlight: DEVIN_SLOTS.inFlight, queued: DEVIN_SLOTS.queued }
+/** 자리를 되돌리는 간격. 한 번에 다 올리면 같은 한도에 다시 걸린다 */
+export const DEVIN_RESTORE_STEP_MS = 20 * 60 * 1000
+
+/** 한도에 걸린 뒤 줄여 둔 자리 수. 기본은 설정값이다 */
+let effectiveSessions = DEVIN_MAX_SESSIONS
+let restoreTimer: NodeJS.Timeout | undefined
+
+/**
+ * 계정 한도에 걸렸다 — **자리를 절반으로 줄인다.**
+ *
+ * 걸리면 약 15분 동안 모든 리뷰가 선다. 그러니 걸린 뒤에 같은 수로 계속 두드리면
+ * 안 된다. 떠 있는 세션은 끊지 않는다(끊으면 그 일이 통째로 버려진다) — 끝나면서
+ * 자리를 반납하고, 새 자리는 줄어든 수만큼만 나간다.
+ *
+ * 되돌리기는 `DEVIN_RESTORE_STEP_MS` 마다 하나씩이다. 한도가 풀렸는지는 알 수 없고,
+ * 한 번에 되돌리면 같은 자리에서 다시 걸린다.
+ */
+export function noteDevinRateLimit(): void {
+  if (effectiveSessions <= 2) return
+  effectiveSessions = Math.max(2, Math.floor(effectiveSessions / 2))
+  DEVIN_SLOTS.setLimit(effectiveSessions)
+  scheduleRestore()
+}
+
+/** 자리 하나를 되돌린다. 테스트가 기다리지 않고 부른다 */
+export function restoreDevinSession(): void {
+  if (effectiveSessions >= DEVIN_MAX_SESSIONS) return
+  effectiveSessions += 1
+  DEVIN_SLOTS.setLimit(effectiveSessions)
+  if (effectiveSessions < DEVIN_MAX_SESSIONS) scheduleRestore()
+}
+
+function scheduleRestore(): void {
+  if (restoreTimer !== undefined) return
+  restoreTimer = setTimeout(() => {
+    restoreTimer = undefined
+    restoreDevinSession()
+  }, DEVIN_RESTORE_STEP_MS)
+  // 되돌리기 타이머가 데몬 종료를 붙잡지 않게 한다.
+  restoreTimer.unref?.()
+}
+
+/** 지금 떠 있는 Devin 세션 수와 줄 선 수, 지금 열어 둔 자리 수. 관측·테스트용 */
+export function devinSlots(): { inFlight: number; queued: number; limit: number } {
+  return { inFlight: DEVIN_SLOTS.inFlight, queued: DEVIN_SLOTS.queued, limit: DEVIN_SLOTS.limit }
 }
 
 /**
@@ -665,6 +711,8 @@ async function* iterate(
     // 먼저 흘리면 리뷰 쪽이 `claude` 한도와 같은 경로(통과 + 코멘트 + 대기)로 다룬다.
     const limit = parseDevinRateLimit(stderr)
     if (limit !== undefined) {
+      // **다음 세션부터 덜 띄운다.** 걸린 수로 계속 두드리면 15분 정지가 반복된다.
+      noteDevinRateLimit()
       yield {
         type: 'rate_limit',
         status: 'rejected',

@@ -23,8 +23,8 @@ describe('종료가 시작되면 새 세션을 띄우지 않는다', () => {
     await writeFile(exe, ['#!/bin/sh', `echo x >> '${starts}'`, 'sleep 30', ''].join('\n'))
     await chmod(exe, 0o755)
 
-    // 자리 4개를 채우고 하나를 줄 세운다.
-    const handles = Array.from({ length: 5 }, () =>
+    // 자리 6개를 채우고 하나를 줄 세운다.
+    const handles = Array.from({ length: 7 }, () =>
       runDevin('x', { cwd: dir, model: 'm', executable: exe }),
     )
     const outcomes = handles.map(async (h) => {
@@ -40,23 +40,23 @@ describe('종료가 시작되면 새 세션을 띄우지 않는다', () => {
     for (let i = 0; i < 200 && devinSlots().queued === 0; i++) {
       await new Promise((r) => setTimeout(r, 20))
     }
-    expect(devinSlots()).toEqual({ inFlight: 4, queued: 1 })
+    expect(devinSlots()).toMatchObject({ inFlight: 6, queued: 1 })
     // 넷이 **실제로 떴을 때까지** 기다린다 — 뜨기 전에 끊으면 시작 표식이 없다.
     const started = async (): Promise<number> =>
       (await readFile(starts, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).length
-    for (let i = 0; i < 200 && (await started()) < 4; i++) {
+    for (let i = 0; i < 200 && (await started()) < 6; i++) {
       await new Promise((r) => setTimeout(r, 20))
     }
 
     beginShutdown()
-    expect(interruptAllChildren()).toBe(4)
+    expect(interruptAllChildren()).toBe(6)
     expect(await waitForChildren(10_000)).toBe(true)
     const results = await Promise.all(outcomes)
 
     // 뜬 것은 처음 넷뿐이다 — 다섯 번째는 자리를 잡고도 띄우지 않았다.
-    expect((await readFile(starts, 'utf8')).trim().split('\n')).toHaveLength(4)
+    expect((await readFile(starts, 'utf8')).trim().split('\n')).toHaveLength(6)
     expect(results.filter((r) => r.includes('데몬 종료 중'))).toHaveLength(1)
-    expect(devinSlots()).toEqual({ inFlight: 0, queued: 0 })
+    expect(devinSlots()).toMatchObject({ inFlight: 0, queued: 0 })
   }, 20_000)
 
   it('claude 도 띄우지 않는다', () => {

@@ -1,6 +1,7 @@
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DEVIN_MAX_SESSIONS } from '@veriqo/core'
 import { closeDb, openDb, saveStack } from '@veriqo/store'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { DEFAULT_PORT, findFreePort, HOST } from './discovery.js'
@@ -40,7 +41,8 @@ describe('운영 API', () => {
       expect(body.pid).toBe(process.pid)
       expect(body.draining).toBe(false)
       expect(body.reviews).toEqual([])
-      expect(body.devin).toEqual({ inFlight: 0, queued: 0 })
+      // 열어 둔 자리 수도 같이 본다 — 한도에 걸려 줄어들면 화면에서 보여야 한다.
+      expect(body.devin).toEqual({ inFlight: 0, queued: 0, limit: DEVIN_MAX_SESSIONS })
     } finally {
       await handle.close()
     }
