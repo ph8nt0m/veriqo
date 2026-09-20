@@ -53,6 +53,7 @@ import {
   shouldWriteTitle,
   stableHash,
   togglesFrom,
+  trackWork,
 } from '@veriqo/core'
 import {
   approvalDelayOf,
@@ -138,6 +139,19 @@ export function ownerRepoFrom(repoId: string): { owner: string; repo: string } |
 }
 
 export async function postCommand(flags: PostFlags, io: CommandIo): Promise<number> {
+  /**
+   * **게시까지가 한 건이다.** 재시작 대기는 모델 작업만 보고 내려가면 안 된다 —
+   * 워크스루·인라인·상태 체크가 그 뒤에 올라가고, 잘리면 PR 에 `pending` 이 남는다.
+   */
+  const endWork = trackWork()
+  try {
+    return await post(flags, io)
+  } finally {
+    endWork()
+  }
+}
+
+async function post(flags: PostFlags, io: CommandIo): Promise<number> {
   const cwd = flags.cwd ?? process.cwd()
   const root = await repoRoot(cwd)
   if (root === undefined) throw new ReviewError(`git 리포가 아니다: ${cwd}`)

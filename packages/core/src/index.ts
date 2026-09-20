@@ -217,7 +217,9 @@ export {
   beginDrain,
   cancelReview,
   isDraining,
+  pendingWork,
   trackReview,
+  trackWork,
   waitForReviews,
 } from './review/active.js'
 export {

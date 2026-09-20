@@ -17,6 +17,16 @@ export type ActiveReview = {
 }
 
 const active = new Map<number, ActiveReview & { controller: AbortController }>()
+/**
+ * 모델 작업이 끝난 뒤의 **게시까지** 포함한 처리 수.
+ *
+ * `active` 는 `runReview` 가 도는 동안만 차 있다. 그런데 워크스루·인라인·상태 체크는
+ * 그 **뒤에** 올라간다. 재시작이 `active` 만 보고 내려가면 그 사이가 잘린다 —
+ * 실측(2026-09-20 23:56): acme-infra#101 이 finding 3개를 찾고 게이트를 지난 직후
+ * 데몬이 내려가, PR 의 상태 체크가 `pending` 으로 남고(필수 체크면 머지가 막힌다)
+ * 처리 기록이 없어 새 데몬이 같은 head 를 처음부터 다시 리뷰했다.
+ */
+let pending = 0
 let draining = false
 
 /** 리뷰를 기록한다. 끝나면 돌려받은 함수를 부른다 */
@@ -32,6 +42,27 @@ export function activeReviews(): ActiveReview[] {
   return [...active.values()]
     .map(({ id, repoId, startedAt }) => ({ id, repoId, startedAt }))
     .sort((a, b) => a.startedAt - b.startedAt)
+}
+
+/**
+ * 게시까지 포함한 처리 하나를 기록한다. 끝나면 돌려받은 함수를 부른다.
+ *
+ * 재시작 대기(`waitForReviews`)가 이것까지 기다린다. 취소(`cancelReview`)의 대상은
+ * 아니다 — 취소는 모델 세션을 끊는 것이고, 게시는 끊을 것이 없다.
+ */
+export function trackWork(): () => void {
+  pending += 1
+  let done = false
+  return () => {
+    if (done) return
+    done = true
+    pending -= 1
+  }
+}
+
+/** 게시까지 남은 처리 수. 관측·테스트용 */
+export function pendingWork(): number {
+  return pending
 }
 
 /** 리뷰 하나를 취소한다. 돌고 있지 않으면 false */
@@ -55,7 +86,7 @@ export function isDraining(): boolean {
   return draining
 }
 
-/** 도는 리뷰가 다 끝나기를 기다린다 */
+/** 도는 리뷰와 **그 결과의 게시**가 다 끝나기를 기다린다 */
 export async function waitForReviews(pollMs = 1000): Promise<void> {
-  while (active.size > 0) await new Promise((r) => setTimeout(r, pollMs))
+  while (active.size > 0 || pending > 0) await new Promise((r) => setTimeout(r, pollMs))
 }
