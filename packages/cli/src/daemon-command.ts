@@ -215,7 +215,11 @@ export async function daemonCommand(flags: DaemonFlags, io: CommandIo): Promise<
   io.stdout(
     appCreds === undefined
       ? '리뷰 명의: 내 GitHub 계정 — GitHub App 자격증명이 없다'
-      : `리뷰 명의: GitHub App (app ${appCreds.appId}, installation ${appCreds.installationId})`,
+      : `리뷰 명의: GitHub App (app ${appCreds.appId}, ${
+          appCreds.installationId === undefined
+            ? '설치는 조직마다 찾는다'
+            : `installation ${appCreds.installationId} 고정`
+        })`,
   )
   io.stdout('브라우저에서 위 주소를 열면 대시보드가 뜬다.')
   if (flags.publicUrl !== undefined) {

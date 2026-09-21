@@ -13,7 +13,7 @@ import {
 } from '@veriqo/checks'
 import { formatIssue, loadConfig } from '@veriqo/config'
 import {
-  AppTokenSource,
+  AppTokens,
   appCredentialsFrom,
   applySummary,
   autoApplyLabels,
@@ -169,7 +169,8 @@ async function post(flags: PostFlags, io: CommandIo): Promise<number> {
    * 올라간다고 믿는데 사용자 명의로 올라가면 이 기능을 넣은 이유가 없어진다.
    */
   const appCreds = appCredentialsFrom(process.env)
-  const appTokens = appCreds === undefined ? undefined : new AppTokenSource(appCreds)
+  // **이 PR 이 있는 조직의 설치로 받는다.** 설치가 다른 조직의 토큰으로는 쓸 수 없다.
+  const appTokens = appCreds === undefined ? undefined : new AppTokens(appCreds).for(pr.owner)
   if (appTokens !== undefined) io.stderr('GitHub App 명의로 게시한다')
 
   const gh = new GithubAdapter({

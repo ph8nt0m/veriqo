@@ -2,7 +2,7 @@ import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { loadConfig } from '@veriqo/config'
 import {
-  AppTokenSource,
+  AppTokens,
   appCredentialsFrom,
   baseRefFor,
   defaultWorkspaceRoot,
@@ -146,7 +146,9 @@ async function reportSkipped(
       // 상태 체크는 `gh api` 만 쓴다. cwd 는 리포와 무관해도 된다.
       repoRoot: process.cwd(),
       ...(dryRun ? { dryRun: true } : {}),
-      ...(appCreds !== undefined ? { appToken: () => new AppTokenSource(appCreds).token() } : {}),
+      ...(appCreds !== undefined
+        ? { appToken: () => new AppTokens(appCreds).for(pr.owner).token() }
+        : {}),
       onLog: (l) => io.stderr(`게시: ${l}`),
     })
     await gh.setStatusCheck({ owner: pr.owner, repo: pr.repo, number: pr.number }, pr.headSha, {
@@ -562,7 +564,9 @@ async function sweepAll(
         // 명령 처리는 `gh api` 만 쓴다. cwd 는 리포와 무관해도 된다.
         repoRoot: process.cwd(),
         ...(deps.dryRun ? { dryRun: true } : {}),
-        ...(appCreds !== undefined ? { appToken: () => new AppTokenSource(appCreds).token() } : {}),
+        ...(appCreds !== undefined
+          ? { appToken: () => new AppTokens(appCreds).for(pr.owner).token() }
+          : {}),
       })
       const r = await sweepPrCommands({
         gh,

@@ -30,8 +30,14 @@ import { readFile } from 'node:fs/promises'
 export type AppCredentials = {
   /** GitHub App ID (숫자 문자열) */
   appId: string
-  /** 이 조직/계정에 설치된 installation ID */
-  installationId: string
+  /**
+   * 특정 설치로 **고정**한다. 없으면 소유자(조직·계정)마다 찾는다.
+   *
+   * 예전에는 필수였다. 그래서 이 데몬은 설치 하나짜리였고, 다른 조직의 PR 에는
+   * 봇 명의로 올릴 수 없었다 — 그 조직의 설치 토큰이 아니면 GitHub 이 404 를 준다.
+   * 조직을 하나 더 감시하려면 사용자 계정 명의로 떨어지는 수밖에 없었다.
+   */
+  installationId?: string
   /** 개인키 `.pem` 경로. **내용을 설정에 적지 않는다** */
   privateKeyPath: string
 }
@@ -92,6 +98,8 @@ export type FetchLike = (
 export async function fetchInstallationToken(
   creds: AppCredentials,
   deps: { fetch?: FetchLike; readKey?: (path: string) => Promise<string>; now?: number } = {},
+  /** 설치를 고정하지 않았으면 이 소유자에 설치된 것을 찾는다 */
+  owner?: string,
 ): Promise<AppToken> {
   const read = deps.readKey ?? ((p: string) => readFile(p, 'utf8'))
   let pem: string
@@ -104,8 +112,9 @@ export async function fetchInstallationToken(
 
   const jwt = appJwt(creds.appId, pem, deps.now)
   const doFetch = deps.fetch ?? (globalThis.fetch as unknown as FetchLike)
+  const installationId = creds.installationId ?? (await findInstallationId(jwt, owner, doFetch))
   const res = await doFetch(
-    `https://api.github.com/app/installations/${creds.installationId}/access_tokens`,
+    `https://api.github.com/app/installations/${installationId}/access_tokens`,
     {
       method: 'POST',
       headers: {
@@ -126,6 +135,45 @@ export async function fetchInstallationToken(
     throw new Error('GitHub App 설치 토큰 응답 형식이 예상과 다르다')
   }
   return { token: raw.token, expiresAt: raw.expires_at }
+}
+
+/**
+ * 이 소유자에 설치된 installation id 를 찾는다.
+ *
+ * 조직마다 설치가 따로다. 그래서 감시하는 조직이 둘이면 설치도 둘이고, 한쪽 설치의
+ * 토큰으로 다른 쪽에 쓰면 GitHub 이 404 를 준다.
+ *
+ * **설치가 없으면 던진다.** 조용히 사용자 계정으로 떨어지면, 봇 명의로 올라간다고
+ * 믿는 동안 동료들 PR 에 사람 이름으로 리뷰가 달린다.
+ */
+async function findInstallationId(
+  jwt: string,
+  owner: string | undefined,
+  doFetch: FetchLike,
+): Promise<string> {
+  if (owner === undefined) {
+    throw new Error(
+      '어느 설치를 쓸지 알 수 없다 — 소유자를 주거나 VERIQO_APP_INSTALLATION_ID 를 설정하라',
+    )
+  }
+  // 조직이 아닐 수도 있다 (개인 계정 리포).
+  for (const path of [`orgs/${owner}/installation`, `users/${owner}/installation`]) {
+    const res = await doFetch(`https://api.github.com/${path}`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${jwt}`,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+      },
+    })
+    if (!res.ok) continue
+    const raw = (await res.json()) as { id?: unknown }
+    if (typeof raw.id === 'number') return String(raw.id)
+  }
+  throw new Error(
+    `GitHub App 이 ${owner} 에 설치되어 있지 않다 — 설치한 뒤 다시 시도하라 ` +
+      '(설치하지 않으면 리뷰가 봇 명의로 올라가지 않는다)',
+  )
 }
 
 /**
@@ -154,13 +202,15 @@ export class AppTokenSource {
   constructor(
     private readonly creds: AppCredentials,
     private readonly deps: { fetch?: FetchLike; readKey?: (p: string) => Promise<string> } = {},
+    /** 설치를 고정하지 않았을 때 어느 소유자의 설치를 쓸지 */
+    private readonly owner?: string,
   ) {}
 
   async token(now = Date.now()): Promise<string> {
     const c = this.cached
     if (c !== undefined && Date.parse(c.expiresAt) - now > RENEW_BEFORE_MS) return c.token
     // 동시에 여러 요청이 들어와도 **한 번만** 받아 온다.
-    this.inFlight ??= fetchInstallationToken(this.creds, this.deps).finally(() => {
+    this.inFlight ??= fetchInstallationToken(this.creds, this.deps, this.owner).finally(() => {
       this.inFlight = undefined
     })
     const fresh = await this.inFlight
@@ -169,13 +219,47 @@ export class AppTokenSource {
   }
 }
 
-/** 설정에서 자격증명을 읽는다. 셋 다 있어야 쓴다 — 반만 설정된 상태로 돌지 않는다 */
+/**
+ * 소유자별 토큰 — 조직마다 설치가 다르다.
+ *
+ * 설치 찾기와 토큰 갱신을 소유자마다 한 번씩만 한다. 리뷰 하나가 게시할 때 GitHub 을
+ * 여러 번 부르므로, 매번 찾으면 그만큼 호출이 늘어난다.
+ */
+export class AppTokens {
+  private readonly byOwner = new Map<string, AppTokenSource>()
+
+  constructor(
+    private readonly creds: AppCredentials,
+    private readonly deps: { fetch?: FetchLike; readKey?: (p: string) => Promise<string> } = {},
+  ) {}
+
+  for(owner: string): AppTokenSource {
+    const key = owner.toLowerCase()
+    let src = this.byOwner.get(key)
+    if (src === undefined) {
+      src = new AppTokenSource(this.creds, this.deps, owner)
+      this.byOwner.set(key, src)
+    }
+    return src
+  }
+}
+
+/**
+ * 설정에서 자격증명을 읽는다.
+ *
+ * App ID 와 개인키는 있어야 한다 — 반만 설정된 상태로 돌지 않는다. 설치 id 는
+ * **선택**이다: 없으면 소유자마다 찾으므로 조직을 여러 개 감시할 수 있다.
+ */
 export function appCredentialsFrom(
   env: Record<string, string | undefined>,
 ): AppCredentials | undefined {
   const appId = env.VERIQO_APP_ID?.trim()
   const installationId = env.VERIQO_APP_INSTALLATION_ID?.trim()
   const privateKeyPath = env.VERIQO_APP_PRIVATE_KEY?.trim()
-  if (!appId || !installationId || !privateKeyPath) return undefined
-  return { appId, installationId, privateKeyPath }
+  if (!appId || !privateKeyPath) return undefined
+  return {
+    appId,
+    ...(installationId ? { installationId } : {}),
+    privateKeyPath,
+  }
 }

@@ -2,6 +2,7 @@ import { generateKeyPairSync } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import {
   AppTokenSource,
+  AppTokens,
   appCredentialsFrom,
   appJwt,
   fetchInstallationToken,
@@ -175,7 +176,7 @@ describe('마스킹', () => {
 })
 
 describe('설정 읽기', () => {
-  it('셋 다 있어야 쓴다 — 반만 설정된 상태로 돌지 않는다', () => {
+  it('App ID 와 개인키는 있어야 쓴다 — 반만 설정된 상태로 돌지 않는다', () => {
     expect(appCredentialsFrom({})).toBeUndefined()
     expect(appCredentialsFrom({ VERIQO_APP_ID: '1' })).toBeUndefined()
     expect(
@@ -188,5 +189,89 @@ describe('설정 읽기', () => {
         VERIQO_APP_PRIVATE_KEY: '/k.pem',
       }),
     ).toEqual({ appId: '1', installationId: '2', privateKeyPath: '/k.pem' })
+  })
+
+  it('설치 id 는 선택이다 — 없으면 조직마다 찾는다', () => {
+    expect(appCredentialsFrom({ VERIQO_APP_ID: '1', VERIQO_APP_PRIVATE_KEY: '/k.pem' })).toEqual({
+      appId: '1',
+      privateKeyPath: '/k.pem',
+    })
+  })
+})
+
+/**
+ * 조직마다 설치가 따로다. 한쪽 설치의 토큰으로 다른 쪽에 쓰면 GitHub 이 404 를 준다 —
+ * 조직을 하나 더 감시하려면 소유자마다 설치를 찾아야 한다.
+ */
+describe('조직마다 다른 설치', () => {
+  const unpinned = { appId: '123', privateKeyPath: '/tmp/key.pem' }
+
+  /** 설치 조회와 토큰 발급을 구분해 각각 맞는 응답을 낸다 */
+  const routed = (installs: Record<string, number>, calls: string[] = []) =>
+    (async (url: string) => {
+      calls.push(url)
+      const org = /orgs\/([^/]+)\/installation$/.exec(url)?.[1]
+      if (org !== undefined) {
+        // GitHub 은 조직 이름의 대소문자를 구별하지 않는다.
+        const id = installs[org.toLowerCase()]
+        return id === undefined
+          ? { ok: false, status: 404, json: async () => ({}), text: async () => 'not found' }
+          : { ok: true, status: 200, json: async () => ({ id }), text: async () => '' }
+      }
+      if (url.includes('/users/')) {
+        return { ok: false, status: 404, json: async () => ({}), text: async () => 'not found' }
+      }
+      const found = /installations\/(\d+)\/access_tokens/.exec(url)?.[1]
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ token: `ghs_${found}`, expires_at: '2099-01-01T00:00:00Z' }),
+        text: async () => '',
+      }
+    }) as never
+
+  it('소유자에 설치된 것으로 토큰을 받는다', async () => {
+    const t = await fetchInstallationToken(
+      unpinned,
+      { readKey, fetch: routed({ 'acme-labs': 777 }) },
+      'acme-labs',
+    )
+    expect(t.token).toBe('ghs_777')
+  })
+
+  it('설치가 없으면 던진다 — 조용히 사용자 계정으로 떨어지지 않는다', async () => {
+    await expect(
+      fetchInstallationToken(unpinned, { readKey, fetch: routed({}) }, 'somewhere-else'),
+    ).rejects.toThrow(/설치되어 있지 않다/)
+  })
+
+  it('소유자를 모르고 고정도 없으면 던진다', async () => {
+    await expect(fetchInstallationToken(unpinned, { readKey, fetch: routed({}) })).rejects.toThrow(
+      /어느 설치를 쓸지 알 수 없다/,
+    )
+  })
+
+  it('고정해 두면 그것만 쓴다 — 설치를 찾지 않는다', async () => {
+    const calls: string[] = []
+    const t = await fetchInstallationToken(
+      { ...unpinned, installationId: '456' },
+      { readKey, fetch: routed({}, calls) },
+      'acme-labs',
+    )
+    expect(t.token).toBe('ghs_456')
+    expect(calls.filter((u) => u.includes('/installation'))).toHaveLength(1)
+  })
+
+  it('소유자마다 다른 토큰을 주고, 같은 소유자는 한 번만 찾는다', async () => {
+    const calls: string[] = []
+    const tokens = new AppTokens(unpinned, {
+      readKey,
+      fetch: routed({ 'acme': 111, 'acme-labs': 777 }, calls),
+    })
+    expect(await tokens.for('acme').token()).toBe('ghs_111')
+    expect(await tokens.for('Acme-Labs').token()).toBe('ghs_777')
+    // 대소문자가 달라도 같은 소유자다. 캐시가 살아 있으면 다시 찾지 않는다.
+    expect(await tokens.for('acme-labs').token()).toBe('ghs_777')
+    expect(calls.filter((u) => u.endsWith('/installation'))).toHaveLength(2)
   })
 })

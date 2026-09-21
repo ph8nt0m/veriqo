@@ -334,6 +334,7 @@ export {
   type AppCredentials,
   type AppToken,
   AppTokenSource,
+  AppTokens,
   appCredentialsFrom,
   appJwt,
   fetchInstallationToken,
