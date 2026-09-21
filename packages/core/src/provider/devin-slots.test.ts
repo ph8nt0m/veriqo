@@ -112,7 +112,8 @@ describe('Devin 세션 자리의 줄 순서', () => {
       exe,
       [
         '#!/bin/sh',
-        'for a; do last="$a"; done',
+        // 프롬프트는 `--prompt-file` 로 온다. 마지막 인자는 `-p` 다.
+        'prev=""; for a; do if [ "$prev" = "--prompt-file" ]; then file="$a"; last=$(cat "$a"); fi; prev="$a"; done',
         // 프롬프트 끝의 표식을 시작 순서대로 적는다.
         `echo "$last" | tail -1 >> '${dir}/order'`,
         // 자리 하나만 먼저 비운다 — 둘이 한꺼번에 비면 뜨는 순서가 경합한다.

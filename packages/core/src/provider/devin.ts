@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from 'node:child_process'
-import { rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SECRET_ENV_NAME } from '../prompt/mask.js'
 import { Semaphore } from '../review/pool.js'
@@ -575,21 +576,45 @@ async function* iterate(
     pluginErrors: [],
   }
 
-  const argsFor = (extra: string): string[] => [
+  /**
+   * 프롬프트는 **파일로 넘긴다** (`--prompt-file`).
+   *
+   * 예전에는 `-p <프롬프트>` 로 명령줄 인자에 실었다. 큰 PR 에서 그 인자가 OS 의
+   * 인자 길이 한도를 넘어 `spawn E2BIG` 로 죽었다 — 리뷰를 아예 시작하지 못했다
+   * (실측: acme-app#101, 2026-09-21). macOS 의 한도는 약 1MB 이고 diff 와
+   * 정적분석 진단이 들어가면 닿는다.
+   *
+   * 내용은 그대로 `sanitizeArg` 를 거친다 — 제어 문자가 섞이면 파일로 넘겨도 문제다.
+   */
+  const promptText = (extra: string): string =>
+    sanitizeArg(
+      // 툴 제약을 **앞에** 붙인다. 뒤에 두면 긴 프롬프트에 묻힌다.
+      // 출력 형식은 **뒤에** 붙인다 — 출력 직전에 읽은 것이 가장 잘 지켜진다.
+      DEVIN_TOOL_NOTE +
+        prompt +
+        extra +
+        (opts.jsonSchema !== undefined ? devinOutputNote(opts.jsonSchema) : ''),
+    )
+
+  /** 프롬프트 파일을 둘 임시 디렉터리. 세션이 끝나면 지운다 */
+  let promptDir: string | undefined
+  const promptFile = async (extra: string): Promise<string> => {
+    promptDir ??= await mkdtemp(join(tmpdir(), 'veriqo-devin-prompt-'))
+    const file = join(promptDir, 'prompt.md')
+    await writeFile(file, promptText(extra), 'utf8')
+    return file
+  }
+
+  const argsFor = (file: string): string[] => [
     '--model',
     opts.model,
     // CI 스크립트용. 대화형 신뢰 확인을 건너뛴다.
     '--respect-workspace-trust',
     'false',
+    '--prompt-file',
+    file,
+    // 인라인 프롬프트 없이 `-p` 만 주면 비대화형으로 돈다.
     '-p',
-    // 툴 제약을 **앞에** 붙인다. 뒤에 두면 긴 프롬프트에 묻힌다.
-    // 출력 형식은 **뒤에** 붙인다 — 출력 직전에 읽은 것이 가장 잘 지켜진다.
-    sanitizeArg(
-      DEVIN_TOOL_NOTE +
-        prompt +
-        extra +
-        (opts.jsonSchema !== undefined ? devinOutputNote(opts.jsonSchema) : ''),
-    ),
   ]
 
   /** 세션 한 번. 취소됐으면 undefined */
@@ -690,18 +715,23 @@ async function* iterate(
   let outcome: { exitCode: number | null; stdout: string; stderr: string } | undefined
   let noAnswer: string | undefined
   let tries = 0
-  for (let n = 1; n <= 2; n++) {
-    tries = n
-    outcome = await attempt(argsFor(n === 1 ? '' : DEVIN_RETRY_NOTE))
-    if (outcome === undefined || hooks.isCancelled()) return
-    if (outcome.exitCode !== 0 && outcome.exitCode !== null) break
-    noAnswer =
-      outcome.stdout.trim() === ''
-        ? `devin 이 아무 출력도 내지 않았다 (exit ${outcome.exitCode})`
-        : extractJson(outcome.stdout) === undefined
-          ? `출력에서 JSON 을 찾지 못했다: ${outcome.stdout.slice(0, 200)}`
-          : undefined
-    if (noAnswer === undefined || isShuttingDown()) break
+  try {
+    for (let n = 1; n <= 2; n++) {
+      tries = n
+      outcome = await attempt(argsFor(await promptFile(n === 1 ? '' : DEVIN_RETRY_NOTE)))
+      if (outcome === undefined || hooks.isCancelled()) return
+      if (outcome.exitCode !== 0 && outcome.exitCode !== null) break
+      noAnswer =
+        outcome.stdout.trim() === ''
+          ? `devin 이 아무 출력도 내지 않았다 (exit ${outcome.exitCode})`
+          : extractJson(outcome.stdout) === undefined
+            ? `출력에서 JSON 을 찾지 못했다: ${outcome.stdout.slice(0, 200)}`
+            : undefined
+      if (noAnswer === undefined || isShuttingDown()) break
+    }
+  } finally {
+    // 프롬프트에는 리뷰 대상 코드가 들어 있다. 세션이 끝나면 남기지 않는다.
+    if (promptDir !== undefined) await rm(promptDir, { recursive: true, force: true })
   }
   const { exitCode, stdout, stderr } = outcome ?? { exitCode: null, stdout: '', stderr: '' }
 

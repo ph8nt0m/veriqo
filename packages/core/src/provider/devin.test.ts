@@ -217,6 +217,64 @@ describe('줄 번호 읽기', () => {
   })
 })
 
+/**
+ * 큰 PR 의 프롬프트.
+ *
+ * 실측 (2026-09-21, acme-app#101): 프롬프트를 명령줄 인자로 넘기다가 OS 의 인자 길이
+ * 한도를 넘어 `spawn E2BIG` 으로 죽었다 — 리뷰를 아예 시작하지 못했다.
+ */
+describe('큰 프롬프트', () => {
+  it('인자 길이 한도를 넘는 프롬프트도 끝까지 전달된다', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'veriqo-fake-devin-'))
+    const exe = join(dir, 'devin')
+    const sizeOut = join(dir, 'size.txt')
+    await writeFile(
+      exe,
+      [
+        '#!/bin/sh',
+        'prev=""; for a; do if [ "$prev" = "--prompt-file" ]; then file="$a"; fi; prev="$a"; done',
+        `wc -c < "$file" > '${sizeOut}'`,
+        `echo '{"findings":[]}'`,
+        '',
+      ].join('\n'),
+    )
+    await chmod(exe, 0o755)
+
+    // macOS 의 인자 한도는 약 1MB 다. 그보다 크게 만든다.
+    const huge = `diff ${'x'.repeat(2 * 1024 * 1024)}`
+    const h = runDevin(huge, { cwd: dir, model: 'm', executable: exe })
+    const events: string[] = []
+    for await (const ev of h.events) events.push(ev.type)
+    expect(events, 'E2BIG 으로 죽지 않는다').toContain('result')
+    const bytes = Number((await readFile(sizeOut, 'utf8')).trim())
+    expect(bytes).toBeGreaterThan(2 * 1024 * 1024)
+  })
+
+  it('세션이 끝나면 프롬프트 파일을 남기지 않는다 — 리뷰 대상 코드가 들어 있다', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'veriqo-fake-devin-'))
+    const exe = join(dir, 'devin')
+    const pathOut = join(dir, 'path.txt')
+    await writeFile(
+      exe,
+      [
+        '#!/bin/sh',
+        'prev=""; for a; do if [ "$prev" = "--prompt-file" ]; then file="$a"; fi; prev="$a"; done',
+        `printf '%s' "$file" > '${pathOut}'`,
+        `echo '{"findings":[]}'`,
+        '',
+      ].join('\n'),
+    )
+    await chmod(exe, 0o755)
+    const h = runDevin('리뷰하라', { cwd: dir, model: 'm', executable: exe })
+    for await (const _ of h.events) {
+      // 소진만 한다
+    }
+    const used = await readFile(pathOut, 'utf8')
+    expect(used).toContain('veriqo-devin-prompt-')
+    await expect(readFile(used, 'utf8')).rejects.toThrow()
+  })
+})
+
 describe('출력 형식 안내', () => {
   it('스키마를 그대로 싣는다', () => {
     const schema = { type: 'object', required: ['findings'], properties: { findings: {} } }
@@ -234,8 +292,10 @@ describe('출력 형식 안내', () => {
       exe,
       [
         '#!/bin/sh',
-        'for a; do last="$a"; done',
-        `printf '%s' "$last" > '${argsOut}'`,
+        // 프롬프트는 `--prompt-file` 로 온다. 마지막 인자는 `-p` 다.
+        'prev=""; for a; do if [ "$prev" = "--prompt-file" ]; then file="$a"; last=$(cat "$a"); fi; prev="$a"; done',
+        // 내용을 그대로 비교하므로 파일을 복사한다 — `$(cat)` 은 끝의 줄바꿈을 먹는다.
+        `cp "$file" '${argsOut}'`,
         `echo '{"findings":[]}'`,
         '',
       ].join('\n'),
@@ -405,7 +465,15 @@ describe('답 없이 끝난 세션', () => {
   const fake = async (lines: string[]): Promise<{ exe: string; dir: string }> => {
     const dir = await mkdtemp(join(tmpdir(), 'veriqo-fake-devin-'))
     const exe = join(dir, 'devin')
-    await writeFile(exe, ['#!/bin/sh', 'for a; do last="$a"; done', ...lines, ''].join('\n'))
+    await writeFile(
+      exe,
+      [
+        '#!/bin/sh', // 프롬프트는 `--prompt-file` 로 온다. 마지막 인자는 `-p` 다.
+        'prev=""; for a; do if [ "$prev" = "--prompt-file" ]; then file="$a"; last=$(cat "$a"); fi; prev="$a"; done',
+        ...lines,
+        '',
+      ].join('\n'),
+    )
     await chmod(exe, 0o755)
     return { exe, dir }
   }
@@ -421,7 +489,8 @@ describe('답 없이 끝난 세션', () => {
       exe,
       [
         '#!/bin/sh',
-        'for a; do last="$a"; done',
+        // 프롬프트는 `--prompt-file` 로 온다. 마지막 인자는 `-p` 다.
+        'prev=""; for a; do if [ "$prev" = "--prompt-file" ]; then file="$a"; last=$(cat "$a"); fi; prev="$a"; done',
         `printf '%s\n=====\n' "$last" >> '${dir}/prompts'`,
         `if [ ! -f '${dir}/once' ]; then touch '${dir}/once'; echo 'Let me check the policy.'; exit 0; fi`,
         `echo '{"findings":[]}'`,

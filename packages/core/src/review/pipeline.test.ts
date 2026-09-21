@@ -310,7 +310,8 @@ describe('리뷰 파이프라인', () => {
       exe,
       [
         '#!/bin/sh',
-        'for a; do last="$a"; done',
+        // 프롬프트는 `--prompt-file` 로 온다. 마지막 인자는 `-p` 다.
+        'prev=""; for a; do if [ "$prev" = "--prompt-file" ]; then file="$a"; last=$(cat "$a"); fi; prev="$a"; done',
         'case "$last" in',
         "  *'검증자'*)",
         `    echo x >> '${calls}'`,
@@ -352,7 +353,8 @@ describe('리뷰 파이프라인', () => {
       exe,
       [
         '#!/bin/sh',
-        'for a; do last="$a"; done',
+        // 프롬프트는 `--prompt-file` 로 온다. 마지막 인자는 `-p` 다.
+        'prev=""; for a; do if [ "$prev" = "--prompt-file" ]; then file="$a"; last=$(cat "$a"); fi; prev="$a"; done',
         'case "$last" in',
         "  *'검증자'*)",
         `    echo x >> '${calls}'`,
@@ -392,7 +394,8 @@ describe('리뷰 파이프라인', () => {
       exe,
       [
         '#!/bin/sh',
-        'for a; do last="$a"; done',
+        // 프롬프트는 `--prompt-file` 로 온다. 마지막 인자는 `-p` 다.
+        'prev=""; for a; do if [ "$prev" = "--prompt-file" ]; then file="$a"; last=$(cat "$a"); fi; prev="$a"; done',
         'case "$last" in',
         "  *'관점: security'*)",
         `    echo security >> '${log}'`,
@@ -448,7 +451,8 @@ describe('리뷰 파이프라인', () => {
       exe,
       [
         '#!/bin/sh',
-        'for a; do last="$a"; done',
+        // 프롬프트는 `--prompt-file` 로 온다. 마지막 인자는 `-p` 다.
+        'prev=""; for a; do if [ "$prev" = "--prompt-file" ]; then file="$a"; last=$(cat "$a"); fi; prev="$a"; done',
         'case "$last" in',
         "  *'관점: security'*)",
         `    if [ ! -f '${dir}/limited' ]; then touch '${dir}/limited'; echo 'rate limit' >&2; exit 1; fi`,
@@ -490,7 +494,8 @@ describe('리뷰 파이프라인', () => {
       exe,
       [
         '#!/bin/sh',
-        'for a; do last="$a"; done',
+        // 프롬프트는 `--prompt-file` 로 온다. 마지막 인자는 `-p` 다.
+        'prev=""; for a; do if [ "$prev" = "--prompt-file" ]; then file="$a"; last=$(cat "$a"); fi; prev="$a"; done',
         `printf '%s\\n=====\\n' "$last" >> '${prompts}'`,
         "cat <<'OUT'",
         `\`\`\`json\n${JSON.stringify(out)}\n\`\`\``,
@@ -541,7 +546,8 @@ describe('리뷰 파이프라인', () => {
         '#!/bin/sh',
         // 인자: --model <모델> --respect-workspace-trust false -p <프롬프트>
         'model="$2"',
-        'for a; do last="$a"; done',
+        // 프롬프트는 `--prompt-file` 로 온다. 마지막 인자는 `-p` 다.
+        'prev=""; for a; do if [ "$prev" = "--prompt-file" ]; then file="$a"; last=$(cat "$a"); fi; prev="$a"; done',
         'case "$last" in',
         `  *highLevelSummary*) echo "walkthrough $model" >> '${calls}'; echo '${summary}' ;;`,
         `  *) echo "review $model" >> '${calls}'; echo '${JSON.stringify({ findings: [CANDIDATE] })}' ;;`,
@@ -652,7 +658,8 @@ describe('리뷰 파이프라인', () => {
       exe,
       [
         '#!/bin/sh',
-        'for a; do last="$a"; done',
+        // 프롬프트는 `--prompt-file` 로 온다. 마지막 인자는 `-p` 다.
+        'prev=""; for a; do if [ "$prev" = "--prompt-file" ]; then file="$a"; last=$(cat "$a"); fi; prev="$a"; done',
         `printf '%s' "$last" > '${prompts}'`,
         `echo '{"findings":[]}'`,
         '',
@@ -696,7 +703,8 @@ describe('리뷰 파이프라인', () => {
       exe,
       [
         '#!/bin/sh',
-        'case "$*" in',
+        'prev=""; for a; do if [ "$prev" = "--prompt-file" ]; then last=$(cat "$a"); fi; prev="$a"; done',
+        'case "$last" in',
         `  *'"lineStart"'*) cat <<'OUT'`,
         good,
         'OUT',

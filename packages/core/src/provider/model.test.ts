@@ -19,7 +19,8 @@ describe('설정된 프로바이더로 부른다', () => {
       join(dir, 'devin'),
       [
         '#!/bin/sh',
-        'for a; do last="$a"; done',
+        // 프롬프트는 `--prompt-file` 로 온다. 마지막 인자는 `-p` 다.
+        'prev=""; for a; do if [ "$prev" = "--prompt-file" ]; then file="$a"; last=$(cat "$a"); fi; prev="$a"; done',
         `printf '%s' "$last" > '${argsOut}'`,
         `echo '{"status":"passed"}'`,
         '',
