@@ -89,15 +89,42 @@ export async function runPreMergeChecks(opts: RunChecksOptions): Promise<RunChec
   type Job = { name: string; objective: string; instructions: string; allowBuild?: boolean }
   // `allowBuild` 를 아래에서 되돌릴 수 있어야 하므로 가변으로 둔다.
   const jobs: Job[] = []
+  /** 표에 나갈 순서. 모델에게 묻지 않고 판정한 것도 자리를 지킨다 */
+  const order: string[] = []
+  /** 모델을 쓰지 않고 이미 정해진 결과 */
+  const preset = new Map<string, CheckResult>()
 
   for (const key of ['title', 'description', 'issue_assessment'] as const) {
     const cfg = opts.config[key]
     if (modeOf(cfg) === 'off') continue
     const p = BUILTIN_PROMPTS[key]
+    /**
+     * **판정할 대상이 없으면 모델에게 묻지 않는다.**
+     *
+     * 이 팀은 Jira(`ACME-186`·`ACME-2941`)를 쓰고 GitHub 이슈 링크가 없는 PR 이 많다.
+     * 그런 PR 에 "링크된 이슈를 해결하나"를 물으면 모델은 근거 없이 `inconclusive` 를
+     * 돌려준다 — 실측으로 37건 중 8건이 그랬다. 답이 정해진 질문에 세션과 요청을
+     * 쓰는 것이고, 요청 수가 곧 계정 한도다.
+     *
+     * **결과를 지우지는 않는다.** 판정하지 못했다는 사실과 이유를 그대로 남긴다.
+     */
+    if (key === 'issue_assessment' && opts.pr.linkedIssues.length === 0) {
+      order.push(key)
+      preset.set(key, {
+        name: key,
+        objective: p.objective,
+        status: 'inconclusive' as CheckStatus,
+        explanation: '링크된 이슈가 없다 — 판정할 대상이 없어 모델에게 묻지 않았다.',
+        resolution: 'PR 본문에 `Closes #123` 처럼 이슈를 링크하면 다음 리뷰에서 판정한다.',
+      })
+      opts.onProgress?.(`${key} 체크: 건너뜀 — 링크된 이슈가 없다`)
+      continue
+    }
     const extra =
       key === 'title' && opts.config.title?.requirements !== undefined
         ? `\n\n추가 요건:\n${opts.config.title.requirements}`
         : ''
+    order.push(key)
     jobs.push({ name: key, objective: p.objective, instructions: p.instructions + extra })
   }
 
@@ -110,6 +137,7 @@ export async function runPreMergeChecks(opts: RunChecksOptions): Promise<RunChec
   for (const c of custom) {
     if (modeOf(c) === 'off') continue
     if (badNames.has(c.name.trim())) continue
+    order.push(c.name.trim())
     jobs.push({
       name: c.name.trim(),
       objective: c.instructions.split('\n')[0] ?? c.name,
@@ -142,7 +170,7 @@ export async function runPreMergeChecks(opts: RunChecksOptions): Promise<RunChec
    */
   const readOnly = jobs.filter((j) => j.allowBuild !== true)
   const building = jobs.filter((j) => j.allowBuild === true)
-  const byName = new Map<string, CheckResult>()
+  const byName = new Map<string, CheckResult>(preset)
   if (readOnly.length >= 2) {
     for (const r of await runBatch(readOnly, opts, usage)) byName.set(r.name, r)
   } else {
@@ -156,8 +184,8 @@ export async function runPreMergeChecks(opts: RunChecksOptions): Promise<RunChec
     }
   }
   // 설정에 적힌 순서를 지킨다 — 표의 순서가 매번 바뀌면 안 된다.
-  for (const job of jobs) {
-    const r = byName.get(job.name)
+  for (const name of order) {
+    const r = byName.get(name)
     if (r !== undefined) results.push(r)
   }
 

@@ -114,7 +114,13 @@ describe('읽기 전용 체크는 한 세션에서 판정한다', () => {
     await chmod(exe, 0o755)
     return { exe, calls }
   }
-  const pr = { title: 'feat: x', description: '설명', linkedIssues: [], files: [] }
+  // 링크된 이슈가 있어야 `issue_assessment` 를 모델에게 묻는다 (없으면 건너뛴다).
+  const pr = {
+    title: 'feat: x',
+    description: '설명',
+    linkedIssues: [{ ref: '#12', title: '이슈', body: '이슈 본문' }],
+    files: [],
+  }
   const config = {
     docstrings: { mode: 'off' as const },
     title: { mode: 'warning' as const },
@@ -139,6 +145,36 @@ describe('읽기 전용 체크는 한 세션에서 판정한다', () => {
       '템플릿 섹션이 비었다',
       '이슈 범위와 맞다',
     ])
+  })
+
+  /**
+   * 실측 (2026-09-21): GitHub 이슈 링크가 없는 PR 에 "링크된 이슈를 해결하나"를 물어
+   * 37건 중 8건이 근거 없는 `inconclusive` 로 돌아왔다. 요청 수가 곧 계정 한도다.
+   */
+  it('링크된 이슈가 없으면 모델에게 묻지 않고 그 이유를 남긴다', async () => {
+    const { exe, calls } = await fakeModel({
+      results: [
+        { name: 'title', status: 'passed', explanation: 'ok' },
+        { name: 'description', status: 'passed', explanation: 'ok' },
+      ],
+    })
+    const lines: string[] = []
+    const r = await runPreMergeChecks({
+      cwd: tmpdir(),
+      config,
+      pr: { ...pr, linkedIssues: [] },
+      executable: exe,
+      onProgress: (l) => lines.push(l),
+    })
+    // 세션은 한 번 뜨고, 그 안에 이슈 기준은 실리지 않는다.
+    const prompt = await readFile(calls, 'utf8')
+    expect(prompt.trim().split('\n')).toHaveLength(1)
+    const byName = Object.fromEntries(r.results.map((x) => [x.name, x]))
+    expect(byName.issue_assessment?.status).toBe('inconclusive')
+    expect(byName.issue_assessment?.explanation).toContain('링크된 이슈가 없다')
+    // 표의 자리는 지킨다 — 설정 순서 그대로다.
+    expect(r.results.map((x) => x.name)).toEqual(['title', 'description', 'issue_assessment'])
+    expect(lines).toContain('issue_assessment 체크: 건너뜀 — 링크된 이슈가 없다')
   })
 
   it('답이 빠진 기준은 통과가 아니라 inconclusive 다', async () => {
