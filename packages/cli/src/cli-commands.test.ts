@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { withTimestamps } from './daemon-command.js'
 
 /**
  * 도움말에 적힌 명령은 **전부** 실제로 받아야 한다.
@@ -23,5 +24,30 @@ describe('CLI 명령 목록', () => {
     expect(documented.length).toBeGreaterThan(5)
     const missing = [...new Set(documented)].filter((c) => !known.includes(c))
     expect(missing).toEqual([])
+  })
+})
+
+/**
+ * 데몬 로그의 시각.
+ *
+ * 로그에 시각이 없어서 "푸시부터 리뷰까지 얼마나 걸리나"를 로그로 답할 수 없었고,
+ * 리뷰 행 시각만 보다가 자리 대기와 게이팅이 빠진 숫자로 "병목이 없다"고 잘못
+ * 판단했다 (2026-09-21).
+ */
+describe('데몬 로그 시각', () => {
+  it('줄마다 시각을 붙인다', () => {
+    const out: string[] = []
+    const io = withTimestamps({ stdout: (s) => out.push(s), stderr: (s) => out.push(s) })
+    io.stderr('리뷰 시작')
+    expect(out[0]).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} 리뷰 시작$/)
+  })
+
+  it('여러 줄짜리도 줄마다 붙인다 — 한 줄만 붙으면 정렬이 깨진다', () => {
+    const out: string[] = []
+    const io = withTimestamps({ stdout: (s) => out.push(s), stderr: (s) => out.push(s) })
+    io.stdout('첫 줄\n둘째 줄')
+    const lines = (out[0] ?? '').split('\n')
+    expect(lines).toHaveLength(2)
+    for (const l of lines) expect(l).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} /)
   })
 })

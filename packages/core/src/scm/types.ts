@@ -25,6 +25,12 @@ export type PrMeta = {
   body: string
   /** 최신 커밋 SHA. 상태 체크를 여기에 붙인다 */
   headSha: string
+  /**
+   * head 커밋 시각 (epoch 초). **사용자가 겪는 지연의 기준점**이다.
+   *
+   * 모르면 비운다 — 지어낸 기준으로 재면 지연이 0 으로 보인다.
+   */
+  headPushedAt?: number
   baseRef: string
   /**
    * head **브랜치 이름**. 링크 리포의 same-branch 매칭이 쓴다.

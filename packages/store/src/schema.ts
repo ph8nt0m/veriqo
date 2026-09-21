@@ -64,6 +64,8 @@ export const reviews = sqliteTable(
     /** 상태 부연. skipped 이유, error 메시지 등 */
     statusDetail: text('status_detail'),
     headSha: text('head_sha'),
+    /** head 커밋 시각(epoch 초). 푸시부터 게시까지를 재는 기준점 */
+    headPushedAt: integer('head_pushed_at'),
     baseSha: text('base_sha'),
     /** PR 번호. 로컬 리뷰면 null */
     prNumber: integer('pr_number'),

@@ -497,6 +497,19 @@ const MIGRATIONS: Migration[] = [
       'DROP TABLE IF EXISTS check_results',
     ],
   },
+  {
+    version: 18,
+    name: 'reviews_head_pushed_at',
+    /**
+     * head 커밋 시각 — **사용자가 겪는 지연의 기준점.**
+     *
+     * 지금까지 지연을 리뷰 행이 생긴 시각부터 쟀다. 그러면 자리 대기와 푸시 뭉침
+     * 게이팅이 빠져 실제보다 짧게 보인다 — 실측으로 리뷰 행 기준 중앙값 9.2분이던 것이
+     * 푸시 기준으로는 18분이었고 최대 50분이었다. 그 차이가 보이지 않으면 "병목이 없다"는
+     * 잘못된 결론에 이른다 (실제로 그렇게 보고했다).
+     */
+    up: ['ALTER TABLE reviews ADD COLUMN head_pushed_at INTEGER'],
+  },
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)?.version ?? 0

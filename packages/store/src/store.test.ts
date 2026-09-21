@@ -391,6 +391,20 @@ describe('리뷰 생애주기', () => {
   })
 })
 
+describe('푸시 시각', () => {
+  it('리뷰 행에 남는다 — 사용자가 겪는 지연의 기준점이다', () => {
+    const { review: r } = startReview(db, review({ headSha: 'h1', headPushedAt: 1_790_000_000 }))
+    const row = db.select().from(reviews).where(eq(reviews.id, r.id)).get()
+    expect(row?.headPushedAt).toBe(1_790_000_000)
+  })
+
+  it('모르면 비운다 — 지어낸 기준으로 재면 지연이 0 으로 보인다', () => {
+    const { review: r } = startReview(db, review({ reviewKey: 'k-nopush', patchId: 'p-nopush' }))
+    const row = db.select().from(reviews).where(eq(reviews.id, r.id)).get()
+    expect(row?.headPushedAt).toBeNull()
+  })
+})
+
 describe('체크 판정 캐시', () => {
   it('같은 키면 저장한 판정을 돌려준다', () => {
     const verdict = { name: 'title', status: 'passed', explanation: 'ok' }

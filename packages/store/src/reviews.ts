@@ -25,6 +25,8 @@ export type NewReview = {
   trigger: TriggerKind
   provider: string
   headSha?: string
+  /** head 커밋 시각(epoch 초). 푸시부터 게시까지를 재는 기준점 */
+  headPushedAt?: number
   baseSha?: string
   prNumber?: number
 }
@@ -53,6 +55,7 @@ export function startReview(db: Db, input: NewReview): { review: ReviewRow; crea
       provider: input.provider,
       status: 'running',
       ...(input.headSha !== undefined ? { headSha: input.headSha } : {}),
+      ...(input.headPushedAt !== undefined ? { headPushedAt: input.headPushedAt } : {}),
       ...(input.baseSha !== undefined ? { baseSha: input.baseSha } : {}),
       ...(input.prNumber !== undefined ? { prNumber: input.prNumber } : {}),
     })

@@ -161,6 +161,7 @@ export class GithubAdapter implements ScmAdapter {
       baseRefName: string
       author?: { login?: string } | null
       closingIssuesReferences?: Array<{ number: number; title: string; body: string | null }>
+      commits?: Array<{ oid?: string; committedDate?: string }>
     }
     const raw = await this.json<Raw>([
       'pr',
@@ -169,8 +170,21 @@ export class GithubAdapter implements ScmAdapter {
       '--repo',
       `${pr.owner}/${pr.repo}`,
       '--json',
-      'number,title,body,headRefOid,headRefName,baseRefName,author,closingIssuesReferences',
+      // `commits` 는 head 커밋 시각을 위해 받는다 — 같은 호출에 실어 왕복을 늘리지 않는다.
+      'number,title,body,headRefOid,headRefName,baseRefName,author,closingIssuesReferences,commits',
     ])
+    /**
+     * head 커밋 시각.
+     *
+     * **사용자가 겪는 지연은 푸시부터다.** 리뷰 행이 생긴 시각부터 재면 대기와 게이팅이
+     * 빠져 실제보다 짧게 보인다 — 실측으로 리뷰 행 기준 9.2분이던 것이 푸시 기준으로는
+     * 중앙값 18분, 최대 50분이었다. 그 차이를 상시로 보려면 기준 시각이 필요하다.
+     */
+    const head = raw.commits?.at(-1)
+    const pushedAt =
+      head?.oid === raw.headRefOid && typeof head.committedDate === 'string'
+        ? Math.floor(Date.parse(head.committedDate) / 1000)
+        : undefined
     return {
       number: raw.number,
       title: raw.title,
@@ -182,6 +196,7 @@ export class GithubAdapter implements ScmAdapter {
       ...(typeof raw.headRefName === 'string' && raw.headRefName !== ''
         ? { headRef: raw.headRefName }
         : {}),
+      ...(pushedAt !== undefined && Number.isFinite(pushedAt) ? { headPushedAt: pushedAt } : {}),
       ...(typeof raw.author?.login === 'string' && raw.author.login !== ''
         ? { author: raw.author.login }
         : {}),

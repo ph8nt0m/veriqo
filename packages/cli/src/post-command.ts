@@ -357,6 +357,8 @@ async function post(flags: PostFlags, io: CommandIo): Promise<number> {
       // **이 리뷰가 어떤 PR 의 것인지 기록한다.** 없으면 대시보드가 PR 로
       // 돌아갈 수 없다 — `prUrlOf` 가 있는데 한 번도 쓰이지 못했다.
       prNumber: pr.number,
+      // 사용자가 겪는 지연의 기준점 — 푸시 시각이다 (리뷰 행이 생긴 시각이 아니다).
+      ...(meta.headPushedAt !== undefined ? { headPushedAt: meta.headPushedAt } : {}),
       // **호출자가 정한다.** `veriqo pr` 은 사람이 친 것이고 조직 감시는
       // 폴링이다. 둘을 같은 값으로 적으면 나중에 "자동 리뷰가 얼마나 돌았나"를
       // 물을 수 없다.
@@ -756,7 +758,7 @@ async function post(flags: PostFlags, io: CommandIo): Promise<number> {
           ? [`검증 기각 ${result.verifyRejectedCount}개 · 게이트 보류 ${result.held.length}개`]
           : []),
         ...(checks.length > 0 ? [`pre-merge 체크: ${summarize(checks)}`] : []),
-        `리뷰 #${result.reviewId} · $${result.usage.costUsd.toFixed(4)}`,
+        `리뷰 #${result.reviewId} · $${result.usage.costUsd.toFixed(4)}${sincePush(meta.headPushedAt)}`,
       ].join('\n'),
     )
     return 0
@@ -963,6 +965,18 @@ function verdictCache(db: ReturnType<typeof openDb>, io: CommandIo): CheckCache 
       }
     },
   }
+}
+
+/**
+ * 푸시부터 지금까지. **이것이 사용자가 겪는 시간이다.**
+ *
+ * 리뷰 행 기준 시간만 로그에 남기면 자리 대기와 게이팅이 빠져 실제보다 짧게 보인다 —
+ * 실측으로 9.2분 대 18분이었고, 그 때문에 "병목이 없다"고 잘못 판단했다.
+ */
+function sincePush(pushedAt: number | undefined): string {
+  if (pushedAt === undefined) return ''
+  const mins = (Date.now() / 1000 - pushedAt) / 60
+  return ` · 푸시로부터 ${mins.toFixed(1)}분`
 }
 
 /** 오류에서 사람이 읽을 한 줄을 뽑는다 */

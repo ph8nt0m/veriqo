@@ -278,6 +278,13 @@ export type ReviewRequest = {
    * 들어온 리뷰조차 `trigger: 'cli'` 에 PR 번호 없음으로 남았다.
    */
   prNumber?: number
+  /**
+   * head 커밋 시각 (epoch 초) — **사용자가 겪는 지연의 기준점.**
+   *
+   * 리뷰 행이 생긴 시각부터 재면 자리 대기와 푸시 뭉침 게이팅이 빠져 실제보다 짧게
+   * 보인다. 실측으로 그 차이가 9.2분 대 18분이었다.
+   */
+  headPushedAt?: number
   /** 무엇이 이 리뷰를 시작했나. 기본은 `cli` */
   trigger?: TriggerKind
 }
@@ -878,6 +885,7 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     provider:
       providerKey(req.provider) === 'claude' ? 'local-claude-code' : providerKey(req.provider),
     ...(sha !== undefined ? { headSha: sha } : {}),
+    ...(req.headPushedAt !== undefined ? { headPushedAt: req.headPushedAt } : {}),
     // **무엇과 비교했는지 기록한다.** 이것이 없으면 나중에 "이 리뷰가 본
     // 코드를 보여 달라"에 답할 수 없다 — 대시보드가 diff 를 못 그린 이유다.
     ...(baseRev !== undefined ? { baseSha: baseRev } : {}),

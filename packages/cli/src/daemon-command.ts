@@ -70,7 +70,33 @@ export async function resolvePassword(flags: DaemonFlags): Promise<string | unde
   return pw === '' ? undefined : pw
 }
 
-export async function daemonCommand(flags: DaemonFlags, io: CommandIo): Promise<number> {
+/**
+ * 데몬 로그의 모든 줄에 시각을 붙인다.
+ *
+ * **없으면 아무것도 추적할 수 없다.** 로그에 시각이 없어서 "푸시부터 리뷰까지 얼마나
+ * 걸리나"를 로그로 답할 수 없었고, DB 의 리뷰 행 시각만 보다가 자리 대기와 푸시 뭉침
+ * 게이팅이 빠진 숫자로 "병목이 없다"고 잘못 판단했다 (2026-09-21).
+ *
+ * 터미널에서 직접 돌리는 명령은 감싸지 않는다 — 사람이 보는 출력은 짧을수록 좋다.
+ */
+export function withTimestamps(io: CommandIo): CommandIo {
+  const stamp = (): string => {
+    const d = new Date()
+    const p = (n: number): string => String(n).padStart(2, '0')
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+  }
+  // 여러 줄짜리 메시지도 줄마다 붙인다 — 한 줄만 붙으면 정렬이 깨진다.
+  const prefix = (s: string): string =>
+    s
+      .split('\n')
+      .map((line) => `${stamp()} ${line}`)
+      .join('\n')
+  return { stdout: (s) => io.stdout(prefix(s)), stderr: (s) => io.stderr(prefix(s)) }
+}
+
+export async function daemonCommand(flags: DaemonFlags, rawIo: CommandIo): Promise<number> {
+  // 데몬 로그는 파일로 간다. 모든 줄에 시각을 붙인다 — 없으면 아무것도 추적할 수 없다.
+  const io = withTimestamps(rawIo)
   const existing = await discoverDaemon()
   if (existing !== undefined) {
     io.stdout(`데몬이 이미 떠 있다: ${baseUrl(existing)} (pid ${existing.pid})`)
