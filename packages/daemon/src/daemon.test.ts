@@ -1476,7 +1476,7 @@ describe('웹훅 경로', () => {
     }
   })
 
-  it('등록되지 않은 조직은 막지 않는다 — 껐다고 말한 적이 없다', async () => {
+  it('등록하지 않은 조직은 돌지 않는다 — App 이 공개라 누구나 설치할 수 있다', async () => {
     const port = await findFreePort(DEFAULT_PORT + 807)
     if (port === undefined) throw new Error('포트를 찾지 못했다')
     const secret = 'test-secret-value'
@@ -1504,8 +1504,10 @@ describe('웹훅 경로', () => {
         },
         body,
       })
-      expect(res.status).toBe(202)
-      expect(seen).toEqual(['review'])
+      // 서명은 맞지만 **우리가 등록한 조직이 아니다.** 모르는 리포를 클론해서
+      // 리뷰하고 코멘트를 올리면 안 된다 — 우리 모델 한도로 도는 일이다.
+      expect(res.status).toBe(200)
+      expect(seen, '등록하지 않은 조직의 웹훅으로 리뷰가 돌면 안 된다').toEqual([])
     } finally {
       await handle.close()
     }
@@ -1524,6 +1526,8 @@ describe('웹훅 경로', () => {
       },
     })
     try {
+      // 등록한 조직만 돈다 (App 이 공개라 누구나 설치할 수 있다).
+      await post(port, handle.info.token, '/api/orgs', { org: 'acme', enabled: true })
       const body = JSON.stringify({
         action: 'opened',
         repository: { name: 'web', owner: { login: 'acme' } },
@@ -1580,6 +1584,7 @@ describe('웹훅 경로', () => {
       },
     })
     try {
+      await post(port, handle.info.token, '/api/orgs', { org: 'acme', enabled: true })
       const body = JSON.stringify({
         action: 'opened',
         repository: { name: 'web', owner: { login: 'acme' } },

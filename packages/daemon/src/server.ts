@@ -669,24 +669,30 @@ export async function startDaemon(opts: ServerOptions = {}): Promise<DaemonHandl
     const watched = getWatchedOrg(db, plan.owner)
 
     /**
-     * **감시를 끄면 웹훅도 멈춘다.**
+     * **등록하고 켜 둔 조직만 돈다.**
      *
-     * 예전에는 `enabled` 를 보지 않아서, 대시보드에서 감시를 꺼도 웹훅이
-     * 오면 리뷰가 그대로 돌았다. 사용자는 껐다고 믿는데 계속 도는 것이고,
-     * 리뷰 한 건이 $10 이므로 조용한 지출이 된다. 실제로 "리뷰를 멈춰라"는
-     * 요청에 감시를 껐지만 웹훅 경로는 살아 있었다.
+     * 예전에는 `enabled` 를 보지 않아서, 대시보드에서 감시를 꺼도 웹훅이 오면
+     * 리뷰가 그대로 돌았다. 사용자는 껐다고 믿는데 계속 도는 것이다.
      *
-     * **등록되지 않은 조직은 막지 않는다.** `veriqo pr` 로 수동 등록만 하고
-     * 감시 목록에는 없는 리포가 있을 수 있고, 그것까지 막으면 웹훅을 켠
-     * 의미가 없다. 막는 것은 **명시적으로 꺼 둔** 조직뿐이다.
+     * 등록되지 않은 조직도 예전에는 통과시켰다 — 수동으로 `veriqo pr` 만 쓰는
+     * 리포를 막지 않으려고. 그 전제가 바뀌었다: GitHub App 을 **공개로** 바꿨으므로
+     * (다른 조직에 붙이려면 그래야 한다) 이제 **누구나** 이 App 을 자기 조직에
+     * 설치할 수 있고, 그러면 그 조직의 웹훅이 이 데몬으로 들어온다. 통과시키면
+     * 모르는 리포를 클론해서 리뷰하고 코멘트를 올리게 된다 — 우리 모델 한도로.
+     *
+     * 그래서 웹훅은 **등록한 조직만** 받는다. 수동 경로(`veriqo pr`)는 그대로다.
      */
-    if (watched !== undefined && !watched.enabled) {
+    if (watched === undefined) {
+      log(`웹훅 무시: ${plan.owner} 는 등록한 조직이 아니다`)
+      return c.json({ ok: true, ignored: '등록한 조직이 아니다' })
+    }
+    if (!watched.enabled) {
       log(`웹훅 무시: ${plan.owner} 감시가 꺼져 있다`)
       return c.json({ ok: true, ignored: '조직 감시가 꺼져 있다' })
     }
     const cfg = {
-      commands: watched?.commands ?? true,
-      ...(watched?.failOn != null ? { failOn: watched.failOn } : {}),
+      commands: watched.commands,
+      ...(watched.failOn != null ? { failOn: watched.failOn } : {}),
     }
     // **기다리지 않는다.** 리뷰는 분 단위이고 GitHub 은 10초를 준다.
     void opts.onWebhook?.(plan, cfg).catch((e: unknown) => {
