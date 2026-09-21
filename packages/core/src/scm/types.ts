@@ -31,6 +31,8 @@ export type PrMeta = {
    * 모르면 비운다 — 지어낸 기준으로 재면 지연이 0 으로 보인다.
    */
   headPushedAt?: number
+  /** `OPEN`·`MERGED`·`CLOSED`. 모르면 비운다 — 추측으로 리뷰를 건너뛰지 않는다 */
+  state?: string
   baseRef: string
   /**
    * head **브랜치 이름**. 링크 리포의 same-branch 매칭이 쓴다.

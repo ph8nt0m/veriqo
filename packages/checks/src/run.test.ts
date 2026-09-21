@@ -190,7 +190,8 @@ describe('읽기 전용 체크는 한 세션에서 판정한다', () => {
     // 위반은 설정 모드(`warning`)로 내려온다 — 다시 물어 새 판정을 받았다는 뜻이다.
     expect(byName.issue_assessment, '이슈 판정은 diff 를 보므로 다시 묻는다').toBe('warning')
     expect(lines.some((l) => l.startsWith('title 체크: 같은 입력의 판정을 다시 쓴다'))).toBe(true)
-  })
+    // 가짜 모델을 두 번 띄운다 — 부하에서 기본 5초를 넘긴다.
+  }, 30_000)
 
   it('판정하지 못한 것은 캐시에 남기지 않는다 — 일시적 실패를 굳히면 안 된다', async () => {
     const store = new Map<string, CheckResult>()

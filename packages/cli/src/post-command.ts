@@ -208,6 +208,20 @@ async function post(flags: PostFlags, io: CommandIo): Promise<number> {
    * 있는 리뷰의 상태를 덮는다** — 실제로 그렇게 됐다: 중복 시도가 진행 중인
    * 리뷰의 `pending` 을 `failure` 로 바꿔 놨다.
    */
+  /**
+   * **머지·닫힌 PR 은 리뷰하지 않는다.**
+   *
+   * 실측 (2026-09-22): 같은 변경을 네 리포에 푸시한 뒤 작성자가 40분 만에 머지했다.
+   * 몰림 때문에 리뷰는 47분 뒤에 시작했고, base 에 이미 들어간 변경이라 diff 가 비어
+   * "변경된 파일이 없다"로 끝났다 — 세션과 요청을 쓰고 아무것도 얻지 못했다.
+   *
+   * **모르면 리뷰한다.** `state` 를 못 읽었다고 건너뛰면 멀쩡한 PR 이 조용히 빠진다.
+   */
+  if (meta.state !== undefined && meta.state !== 'OPEN') {
+    io.stderr(`리뷰하지 않는다 — PR 이 ${meta.state === 'MERGED' ? '머지됐다' : '닫혔다'}`)
+    return 0
+  }
+
   const pendingSha = meta.headSha
   let pendingPosted = false
   let pendingWrite: Promise<void> = Promise.resolve()

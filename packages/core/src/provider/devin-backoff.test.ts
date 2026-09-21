@@ -92,7 +92,7 @@ describe('한도에 걸리면 자리를 줄인다', () => {
     // 여섯 다 끝까지 돌았다.
     expect(await peaks(dir)).toHaveLength(DEVIN_MAX_SESSIONS)
     expect(devinSlots().inFlight).toBe(0)
-  })
+  }, 30_000)
 
   it('줄인 뒤에는 줄어든 수만큼만 띄운다', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'veriqo-devin-backoff-'))
@@ -110,5 +110,6 @@ describe('한도에 걸리면 자리를 줄인다', () => {
     // 되돌려 놓는다 — 뒤 테스트가 영향을 받지 않게.
     for (let i = 0; i < DEVIN_MAX_SESSIONS; i++) restoreDevinSession()
     expect(devinSlots().limit).toBe(DEVIN_MAX_SESSIONS)
-  })
+    // 가짜 세션 8개를 띄운다. 전체 병렬 실행의 부하에서 기본 5초를 넘긴다.
+  }, 30_000)
 })

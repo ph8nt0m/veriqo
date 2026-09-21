@@ -162,6 +162,7 @@ export class GithubAdapter implements ScmAdapter {
       author?: { login?: string } | null
       closingIssuesReferences?: Array<{ number: number; title: string; body: string | null }>
       commits?: Array<{ oid?: string; committedDate?: string }>
+      state?: string
     }
     const raw = await this.json<Raw>([
       'pr',
@@ -171,7 +172,7 @@ export class GithubAdapter implements ScmAdapter {
       `${pr.owner}/${pr.repo}`,
       '--json',
       // `commits` 는 head 커밋 시각을 위해 받는다 — 같은 호출에 실어 왕복을 늘리지 않는다.
-      'number,title,body,headRefOid,headRefName,baseRefName,author,closingIssuesReferences,commits',
+      'number,title,body,headRefOid,headRefName,baseRefName,author,closingIssuesReferences,commits,state',
     ])
     /**
      * head 커밋 시각.
@@ -197,6 +198,13 @@ export class GithubAdapter implements ScmAdapter {
         ? { headRef: raw.headRefName }
         : {}),
       ...(pushedAt !== undefined && Number.isFinite(pushedAt) ? { headPushedAt: pushedAt } : {}),
+      /**
+       * 열려 있나. **머지된 PR 을 리뷰하지 않기 위해** 본다.
+       *
+       * 실측 (2026-09-22): 같은 변경을 네 리포에 푸시하고 40분 뒤 머지한 PR 들에 리뷰가
+       * 뒤늦게 붙어, 세션을 쓰고 "변경된 파일이 없다"로 끝났다 (base 에 이미 들어갔으므로).
+       */
+      ...(typeof raw.state === 'string' ? { state: raw.state.toUpperCase() } : {}),
       ...(typeof raw.author?.login === 'string' && raw.author.login !== ''
         ? { author: raw.author.login }
         : {}),

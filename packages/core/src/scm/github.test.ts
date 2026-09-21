@@ -123,6 +123,39 @@ describe('PR 메타 조회', () => {
     expect(meta.linkedIssues).toEqual([{ ref: '#3', title: '이슈', body: '이슈 본문' }])
   })
 
+  it('head 커밋 시각을 함께 읽는다 — 사용자가 겪는 지연의 기준점이다', async () => {
+    const { exe } = await fakeGh({
+      prView: {
+        number: 7,
+        title: 't',
+        body: 'b',
+        headRefOid: 'abc123',
+        baseRefName: 'main',
+        state: 'OPEN',
+        commits: [{ oid: 'abc123', committedDate: '2026-09-21T12:00:00Z' }],
+      },
+    })
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    const meta = await gh.fetchPrMeta(PR)
+    expect(meta.headPushedAt).toBe(Math.floor(Date.parse('2026-09-21T12:00:00Z') / 1000))
+    expect(meta.state).toBe('OPEN')
+  })
+
+  it('마지막 커밋이 head 가 아니면 시각을 비운다 — 틀린 기준보다 없는 기준이 낫다', async () => {
+    const { exe } = await fakeGh({
+      prView: {
+        number: 7,
+        title: 't',
+        body: 'b',
+        headRefOid: 'abc123',
+        baseRefName: 'main',
+        commits: [{ oid: 'other', committedDate: '2026-09-21T12:00:00Z' }],
+      },
+    })
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    expect((await gh.fetchPrMeta(PR)).headPushedAt).toBeUndefined()
+  })
+
   it('본문이 null 이어도 빈 문자열로 다룬다', async () => {
     const { exe } = await fakeGh({
       prView: { number: 7, title: 't', body: null, headRefOid: 'x', baseRefName: 'main' },
