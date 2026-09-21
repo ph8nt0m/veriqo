@@ -205,6 +205,33 @@ export function renderRateLimitComment(input: {
   return out.join('\n')
 }
 
+/**
+ * 리뷰 엔진이 실패했을 때의 코멘트.
+ *
+ * **체크는 통과시킨다.** 한도 초과와 같은 이유다 — 모델이 답을 내지 않았거나 세션이
+ * 죽은 것은 **코드의 결함이 아니고 작성자가 고칠 수도 없다.** 그런데 실측으로 남의
+ * 조직 PR 에 `failure` 가 올라갔다 (rocket-console#468, 릴리스 PR 49파일: 26분 돌고
+ * 두 번 다 JSON 을 내지 않았다). 작성자가 처음 본 Veriqo 신호가 빨간 X 였다.
+ *
+ * 그래서 **이 코멘트가 리뷰가 돌지 않았다는 권위 있는 신호**다. 체크만 보면
+ * "이상 없음"으로 오해한다.
+ */
+export function renderReviewFailedComment(input: { reviewKey: string; detail?: string }): string {
+  const out = [
+    '## Veriqo 리뷰 — 엔진 오류로 실행하지 못했다',
+    '',
+    '**이 PR 은 리뷰되지 않았다.** 상태 체크는 통과로 표시되지만 그것은 보호된',
+    '브랜치의 머지를 막지 않기 위한 것이고, 리뷰가 정상이었다는 뜻이 아니다.',
+    '',
+    '코드의 문제가 아니다 — 리뷰 쪽 문제다. 다음 푸시에 다시 리뷰하고,',
+    '지금 다시 돌리려면 `@veriqo review` 라고 적으면 된다.',
+  ]
+  if (input.detail !== undefined)
+    out.push('', `<details><summary>오류</summary>\n\n\`\`\`\n${input.detail}\n\`\`\`\n</details>`)
+  out.push('', walkthroughMarker(input.reviewKey))
+  return out.join('\n')
+}
+
 function countBySeverity(findings: readonly Finding[]): Record<Severity, number> {
   const out: Record<Severity, number> = {
     critical: 0,

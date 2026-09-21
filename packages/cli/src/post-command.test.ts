@@ -5,6 +5,7 @@ import {
   ownerRepoFrom,
   skippedCheck,
   statusTarget,
+  unreviewedCheck,
   walkthroughKeyFor,
 } from './post-command.js'
 
@@ -141,5 +142,41 @@ describe('pre-merge 체크 캐시 키', () => {
     for (const v of variants) {
       expect(checkCacheKey({ ...input, ...v }), JSON.stringify(v)).not.toBe(base)
     }
+  })
+})
+
+/**
+ * 리뷰하지 못했을 때의 상태 체크.
+ *
+ * 엔진 오류가 예전에는 `failure` 였다. 실측으로 남의 조직 PR 에 빨간 X 가 올라갔고
+ * (rocket-console#468: 26분 돌고 두 번 다 JSON 을 내지 않았다), 작성자가 고칠 수 있는
+ * 것이 아니었다.
+ */
+describe('리뷰하지 못했을 때', () => {
+  it('엔진 오류는 통과시키고 코멘트를 보라고 적는다 — 코드의 결함이 아니다', () => {
+    const c = unreviewedCheck({ limited: false })
+    expect(c.state).toBe('success')
+    expect(c.description).toContain('엔진 오류')
+    expect(c.description).toContain('코멘트')
+  })
+
+  it('한도는 해제 시각을 적는다', () => {
+    const c = unreviewedCheck({ limited: true, retryAt: 1_790_000_000 })
+    expect(c.state).toBe('success')
+    expect(c.description).toContain('한도 초과')
+    expect(c.description).toContain('해제')
+  })
+
+  it('볼 것이 없었으면 그 이유를 적는다 — 막으면 아무도 풀 수 없다', () => {
+    const c = unreviewedCheck({ limited: false, benignReason: '리뷰할 변경이 없다' })
+    expect(c.state).toBe('success')
+    expect(c.description).toBe('리뷰할 변경이 없다')
+  })
+
+  it('설명이 GitHub 상한(140자) 안에 들어간다', () => {
+    const long = 'x'.repeat(400)
+    expect(
+      unreviewedCheck({ limited: false, benignReason: long }).description.length,
+    ).toBeLessThanOrEqual(140)
   })
 })

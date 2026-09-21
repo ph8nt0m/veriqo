@@ -6,6 +6,7 @@ import {
   readMarker,
   renderInlineComment,
   renderRateLimitComment,
+  renderReviewFailedComment,
   renderWalkthrough,
   sortForDisplay,
   WALKTHROUGH_MARKER,
@@ -174,6 +175,29 @@ describe('워크스루', () => {
   it('정적분석을 안 돌렸으면 그 줄을 만들지 않는다', () => {
     const body = renderWalkthrough({ reviewKey: 'k', findings: [], files: ['a.ts'] })
     expect(body).not.toContain('정적분석')
+  })
+})
+
+describe('엔진 오류 코멘트', () => {
+  it('리뷰가 돌지 않았음을 말하고, 코드 문제가 아니라고 밝힌다', () => {
+    // 체크는 통과시키므로 이 코멘트가 유일한 신호다.
+    const body = renderReviewFailedComment({ reviewKey: 'k' })
+    expect(body).toContain('리뷰되지 않았다')
+    expect(body).toContain('코드의 문제가 아니다')
+    expect(body).toContain('@veriqo review')
+  })
+
+  it('오류 내용을 접어서 싣는다 — 본문이 오류로 덮이지 않게', () => {
+    const body = renderReviewFailedComment({
+      reviewKey: 'k',
+      detail: '출력에서 JSON 을 찾지 못했다',
+    })
+    expect(body).toContain('<details>')
+    expect(body).toContain('출력에서 JSON 을 찾지 못했다')
+  })
+
+  it('같은 워크스루 마커를 쓴다 — 나중에 성공한 리뷰가 덮어쓴다', () => {
+    expect(readMarker(renderReviewFailedComment({ reviewKey: 'k' }), WALKTHROUGH_MARKER)).toBe('k')
   })
 })
 

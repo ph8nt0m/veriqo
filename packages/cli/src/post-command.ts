@@ -45,6 +45,7 @@ import {
   ReviewError,
   renderFullWalkthrough,
   renderRateLimitComment,
+  renderReviewFailedComment,
   repoIdentity,
   repoRoot,
   rowToFinding,
@@ -809,35 +810,38 @@ async function post(flags: PostFlags, io: CommandIo): Promise<number> {
      */
     const limited = code === 'rate-limited'
     const retryAt = e instanceof ReviewError ? e.retryAt : undefined
+    /**
+     * **"볼 것이 없었다"를 `failure` 로 내지 않는다.**
+     *
+     * 상태 체크를 필수로 걸면 이 구별이 곧 머지 가능 여부가 된다. diff 가 비었거나
+     * 경로 필터가 전부 걷어낸 PR 을 막으면 **아무도 풀 수 없다** — 고칠 결함이 없으니까.
+     * 실제로 머지된 PR 에 `리뷰가 실패했다: 변경된 파일이 없다` 가 붙었다.
+     *
+     * 대신 **왜 통과인지 적는다.** 경로 필터가 전부 걷어낸 것과 진짜로 변경이 없는
+     * 것은 다르고, 앞의 것은 리포 설정이 게이트를 비운 상태다.
+     */
+    const benign: Record<string, string> = {
+      'no-changes': '리뷰할 변경이 없다',
+      'all-filtered': '경로 필터가 변경을 전부 걷어냈다 — 리뷰한 것이 없다',
+    }
+    const reason = code === undefined ? undefined : benign[code]
 
     if (pendingPosted) {
       await pendingWrite
       /**
-       * **"볼 것이 없었다"를 `failure` 로 내지 않는다.**
        *
-       * 상태 체크를 필수로 걸면 이 구별이 곧 머지 가능 여부가 된다. diff 가
-       * 비었거나 경로 필터가 전부 걷어낸 PR 을 막으면 **아무도 풀 수 없다** —
-       * 고칠 결함이 없으니까. 실제로 머지된 PR 에 `리뷰가 실패했다: 변경된
-       * 파일이 없다` 가 붙었다.
-       *
-       * 대신 **왜 통과인지 적는다.** 경로 필터가 전부 걷어낸 것과 진짜로
-       * 변경이 없는 것은 다르고, 앞의 것은 리포 설정이 게이트를 비운 상태다.
+       * 판정은 `unreviewedCheck` 가 한다 — 셋 다 통과이고 이유만 다르다.
        */
-      const benign: Record<string, string> = {
-        'no-changes': '리뷰할 변경이 없다',
-        'all-filtered': '경로 필터가 변경을 전부 걷어냈다 — 리뷰한 것이 없다',
-      }
-      const reason = code === undefined ? undefined : benign[code]
-
-      const when =
-        retryAt === undefined ? '' : ` (${new Date(retryAt * 1000).toLocaleString('ko-KR')} 해제)`
       await gh
-        .setStatusCheck(pr, pendingSha, {
-          state: limited || reason !== undefined ? 'success' : 'failure',
-          description: limited
-            ? `한도 초과로 리뷰하지 못했다 — 코멘트를 보라${when}`
-            : (reason ?? `리뷰가 실패했다: ${asMessage(e).slice(0, 100)}`),
-        })
+        .setStatusCheck(
+          pr,
+          pendingSha,
+          unreviewedCheck({
+            limited,
+            ...(reason !== undefined ? { benignReason: reason } : {}),
+            ...(retryAt !== undefined ? { retryAt } : {}),
+          }),
+        )
         // 여기서 또 던지면 원래 오류가 가려진다 — 그쪽이 훨씬 중요하다.
         .catch((e2) => io.stderr(`대기 상태를 걷어내지 못했다: ${maskCredentials(asMessage(e2))}`))
     }
@@ -851,6 +855,25 @@ async function post(flags: PostFlags, io: CommandIo): Promise<number> {
      * 워크스루 자리를 쓴다(같은 마커). 리뷰가 나중에 성공하면 그 워크스루가
      * 이 코멘트를 **덮어쓴다** — 한도 안내가 낡은 채로 남지 않는다.
      */
+    /**
+     * **엔진 오류도 코멘트로 알린다.**
+     *
+     * 체크를 통과시키므로 이 코멘트가 유일한 신호다. 한도 초과와 같은 처리다 —
+     * 다른 것은 "기다리면 풀린다"가 아니라 "다음 푸시에 다시 본다"라는 점이다.
+     */
+    if (!limited && reason === undefined && pendingPosted) {
+      const key = `${repoId}:engine-error:${meta.headSha}`
+      await gh
+        .upsertWalkthrough(
+          pr,
+          key,
+          renderReviewFailedComment({ reviewKey: key, detail: asMessage(e).slice(0, 500) }),
+        )
+        .catch((e2) =>
+          io.stderr(`엔진 오류 코멘트를 올리지 못했다: ${maskCredentials(asMessage(e2))}`),
+        )
+    }
+
     if (limited) {
       /**
        * 마커 키는 **일관성만 있으면 된다.**
@@ -878,6 +901,42 @@ async function post(flags: PostFlags, io: CommandIo): Promise<number> {
     throw e
   } finally {
     closeDb(db)
+  }
+}
+
+/**
+ * 리뷰하지 못했을 때의 상태 체크. **전부 통과다.**
+ *
+ * 세 경우가 있고 셋 다 작성자가 고칠 수 없다.
+ *
+ * - **한도 초과**: 기다리면 풀린다 (research/04 §rate-limits)
+ * - **볼 것이 없었다**: 변경이 없거나 경로 필터가 전부 걷어냈다. 막으면 **아무도 풀 수 없다**
+ * - **엔진 오류**: 모델이 답을 내지 않았거나 세션이 죽었다. 코드의 결함이 아니다
+ *
+ * 마지막 경우가 예전에는 `failure` 였다. 실측으로 남의 조직 PR 에 빨간 X 가 올라갔고
+ * (rocket-console#468: 26분 돌고 두 번 다 JSON 을 내지 않았다), 작성자가 처음 본
+ * Veriqo 신호가 그것이었다. **대신 조용하지 않다** — 엔진 오류도 코멘트를 남긴다.
+ */
+export function unreviewedCheck(input: {
+  limited: boolean
+  /** 볼 것이 없었던 이유 (`no-changes`·`all-filtered`) */
+  benignReason?: string
+  /** 한도 해제 시각 (epoch 초) */
+  retryAt?: number
+}): { state: 'success'; description: string } {
+  if (input.limited) {
+    const when =
+      input.retryAt === undefined
+        ? ''
+        : ` (${new Date(input.retryAt * 1000).toLocaleString('ko-KR')} 해제)`
+    return { state: 'success', description: `한도 초과로 리뷰하지 못했다 — 코멘트를 보라${when}` }
+  }
+  if (input.benignReason !== undefined) {
+    return { state: 'success', description: input.benignReason.slice(0, 140) }
+  }
+  return {
+    state: 'success',
+    description: '리뷰하지 못했다 — 엔진 오류 (코멘트를 보라 · 다음 푸시에 다시 본다)',
   }
 }
 

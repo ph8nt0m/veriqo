@@ -424,6 +424,7 @@ export {
   readMarker,
   renderInlineComment,
   renderRateLimitComment,
+  renderReviewFailedComment,
   renderWalkthrough,
   sortForDisplay,
   stripHtmlComments,
