@@ -236,7 +236,11 @@ function constraintLines(allowBuild: boolean): string[] {
 }
 
 /** PR 제목·설명·이슈·diff. 판정 기준 **뒤에** 둔다 — 변하지 않는 것이 앞이다 */
-function prContextLines(input: { pr: PrContext; diffBudget?: number }): string[] {
+function prContextLines(input: {
+  pr: PrContext
+  diffBudget?: number
+  omitDiff?: boolean
+}): string[] {
   const out: string[] = [
     '## PR',
     '',
@@ -261,6 +265,11 @@ function prContextLines(input: { pr: PrContext; diffBudget?: number }): string[]
   // **diff 내용을 넣는다.** 경로만 주면 무엇이 바뀌었는지 알 수 없고, 툴이
   // 읽기 전용이라 모델이 `git diff` 를 돌릴 수도 없다 — 실측에서
   // `issue_assessment` 가 "diff 를 확인할 수 없어 판정하지 못했다"를 돌려줬다.
+  if (input.omitDiff === true) {
+    // 같은 세션의 리뷰 프롬프트에 이미 diff 가 있다. 두 번 실으면 컨텍스트만 늘어난다.
+    out.push('## 변경', '', '이 세션에서 이미 본 변경(diff)을 근거로 판정한다.')
+    return out
+  }
   out.push('## 변경', '')
   if (input.pr.files.length === 0) {
     out.push('(변경 파일 없음)')
@@ -298,6 +307,8 @@ export function buildBatchCheckPrompt(input: {
   checks: ReadonlyArray<{ name: string; objective: string; instructions: string }>
   pr: PrContext
   diffBudget?: number
+  /** 리뷰 세션에 함께 싣는 경우 — diff 는 그 세션의 프롬프트에 이미 있다 */
+  omitDiff?: boolean
 }): string {
   const criteria = input.checks.flatMap((c) => [
     `### \`${c.name}\``,

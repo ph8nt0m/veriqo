@@ -280,6 +280,7 @@ export {
   configHash,
   DEFAULT_CONCURRENCY,
   ENGINE_VERSION,
+  type ExtraSection,
   type FindingRowLike,
   findingToRow,
   type ProgressEvent,

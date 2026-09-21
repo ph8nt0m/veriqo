@@ -208,6 +208,17 @@ export type ReviewRequest = {
    */
   foldWalkthrough?: boolean
   /**
+   * `combined` 세션이 **함께 낼 추가 산출물** (pre-merge 체크 등).
+   *
+   * 보조 세션을 따로 띄우면 계정의 요청 한도를 나눠 쓴다 — 실측으로 체크가 37%,
+   * 워크스루가 23% 를 썼고 본 리뷰는 41% 였다. 자리가 밀릴 때 이것들을 본 세션의
+   * 출력으로 받으면 같은 한도에서 리뷰를 더 돌릴 수 있다.
+   *
+   * 무엇을 어떻게 판정하는지는 **호출자가 안다** — 이 모듈은 프롬프트에 붙이고
+   * 스키마에 넣고 결과를 떼어 주기만 한다.
+   */
+  extraSections?: readonly ExtraSection[]
+  /**
    * 바뀐 파일의 **전문**을 프롬프트에 싣는다 (예산 안에서).
    *
    * 에이전트 프로바이더는 diff 만 받으면 나머지를 툴로 하나씩 연다. 툴 한 번이
@@ -269,6 +280,16 @@ export type ReviewRequest = {
   prNumber?: number
   /** 무엇이 이 리뷰를 시작했나. 기본은 `cli` */
   trigger?: TriggerKind
+}
+
+/** `combined` 세션에 함께 싣는 산출물 하나 */
+export type ExtraSection = {
+  /** 출력 JSON 의 키 */
+  key: string
+  /** 프롬프트 끝에 붙일 지시문 */
+  instructions: string
+  /** 그 키가 따라야 할 스키마 */
+  schema: unknown
 }
 
 export type LinkLookups = {
@@ -415,6 +436,8 @@ export type ReviewResult = {
   usage: ReviewUsage
   /** `walkthrough: true` 일 때 생성된 워크스루 데이터 */
   walkthroughData?: WalkthroughData
+  /** 본 세션이 함께 낸 추가 산출물 (`extraSections` 의 키별 원본 JSON) */
+  extraOutputs?: Record<string, unknown>
   /** 게이트가 보류한 것과 이유. 버리지만 **왜 버렸는지는 남긴다** */
   held: HeldFinding[]
   /** 리뷰를 건너뛴 이유. 있으면 findings 는 비어 있다 */
@@ -1172,26 +1195,39 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
 
   /** 한 세션에서 워크스루까지 받나. 기본은 따로 띄운다 (`foldWalkthrough`) */
   const foldWalkthrough = combined && req.walkthrough === true && req.foldWalkthrough === true
+  /** 본 세션이 함께 낼 추가 산출물 (`combined` 에서만) */
+  const extras = combined ? (req.extraSections ?? []) : []
   const combinedSchema = {
     type: 'object',
     additionalProperties: false,
-    required: ['findings', 'walkthrough'],
+    required: [
+      'findings',
+      ...(foldWalkthrough ? ['walkthrough'] : []),
+      ...extras.map((x) => x.key),
+    ],
     properties: {
       findings: REVIEW_OUTPUT_SCHEMA.properties.findings,
-      walkthrough: SUMMARY_OUTPUT_SCHEMA,
+      ...(foldWalkthrough ? { walkthrough: SUMMARY_OUTPUT_SCHEMA } : {}),
+      ...Object.fromEntries(extras.map((x) => [x.key, x.schema])),
     },
-  } as const
+  }
+  /** 본 세션이 함께 낸 추가 산출물. 호출자가 읽는다 */
+  const extraOutputs: Record<string, unknown> = {}
 
   const runDimension = async (dimension: ReviewPass): Promise<void> => {
+    const addendum = [
+      ...(foldWalkthrough ? [walkthroughAddendum(req.config)] : []),
+      ...extras.map((x) => x.instructions),
+    ]
     const assembled =
       dimension === 'combined'
         ? assembleCombinedPrompt(
             { systemPrompt: sysPrompt, pack },
-            foldWalkthrough ? walkthroughAddendum(req.config) : undefined,
+            addendum.length > 0 ? addendum.join('\n\n') : undefined,
           )
         : assemblePrompt({ systemPrompt: sysPrompt, pack, dimension })
     const schema =
-      dimension === 'combined' && foldWalkthrough ? combinedSchema : REVIEW_OUTPUT_SCHEMA
+      dimension === 'combined' && addendum.length > 0 ? combinedSchema : REVIEW_OUTPUT_SCHEMA
     req.onProgress?.({ kind: 'dimension_start', dimension, prefixHash: assembled.prefixHash })
 
     /**
@@ -1208,6 +1244,12 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
         )
       ).structuredOutput
 
+    // 함께 받은 추가 산출물을 떼어 둔다. **읽기 실패가 리뷰를 막지 않는다** — finding 이 본체다.
+    if (dimension === 'combined' && structured !== null && typeof structured === 'object') {
+      for (const x of extras) {
+        extraOutputs[x.key] = (structured as Record<string, unknown>)[x.key]
+      }
+    }
     // 워크스루를 함께 받았으면 떼어 낸다. **워크스루 실패가 리뷰를 막지 않는다.**
     if (dimension === 'combined' && foldWalkthrough) {
       const w = parseSummaryOutput((structured as { walkthrough?: unknown } | null)?.walkthrough)
@@ -1220,7 +1262,7 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     }
     const reviewPart =
       dimension === 'combined' &&
-      foldWalkthrough &&
+      (foldWalkthrough || extras.length > 0) &&
       structured !== null &&
       typeof structured === 'object'
         ? { findings: (structured as { findings?: unknown }).findings }
@@ -1446,6 +1488,7 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     confirmedCount: confirmed,
     usage,
     ...(walkthroughData !== undefined ? { walkthroughData } : {}),
+    ...(Object.keys(extraOutputs).length > 0 ? { extraOutputs } : {}),
   }
 }
 

@@ -145,26 +145,40 @@ export type RunChecksResult = {
 
 const DEFAULT_CONCURRENCY = 3
 
-export async function runPreMergeChecks(opts: RunChecksOptions): Promise<RunChecksResult> {
-  const usage: ReviewUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0 }
-  const results: CheckResult[] = []
+export type CheckJob = {
+  name: string
+  objective: string
+  instructions: string
+  allowBuild?: boolean
+}
+
+/**
+ * 무엇을 어떻게 판정할지 정한다 — **모델을 부르기 전에.**
+ *
+ * 리뷰 세션에 체크를 함께 싣는 경로(`foldedChecks*`)와 따로 세션을 띄우는
+ * 경로(`runPreMergeChecks`)가 **같은 계획**을 써야 한다. 갈라지면 한쪽만 고쳐진다.
+ */
+export function planChecks(opts: Pick<RunChecksOptions, 'config' | 'pr' | 'trusted'>): {
+  jobs: CheckJob[]
+  /** 표에 나갈 순서 */
+  order: string[]
+  /** 모델을 쓰지 않고 이미 정해진 결과 (docstrings·판정 대상 없음) */
+  preset: Map<string, CheckResult>
+  configIssues: string[]
+} {
+  const onProgress = (opts as RunChecksOptions).onProgress
   const configIssues: string[] = []
-
-  // docstrings 는 모델을 쓰지 않는다. **먼저 돌린다** — 값싸고, 실패해도
-  // 모델 호출을 낭비하지 않는다 (ADR-0005 의 값싼 경로 우선).
-  if (modeOf(opts.config.docstrings) !== 'off') {
-    results.push(docstringsCheck(opts.pr.files, opts.config.docstrings ?? {}))
-    opts.onProgress?.('docstrings 체크 완료')
-  }
-
-  type Job = { name: string; objective: string; instructions: string; allowBuild?: boolean }
-  // `allowBuild` 를 아래에서 되돌릴 수 있어야 하므로 가변으로 둔다.
-  const jobs: Job[] = []
-  /** 표에 나갈 순서. 모델에게 묻지 않고 판정한 것도 자리를 지킨다 */
+  const jobs: CheckJob[] = []
   const order: string[] = []
-  /** 모델을 쓰지 않고 이미 정해진 결과 */
   const preset = new Map<string, CheckResult>()
 
+  // docstrings 는 모델을 쓰지 않는다. **먼저 판정한다** — 값싸고, 실패해도
+  // 모델 호출을 낭비하지 않는다 (ADR-0005 의 값싼 경로 우선).
+  if (modeOf(opts.config.docstrings) !== 'off') {
+    order.push('docstrings')
+    preset.set('docstrings', docstringsCheck(opts.pr.files, opts.config.docstrings ?? {}))
+    onProgress?.('docstrings 체크 완료')
+  }
   for (const key of ['title', 'description', 'issue_assessment'] as const) {
     const cfg = opts.config[key]
     if (modeOf(cfg) === 'off') continue
@@ -188,7 +202,7 @@ export async function runPreMergeChecks(opts: RunChecksOptions): Promise<RunChec
         explanation: '링크된 이슈가 없다 — 판정할 대상이 없어 모델에게 묻지 않았다.',
         resolution: 'PR 본문에 `Closes #123` 처럼 이슈를 링크하면 다음 리뷰에서 판정한다.',
       })
-      opts.onProgress?.(`${key} 체크: 건너뜀 — 링크된 이슈가 없다`)
+      onProgress?.(`${key} 체크: 건너뜀 — 링크된 이슈가 없다`)
       continue
     }
     const extra =
@@ -230,6 +244,108 @@ export async function runPreMergeChecks(opts: RunChecksOptions): Promise<RunChec
     }
   }
 
+  return { jobs, order, preset, configIssues }
+}
+
+/**
+ * 리뷰 세션에 체크를 **함께 싣기** 위한 조각들.
+ *
+ * 실측 (2026-09-21): 계정 요청의 37% 가 체크 세션, 23% 가 워크스루 세션이었다 —
+ * 본 리뷰는 41% 였다. 요청 수가 곧 무료 모델의 한도이므로, 보조 세션을 없애면 같은
+ * 한도에서 리뷰를 더 돌릴 수 있다. 체크는 코드를 탐색할 필요가 없는 판정이고 리뷰
+ * 세션은 이미 diff 와 PR 맥락을 들고 있다.
+ *
+ * **줄이 없을 때는 쓰지 않는다** — 따로 띄우면 본 세션과 동시에 끝나 PR 하나가 더 빠르다.
+ * 자리가 밀릴 때만 합친다(호출자가 정한다).
+ */
+export type FoldOptions = Pick<
+  RunChecksOptions,
+  'config' | 'pr' | 'trusted' | 'cache' | 'model' | 'provider' | 'executable'
+>
+
+export function foldedChecks(
+  opts: FoldOptions,
+):
+  | { key: string; instructions: string; schema: unknown; plan: ReturnType<typeof planChecks> }
+  | undefined {
+  const plan = planChecks(opts)
+  // **이미 판정한 것은 싣지 않는다.** 캐시는 세션을 합칠 때도 그대로 쓴다.
+  if (opts.cache !== undefined) {
+    const model = modelKey(opts as RunChecksOptions)
+    plan.jobs = plan.jobs.filter((j) => {
+      const hit = opts.cache?.load(checkFingerprint(j.name, opts, model))
+      if (hit === undefined) return true
+      plan.preset.set(j.name, hit)
+      return false
+    })
+  }
+  // 모델에게 물을 것이 없으면 실을 것도 없다.
+  const readOnly = plan.jobs.filter((j) => j.allowBuild !== true)
+  if (readOnly.length === 0) return undefined
+  return {
+    key: 'checks',
+    plan,
+    schema: batchCheckSchema(readOnly.map((j) => j.name)),
+    instructions: [
+      '---',
+      '',
+      '# 추가 산출물: pre-merge 체크',
+      '',
+      '리뷰와 **별개로** 아래 기준을 각각 판정한다. 결함을 찾는 것이 아니라 기준 하나하나에',
+      '답하는 것이다. 판정은 최종 JSON 의 `checks` 키에 담는다.',
+      '',
+      buildBatchCheckPrompt({ checks: readOnly, pr: opts.pr, omitDiff: true }),
+    ].join('\n'),
+  }
+}
+
+/** 리뷰 세션이 함께 낸 체크 판정을 읽는다. 빠진 기준은 `inconclusive` 다 */
+export function readFoldedChecks(
+  raw: unknown,
+  plan: ReturnType<typeof planChecks>,
+  opts: FoldOptions,
+  onProgress?: (line: string) => void,
+): CheckResult[] {
+  const config = opts.config
+  const readOnly = plan.jobs.filter((j) => j.allowBuild !== true)
+  const verdicts = parseBatchVerdicts(
+    raw,
+    readOnly.map((j) => j.name),
+    parseVerdict,
+  )
+  const byName = new Map<string, CheckResult>(plan.preset)
+  for (const job of readOnly) {
+    const v = verdicts.get(job.name)
+    const mode = modeFor(job.name, config)
+    if (v === undefined) {
+      onProgress?.(`${job.name} 체크: 판정 못 함 — 리뷰 세션의 답에 이 기준이 없었다`)
+      byName.set(job.name, failed(job, mode, '리뷰 세션의 답에 이 기준이 없었다'))
+      continue
+    }
+    onProgress?.(`${job.name} 체크: ${v.status}`)
+    byName.set(job.name, toCheckResult(job.name, job.objective, v, mode))
+  }
+  const out: CheckResult[] = []
+  for (const name of plan.order) {
+    const r = byName.get(name)
+    if (r !== undefined) out.push(r)
+  }
+  // 판정한 것만 남긴다 — `inconclusive` 는 판정이 아니라 실패다.
+  if (opts.cache !== undefined) {
+    const model = modelKey(opts as RunChecksOptions)
+    for (const r of out) {
+      if (r.status === 'inconclusive' || plan.preset.has(r.name)) continue
+      opts.cache.save(checkFingerprint(r.name, opts, model), r)
+    }
+  }
+  return out
+}
+
+export async function runPreMergeChecks(opts: RunChecksOptions): Promise<RunChecksResult> {
+  const usage: ReviewUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0 }
+  const results: CheckResult[] = []
+  const { jobs, order, preset, configIssues } = planChecks(opts)
+
   /**
    * **읽기 전용 체크는 한 세션에서 판정한다.**
    *
@@ -245,7 +361,7 @@ export async function runPreMergeChecks(opts: RunChecksOptions): Promise<RunChec
    */
   const model = modelKey(opts)
   const fromCache = new Map<string, CheckResult>()
-  const todo: Job[] = []
+  const todo: CheckJob[] = []
   for (const job of jobs) {
     const hit = opts.cache?.load(checkFingerprint(job.name, opts, model))
     if (hit === undefined) {

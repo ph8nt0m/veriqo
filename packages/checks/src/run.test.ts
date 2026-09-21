@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { BUILD_CHECK_TOOL_POLICY, REVIEW_DISALLOWED, REVIEW_TOOL_POLICY } from '@veriqo/core'
 import { describe, expect, it } from 'vitest'
 import { parseBatchVerdicts } from './agent.js'
-import { parseVerdict, runPreMergeChecks } from './run.js'
+import { foldedChecks, parseVerdict, readFoldedChecks, runPreMergeChecks } from './run.js'
 import type { CheckResult } from './types.js'
 
 /**
@@ -283,5 +283,89 @@ describe('묶음 판정 읽기', () => {
       parseVerdict,
     )
     expect(m.size).toBe(0)
+  })
+})
+
+/**
+ * 자리가 밀릴 때는 체크를 리뷰 세션에 함께 싣는다.
+ *
+ * 실측 (2026-09-21): 계정 요청의 37% 가 체크 세션이었다. 요청 수가 곧 무료 모델의
+ * 한도이므로, 보조 세션을 없애면 같은 한도에서 리뷰를 더 돌린다.
+ */
+describe('리뷰 세션에 함께 싣는 체크', () => {
+  const pr = {
+    title: 'feat: x',
+    description: '설명',
+    linkedIssues: [{ ref: '#12', title: '이슈', body: '본문' }],
+    files: [],
+  }
+  const config = {
+    docstrings: { mode: 'off' as const },
+    title: { mode: 'warning' as const },
+    description: { mode: 'warning' as const },
+    issue_assessment: { mode: 'warning' as const },
+  }
+
+  it('기준과 스키마를 주고, diff 는 다시 싣지 않는다', () => {
+    const f = foldedChecks({ config, pr })
+    expect(f).toBeDefined()
+    if (f === undefined) return
+    expect(f.key).toBe('checks')
+    expect(f.instructions).toContain('`checks` 키')
+    // 같은 세션의 리뷰 프롬프트에 이미 diff 가 있다.
+    expect(f.instructions).toContain('이 세션에서 이미 본 변경')
+    expect(JSON.stringify(f.schema)).toContain('issue_assessment')
+  })
+
+  it('세션이 낸 판정을 읽고, 빠진 기준은 inconclusive 다', () => {
+    const f = foldedChecks({ config, pr })
+    if (f === undefined) throw new Error('없다')
+    const lines: string[] = []
+    const results = readFoldedChecks(
+      { results: [{ name: 'title', status: 'passed', explanation: 'ok' }] },
+      f.plan,
+      { config, pr },
+      (l) => lines.push(l),
+    )
+    const byName = Object.fromEntries(results.map((r) => [r.name, r.status]))
+    expect(byName.title).toBe('passed')
+    expect(byName.description).toBe('inconclusive')
+    expect(lines).toContain('description 체크: 판정 못 함 — 리뷰 세션의 답에 이 기준이 없었다')
+  })
+
+  it('캐시에 있는 기준은 싣지 않고, 새 판정은 캐시에 남긴다', () => {
+    const store = new Map<string, CheckResult>()
+    const cache = {
+      load: (k: string) => store.get(k),
+      save: (k: string, r: CheckResult) => void store.set(k, r),
+    }
+    const first = foldedChecks({ config, pr, cache })
+    if (first === undefined) throw new Error('없다')
+    readFoldedChecks(
+      {
+        results: [
+          { name: 'title', status: 'passed', explanation: 'ok' },
+          { name: 'description', status: 'passed', explanation: 'ok' },
+          { name: 'issue_assessment', status: 'passed', explanation: 'ok' },
+        ],
+      },
+      first.plan,
+      { config, pr, cache },
+    )
+    expect(store.size).toBe(3)
+
+    // 같은 입력이면 실을 것이 없다 — 세션도 뜨지 않는다.
+    expect(foldedChecks({ config, pr, cache })).toBeUndefined()
+  })
+
+  it('물을 것이 없으면 아무것도 싣지 않는다 — 모델 체크가 전부 꺼졌을 때', () => {
+    // 설정을 비우면 기본값(`warning`)으로 켜진다. 끄는 것은 명시해야 한다.
+    const off = {
+      docstrings: { mode: 'warning' as const },
+      title: { mode: 'off' as const },
+      description: { mode: 'off' as const },
+      issue_assessment: { mode: 'off' as const },
+    }
+    expect(foldedChecks({ config: off, pr })).toBeUndefined()
   })
 })

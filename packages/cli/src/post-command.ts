@@ -4,8 +4,10 @@ import {
   type CheckResult,
   confirmHead,
   evaluateApproval,
+  foldedChecks,
   holdMessage,
   preMergeFrom,
+  readFoldedChecks,
   renderChecks,
   requestChangesEnabled,
   requestedReviewersOnly,
@@ -26,6 +28,7 @@ import {
   configuredReviewersFrom,
   constrainLabels,
   decideCheck,
+  devinSlots,
   exclusiveGroupsFrom,
   type Finding,
   GithubAdapter,
@@ -34,7 +37,6 @@ import {
   headSha,
   isShuttingDown,
   labelRulesFrom,
-  lightProvider,
   maskCredentials,
   type ProgressEvent,
   type PrRef,
@@ -302,8 +304,24 @@ async function post(flags: PostFlags, io: CommandIo): Promise<number> {
        */
       ...(flags.force === true ? {} : { cache: verdictCache(db, io) }),
     }
+    const checksOn = flags.noChecks !== true && Object.keys(preMerge).length > 0
+    /**
+     * **자리가 밀릴 때는 보조 세션을 본 세션에 합친다.**
+     *
+     * 실측 (2026-09-21): 계정 요청의 37% 가 체크 세션, 23% 가 워크스루 세션이었고 본
+     * 리뷰는 41% 였다. 요청 수가 곧 무료 모델의 한도이므로 보조 세션을 없애면 같은
+     * 한도에서 리뷰를 더 돌린다.
+     *
+     * **줄이 없으면 따로 띄운다.** 따로 띄우면 본 세션과 동시에 끝나 PR 하나가 더
+     * 빠르고, 한가할 때는 그쪽이 낫다. 합칠지는 지금 줄 길이로 정한다.
+     */
+    const queued = devinSlots().queued
+    const folded = queued > 0 && checksOn ? foldedChecks(checkInput) : undefined
+    if (folded !== undefined) {
+      io.stderr(`자리 대기 ${queued}건 — 체크와 워크스루를 리뷰 세션에 함께 싣는다`)
+    }
     const checksRun =
-      flags.noChecks === true || Object.keys(preMerge).length === 0
+      !checksOn || folded !== undefined
         ? undefined
         : runPreMergeChecks(checkInput).catch((e: unknown) => {
             // 리뷰가 먼저 실패해 이 결과를 아무도 기다리지 않을 수 있다 — 새지 않게 받는다.
@@ -325,6 +343,15 @@ async function post(flags: PostFlags, io: CommandIo): Promise<number> {
       ...(flags.effort !== undefined ? { effort: flags.effort as never } : {}),
       // 게시하려면 워크스루 내용이 필요하다. 차원들과 프리픽스를 공유한다.
       walkthrough: true,
+      // 줄이 밀릴 때는 워크스루도 체크도 본 세션이 함께 낸다.
+      ...(folded !== undefined
+        ? {
+            foldWalkthrough: true,
+            extraSections: [
+              { key: folded.key, instructions: folded.instructions, schema: folded.schema },
+            ],
+          }
+        : {}),
       // 사용자가 `veriqo tools --install --yes` 로 받아 둔 것이 있으면 쓴다.
       toolsCacheDir: toolsCacheDir(),
       // **이 리뷰가 어떤 PR 의 것인지 기록한다.** 없으면 대시보드가 PR 로
@@ -505,8 +532,15 @@ async function post(flags: PostFlags, io: CommandIo): Promise<number> {
       onLog: (l) => io.stderr(l),
     })
 
-    // 리뷰와 동시에 띄운 체크의 결과를 받는다.
+    // 체크 결과를 받는다 — 따로 띄웠으면 그 결과를, 합쳤으면 리뷰 세션의 출력을 읽는다.
     let checks: CheckResult[] = []
+    if (folded !== undefined) {
+      checks = readFoldedChecks(result.extraOutputs?.[folded.key], folded.plan, checkInput, (l) =>
+        io.stderr(l),
+      )
+      for (const issue of folded.plan.configIssues) io.stderr(`체크 설정: ${issue}`)
+      if (checks.length > 0) io.stderr(`pre-merge 체크: ${summarize(checks)} (리뷰 세션에서)`)
+    }
     const run = await checksRun
     if (run !== undefined) {
       checks = run.results

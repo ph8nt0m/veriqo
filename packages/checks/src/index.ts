@@ -81,10 +81,15 @@ export {
 } from './render.js'
 export {
   type CheckCache,
+  type CheckJob,
   checkFingerprint,
+  type FoldOptions,
+  foldedChecks,
   parseVerdict,
+  planChecks,
   type RunChecksOptions,
   type RunChecksResult,
+  readFoldedChecks,
   runPreMergeChecks,
 } from './run.js'
 export {
