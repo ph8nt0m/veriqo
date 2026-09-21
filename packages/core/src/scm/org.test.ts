@@ -113,6 +113,47 @@ describe('search 노드 → PR', () => {
     expect(got.map((p) => `${p.repo}#${p.number}`)).toEqual(['a#1', 'a#5', 'b#2'])
   })
 
+  describe('변경 파일', () => {
+    const files = (...paths: string[]) => ({
+      changedFiles: paths.length,
+      files: { nodes: paths.map((path) => ({ path, changeType: 'MODIFIED' })) },
+    })
+
+    it('전부 받았으면 옮긴다', () => {
+      const [pr] = toOrgPrs([node(files('README.md', 'docs/a.md'))], 'x')
+      expect(pr?.changedPaths).toEqual(['README.md', 'docs/a.md'])
+    })
+
+    it('한 쪽을 넘으면 비운다 — 일부만 보고 "문서뿐"이라 하면 코드가 리뷰 없이 지나간다', () => {
+      const [pr] = toOrgPrs([node({ ...files('README.md'), changedFiles: 101 })], 'x')
+      expect(pr?.changedPaths).toBeUndefined()
+    })
+
+    it('이름을 바꾼 파일이 있으면 비운다 — 옛 경로가 코드였을 수 있다', () => {
+      const [pr] = toOrgPrs(
+        [
+          node({
+            changedFiles: 1,
+            files: { nodes: [{ path: 'docs/a.md', changeType: 'RENAMED' }] },
+          }),
+        ],
+        'x',
+      )
+      expect(pr?.changedPaths).toBeUndefined()
+    })
+
+    it('0개면 비운다 — 막 열린 PR 은 diff 가 아직 계산되지 않았을 수 있다', () => {
+      const [pr] = toOrgPrs([node({ changedFiles: 0, files: { nodes: [] } })], 'x')
+      expect(pr?.changedPaths).toBeUndefined()
+    })
+
+    it('필드가 없으면 비운다', () => {
+      const [pr] = toOrgPrs([node()], 'x')
+      expect(pr?.changedPaths).toBeUndefined()
+      expect(pr).not.toHaveProperty('changedPaths')
+    })
+  })
+
   it('owner 가 없으면 조직 이름을 쓴다', () => {
     const n = node()
     const { owner: _drop, ...repoWithoutOwner } = n.repository ?? {}

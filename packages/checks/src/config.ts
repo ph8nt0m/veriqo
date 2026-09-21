@@ -1,6 +1,6 @@
 import type { CodeRabbitConfig } from '@veriqo/config'
 import type { PostMergeAction } from './post-merge.js'
-import type { CheckMode, CustomCheck, PreMergeConfig } from './types.js'
+import { type CheckMode, type CustomCheck, modeOf, type PreMergeConfig } from './types.js'
 
 /**
  * 공식 `.coderabbit.yaml` 스키마에서 체크 설정을 읽는다 (ADR-0006).
@@ -47,6 +47,23 @@ export function preMergeFrom(config: CodeRabbitConfig): PreMergeConfig {
   const custom = toCustomChecks(raw.custom_checks)
   if (custom.length > 0) out.custom_checks = custom
   return out
+}
+
+/**
+ * 이 설정의 체크가 머지를 막을 수 있나 — `error` 모드가 하나라도 있으면 그렇다.
+ *
+ * 체크를 돌리지 않고 통과를 먼저 보고할 때 쓴다. 막을 수 있는 체크가 있으면 그
+ * 판정이 나오기 전에는 통과라고 말할 수 없다.
+ */
+export function canBlockMerge(config: PreMergeConfig): boolean {
+  const checks = [
+    config.docstrings,
+    config.title,
+    config.description,
+    config.issue_assessment,
+    ...(config.custom_checks ?? []),
+  ]
+  return checks.some((c) => c !== undefined && modeOf(c) === 'error')
 }
 
 /**

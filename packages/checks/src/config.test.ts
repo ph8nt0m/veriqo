@@ -3,6 +3,7 @@ import type { CodeRabbitConfig } from '@veriqo/config'
 import { describe, expect, it } from 'vitest'
 import { validateCustomChecks } from './agent.js'
 import {
+  canBlockMerge,
   postMergeFrom,
   preMergeFrom,
   requestChangesEnabled,
@@ -54,6 +55,34 @@ describe('pre-merge 설정 읽기', () => {
       'issue_assessment',
       'title',
     ])
+  })
+})
+
+describe('머지를 막을 수 있는 체크', () => {
+  it('체크가 없으면 막지 않는다', () => {
+    expect(canBlockMerge({})).toBe(false)
+  })
+
+  it('기본 모드(warning)는 막지 않는다', () => {
+    expect(canBlockMerge({ title: {}, description: { mode: 'warning' } })).toBe(false)
+    expect(canBlockMerge({ docstrings: { mode: 'off' } })).toBe(false)
+  })
+
+  it('error 모드가 하나라도 있으면 막는다', () => {
+    expect(canBlockMerge({ title: { mode: 'error' } })).toBe(true)
+    expect(canBlockMerge({ issue_assessment: { mode: 'error' } })).toBe(true)
+  })
+
+  it('커스텀 체크도 센다', () => {
+    expect(
+      canBlockMerge({ custom_checks: [{ name: 'x', instructions: 'y', mode: 'error' }] }),
+    ).toBe(true)
+    expect(canBlockMerge({ custom_checks: [{ name: 'x', instructions: 'y' }] })).toBe(false)
+  })
+
+  it('설정 파일에서 읽은 그대로 판정한다', () => {
+    const r = preMergeFrom(cfg({ pre_merge_checks: { title: { mode: 'error' } } }))
+    expect(canBlockMerge(r)).toBe(true)
   })
 })
 

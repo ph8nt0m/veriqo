@@ -85,6 +85,26 @@ describe('설정 파일 탐색', () => {
     expect(r.config.reviews?.profile).toBe('chill')
     expect(r.config.reviews?.poem).toBe(false)
   })
+
+  it('내용을 넘기면 워킹 트리 대신 그것을 리포 레이어로 쓴다', async () => {
+    // 클론 없이 판정할 때다. 워킹 트리의 파일은 다른 커밋의 것일 수 있다.
+    const repoRoot = await tmpRepo({ '.coderabbit.yaml': 'reviews:\n  profile: quiet\n' })
+    const r = await loadConfig({
+      repoRoot,
+      userConfigDir: join(repoRoot, 'none'),
+      repoFile: { name: '.veriqo.yaml', source: 'reviews:\n  profile: assertive\n' },
+    })
+    expect(r.config.reviews?.profile).toBe('assertive')
+    expect(r.files.map((f) => f.path)).toEqual(['.veriqo.yaml'])
+    expect(r.provenance.get('reviews.profile')).toBe(LAYER_NAMES.repo)
+  })
+
+  it('null 이면 리포 설정이 없는 것이다 — 워킹 트리를 읽지 않는다', async () => {
+    const repoRoot = await tmpRepo({ '.coderabbit.yaml': 'reviews:\n  profile: assertive\n' })
+    const r = await loadConfig({ repoRoot, userConfigDir: join(repoRoot, 'none'), repoFile: null })
+    expect(r.files).toEqual([])
+    expect(r.config.reviews?.profile).toBe('chill')
+  })
 })
 
 describe('레이어 병합', () => {

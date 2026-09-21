@@ -1,5 +1,6 @@
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { canBlockMerge, preMergeFrom } from '@veriqo/checks'
 import { loadConfig } from '@veriqo/config'
 import {
   AppTokens,
@@ -23,14 +24,23 @@ import {
   SEARCH_PAGE,
   Semaphore,
   shouldReview,
+  skipReason,
   sweepLeftoversUnder,
   syncMergeQueue,
   validateOrg,
   withQueuePriority,
   withRepoLock,
 } from '@veriqo/core'
-import { closeDb, dataDir, getPrState, openDb, setPrState } from '@veriqo/store'
-import { postCommand } from './post-command.js'
+import {
+  activeFindings,
+  closeDb,
+  dataDir,
+  findLastReviewed,
+  getPrState,
+  openDb,
+  setPrState,
+} from '@veriqo/store'
+import { postCommand, skippedCheck } from './post-command.js'
 import { autoReviewBlocked, sweepPrCommands } from './pr-command-runner.js'
 import type { CommandIo } from './review-command.js'
 import { currentLogin, type PrState } from './watch-command.js'
@@ -141,16 +151,7 @@ async function reportSkipped(
   dryRun: boolean,
 ): Promise<void> {
   try {
-    const appCreds = appCredentialsFrom(process.env)
-    const gh = new GithubAdapter({
-      // 상태 체크는 `gh api` 만 쓴다. cwd 는 리포와 무관해도 된다.
-      repoRoot: process.cwd(),
-      ...(dryRun ? { dryRun: true } : {}),
-      ...(appCreds !== undefined
-        ? { appToken: () => new AppTokens(appCreds).for(pr.owner).token() }
-        : {}),
-      onLog: (l) => io.stderr(`게시: ${l}`),
-    })
+    const gh = statusWriter(pr, io, dryRun)
     await gh.setStatusCheck({ owner: pr.owner, repo: pr.repo, number: pr.number }, pr.headSha, {
       state: 'success',
       description: `리뷰하지 않았다 — ${reason}`,
@@ -161,6 +162,132 @@ async function reportSkipped(
         e instanceof Error ? e.message : String(e),
       )}`,
     )
+  }
+}
+
+/** 상태 체크를 **리뷰 없이** 다는 어댑터. App 자격증명이 있으면 App 명의다 */
+function statusWriter(pr: OrgPr, io: CommandIo, dryRun: boolean): GithubAdapter {
+  const appCreds = appCredentialsFrom(process.env)
+  return new GithubAdapter({
+    // 상태 체크는 `gh api` 만 쓴다. cwd 는 리포와 무관해도 된다.
+    repoRoot: process.cwd(),
+    ...(dryRun ? { dryRun: true } : {}),
+    ...(appCreds !== undefined
+      ? { appToken: () => new AppTokens(appCreds).for(pr.owner).token() }
+      : {}),
+    onLog: (l) => io.stderr(`게시: ${l}`),
+  })
+}
+
+/**
+ * 리뷰 자리를 기다리지 않고 통과를 먼저 보고할 이유. 없으면 undefined.
+ *
+ * 리뷰가 모델을 부르기 전에 건너뛸 PR(`skipReason` — 문서·락파일만 바뀐 것)만
+ * 해당한다. 판정을 리뷰와 **같은 함수**로 해야 둘이 갈라지지 않는다.
+ */
+export function earlyPassReason(pr: OrgPr): string | undefined {
+  if (pr.changedPaths === undefined || pr.changedPaths.length === 0) return undefined
+  return skipReason(pr.changedPaths)
+}
+
+export type EarlyPassDeps = {
+  /** 사람이 이 PR 의 리뷰를 멈췄나. 멈췄으면 그 이유 */
+  paused: (pr: OrgPr) => string | undefined
+  /** 이 PR 이 바꾼 파일에 이전 리뷰의 지적이 살아 있나 */
+  carried: (pr: OrgPr) => boolean
+  /** head 에 이미 달린 우리 상태 */
+  ourStatus: (pr: OrgPr) => Promise<'success' | 'failure' | 'pending' | undefined>
+  /** head 커밋의 설정에 머지를 막는 체크가 있나 */
+  configBlocks: (pr: OrgPr) => Promise<boolean>
+  post: (pr: OrgPr, check: { state: 'success'; description: string }) => Promise<void>
+  log: (line: string) => void
+}
+
+/**
+ * 문서만 바뀐 PR 에 **리뷰 자리를 기다리지 않고** 통과를 먼저 보고한다.
+ *
+ * 그런 PR 의 판정은 리뷰 전에 이미 정해져 있다 — `runReview` 가 모델을 부르기 전에
+ * 건너뛰고 `리뷰 건너뜀 — 문서만 변경되었다` 를 단다. 그런데 그 한 줄이 **리뷰 자리가
+ * 난 뒤에야** 나갔다. 자리는 수십 분짜리 리뷰들이 쥐고 있고, 웹훅 회차는 리포에서
+ * 번호가 가장 작은 PR 하나만 고르므로 새 PR 은 뒤로 밀린다. 실측(acme-handbook 문서
+ * 전용 PR 30건, 2026-09-21): 게시까지 중앙값 13분·최대 91분이었고 18건은 그 전에
+ * 관리자 우회로 머지됐다. `veriqo/review` 가 필수 체크면 그동안 PR 이 막혀 있다.
+ *
+ * 워크스루와 pre-merge 체크는 그대로 제 차례에 돈다. 앞당기는 것은 **이미 정해진 상태
+ * 한 줄**뿐이고, 리뷰가 다는 것과 같은 `skippedCheck` 로 만든다. 리뷰가 끝나면 그쪽
+ * 상태가 이것을 덮는다.
+ *
+ * **판정이 달라질 수 있으면 앞당기지 않는다:**
+ * - 변경 파일을 전부 모른다 (`changedPaths` 가 없다)
+ * - 사람이 리뷰를 멈췄다
+ * - 이 파일들에 이전 리뷰의 지적이 살아 있다 — 리뷰는 그 지적으로 판정한다
+ * - 우리 상태가 이미 달려 있다 — 덮지 않는다
+ * - 그 커밋의 설정에 머지를 막는 체크(`error` 모드)가 있다 — 체크 판정이 먼저다
+ *
+ * 한 PR 의 실패가 나머지를 막지 않는다. 못 달면 리뷰 차례에 달린다.
+ */
+export async function passDocsOnlyEarly(prs: readonly OrgPr[], deps: EarlyPassDeps): Promise<void> {
+  for (const pr of prs) {
+    const reason = earlyPassReason(pr)
+    if (reason === undefined) continue
+    const key = prKey(pr)
+    try {
+      if (deps.paused(pr) !== undefined) continue
+      if (deps.carried(pr)) {
+        deps.log(`${key} ${reason} — 이전 지적이 살아 있어 리뷰 차례에 판정한다`)
+        continue
+      }
+      if ((await deps.ourStatus(pr)) !== undefined) continue
+      if (await deps.configBlocks(pr)) {
+        deps.log(`${key} ${reason} — 머지를 막는 체크가 설정돼 있어 리뷰 차례에 판정한다`)
+        continue
+      }
+      const check = skippedCheck(reason, 0)
+      if (check === undefined) continue
+      await deps.post(pr, check)
+      deps.log(`${key} ${reason} — 리뷰 자리를 기다리지 않고 통과를 먼저 보고했다`)
+    } catch (e) {
+      deps.log(
+        `${key} 통과를 먼저 보고하지 못했다 — 리뷰 차례에 단다: ${maskCredentials(
+          e instanceof Error ? e.message : String(e),
+        )}`,
+      )
+    }
+  }
+}
+
+/** `passDocsOnlyEarly` 의 실제 의존성 */
+function earlyPassDeps(deps: {
+  db: ReturnType<typeof openDb>
+  workspace: string
+  io: CommandIo
+  dryRun: boolean
+}): EarlyPassDeps {
+  const repoId = (pr: OrgPr) => `github.com/${pr.owner}/${pr.repo}`
+  // 읽기는 목록 조회와 같은 `gh` 인증으로 한다. 쓰기만 App 명의다 — 필수 체크가
+  // App 을 지정해 두면 다른 명의의 상태는 체크를 채우지 못한다.
+  const reader = new GithubAdapter({ repoRoot: process.cwd() })
+  return {
+    paused: (pr) => autoReviewBlocked(deps.db, repoId(pr), pr.number),
+    carried: (pr) => {
+      const last = findLastReviewed(deps.db, repoId(pr), pr.number)
+      if (last === undefined) return false
+      const paths = new Set(pr.changedPaths ?? [])
+      return activeFindings(deps.db, last.id).some((f) => paths.has(f.file))
+    },
+    ourStatus: (pr) => reader.fetchOurStatus(pr.owner, pr.repo, pr.headSha),
+    configBlocks: async (pr) => {
+      const repoFile = await reader.fetchConfigFileAt(pr.owner, pr.repo, pr.headSha)
+      const config = await loadConfig({ repoRoot: deps.workspace, repoFile })
+      return canBlockMerge(preMergeFrom(config.config))
+    },
+    post: (pr, check) =>
+      statusWriter(pr, deps.io, deps.dryRun).setStatusCheck(
+        { owner: pr.owner, repo: pr.repo, number: pr.number },
+        pr.headSha,
+        check,
+      ),
+    log: (l) => deps.io.stderr(l),
   }
 }
 
@@ -190,7 +317,12 @@ export function planCycle(
   gating: GatingConfig,
   now: number,
   maxPerCycle: number,
-): { review: OrgPr[]; skipped: Array<{ pr: OrgPr; reason: string; permanent: boolean }> } {
+): {
+  review: OrgPr[]
+  /** 리뷰할 차례가 된 PR 전부 — 한 회차 한도로 자르기 전이다 */
+  due: OrgPr[]
+  skipped: Array<{ pr: OrgPr; reason: string; permanent: boolean }>
+} {
   const review: OrgPr[] = []
   const skipped: Array<{ pr: OrgPr; reason: string; permanent: boolean }> = []
 
@@ -232,7 +364,7 @@ export function planCycle(
 
   // **한 회차 한도를 둔다.** 조직이 크면 첫 회차에 25개가 한꺼번에 돌아
   // 쿼터를 다 태운다. 나머지는 다음 회차로 넘어간다.
-  return { review: review.slice(0, maxPerCycle), skipped }
+  return { review: review.slice(0, maxPerCycle), due: review, skipped }
 }
 
 export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Promise<number> {
@@ -325,6 +457,11 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
           io.stderr(`${prKey(s.pr)} 건너뜀: ${s.reason}`)
           if (s.permanent) await reportSkipped(s.pr, s.reason, io, flags.dryRun === true)
         }
+        // 한 회차 한도로 자르기 **전의** 목록을 본다 — 밀린 PR 도 자리를 기다리지 않는다.
+        await passDocsOnlyEarly(
+          plan.due,
+          earlyPassDeps({ db, workspace, io, dryRun: flags.dryRun === true }),
+        )
 
         /**
          * PR 을 **병렬로** 돈다 — 같은 리포의 PR 끼리도.

@@ -89,7 +89,18 @@ export type OrgPr = PrSnapshot & {
   title: string
   /** 이 리포의 기본 브랜치 */
   defaultBranch: string
+  /**
+   * 이 PR 이 바꾼 파일 — **전부를 확실히 알 때만** 채운다.
+   *
+   * 목록과 같은 조회에서 오므로 `headSha` 와 어긋나지 않는다. 한 쪽(`FILES_PAGE`)을
+   * 넘었거나, 이름을 바꾼 파일이 있거나(옛 경로를 알 수 없다), 개수가 맞지 않으면
+   * 비운다. 일부만 보고 "문서뿐"이라 하면 코드 변경이 리뷰 없이 통과한다.
+   */
+  changedPaths?: string[]
 }
+
+/** 목록 조회에서 PR 마다 받아 오는 변경 파일 수. 넘으면 `changedPaths` 를 비운다 */
+export const FILES_PAGE = 100
 
 /**
  * 조직 전체의 열린 PR.
@@ -110,6 +121,8 @@ export async function listOrgOpenPrs(org: string, limit = SEARCH_PAGE): Promise<
           updatedAt
           author{ login __typename }
           labels(first:20){ nodes{ name } }
+          changedFiles
+          files(first:${FILES_PAGE}){ nodes{ path changeType } }
           repository{ name isArchived owner{ login } defaultBranchRef{ name } }
         }
       }
@@ -140,6 +153,8 @@ export type SearchNode = {
   updatedAt?: string
   author?: { login?: string; __typename?: string } | null
   labels?: { nodes?: Array<{ name?: string }> } | null
+  changedFiles?: number
+  files?: { nodes?: Array<{ path?: string; changeType?: string }> } | null
   repository?: {
     name?: string
     isArchived?: boolean
@@ -164,6 +179,7 @@ export function toOrgPrs(nodes: readonly SearchNode[], org: string): OrgPr[] {
     // GraphQL 은 봇을 `__typename: 'Bot'` 으로 알린다. 이름 추측보다 정확하고,
     // 게이팅이 `[bot]` 접미어를 보므로 없으면 붙여 준다.
     const isBot = n.author?.__typename === 'Bot'
+    const changedPaths = completePaths(n)
     prs.push({
       number: n.number,
       title: n.title ?? '',
@@ -176,10 +192,30 @@ export function toOrgPrs(nodes: readonly SearchNode[], org: string): OrgPr[] {
       owner: n.repository.owner?.login ?? org,
       repo: n.repository.name,
       defaultBranch: n.repository.defaultBranchRef?.name ?? '',
+      ...(changedPaths !== undefined ? { changedPaths } : {}),
     })
   }
   // 결정론적 순서. 리포 이름 → PR 번호.
   return prs.sort((a, b) => (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : 0) || a.number - b.number)
+}
+
+/**
+ * 변경 파일 목록이 **빠짐없을 때만** 돌려준다.
+ *
+ * 비어 있어도 돌려주지 않는다 — 막 열린 PR 은 GitHub 이 diff 를 아직 계산하지 않아
+ * `changedFiles: 0` 으로 올 수 있다. 그것을 "바뀐 것이 없다"로 읽으면 안 된다.
+ */
+function completePaths(n: SearchNode): string[] | undefined {
+  const nodes = n.files?.nodes
+  if (nodes === undefined || n.changedFiles === undefined) return undefined
+  if (nodes.length === 0 || nodes.length !== n.changedFiles) return undefined
+  const paths: string[] = []
+  for (const f of nodes) {
+    if (f.path === undefined || f.path === '') return undefined
+    if (f.changeType === 'RENAMED' || f.changeType === 'COPIED') return undefined
+    paths.push(f.path)
+  }
+  return paths
 }
 
 /**

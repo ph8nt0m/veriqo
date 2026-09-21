@@ -31,6 +31,7 @@ export {
   holdMessage,
 } from './approval.js'
 export {
+  canBlockMerge,
   postMergeFrom,
   preMergeFrom,
   requestChangesEnabled,

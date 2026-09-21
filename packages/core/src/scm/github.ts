@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { CONFIG_FILENAMES } from '@veriqo/config'
 import type { FileDiff } from '../diff/parse.js'
 import type { Finding } from '../finding.js'
 import type { PrSnapshot } from '../watch/gating.js'
@@ -850,6 +851,55 @@ export class GithubAdapter implements ScmAdapter {
     if (ours.state === 'pending') return 'pending'
     // `failure` 와 `error` 를 구별하지 않는다 — 둘 다 큐를 막아야 한다.
     return 'failure'
+  }
+
+  /**
+   * 그 커밋의 리포 설정 파일. 없으면 `null`.
+   *
+   * 클론 없이 설정을 판정할 때 쓴다. 이름 후보를 **한 번의 조회**로 다 묻고, 워킹
+   * 트리에서 찾을 때(`findConfigFile`)와 같은 순서로 첫 번째를 고른다.
+   *
+   * **모르면 던진다.** 잘린 파일이나 바이너리를 "설정 없음"으로 읽으면 리포가 건
+   * 차단 체크를 못 보고 통과를 보고한다.
+   */
+  async fetchConfigFileAt(
+    owner: string,
+    repo: string,
+    sha: string,
+  ): Promise<{ name: string; source: string } | null> {
+    type Blob = { text?: string | null; isTruncated?: boolean } | null
+    type Raw = { data?: { repository?: Record<string, Blob> | null } }
+    const fields = CONFIG_FILENAMES.map(
+      (_, i) => `f${i}: object(expression:$e${i}){ ... on Blob{ text isTruncated } }`,
+    )
+    const vars = CONFIG_FILENAMES.map((_, i) => `$e${i}:String!`)
+    const query = `query($owner:String!,$repo:String!,${vars.join(',')}){
+      repository(owner:$owner,name:$repo){ ${fields.join(' ')} }
+    }`
+    const raw = await this.json<Raw>([
+      'api',
+      'graphql',
+      '-f',
+      `query=${query}`,
+      '-f',
+      `owner=${owner}`,
+      '-f',
+      `repo=${repo}`,
+      ...CONFIG_FILENAMES.flatMap((name, i) => ['-f', `e${i}=${sha}:${name}`]),
+    ])
+    const found = raw.data?.repository
+    if (found === undefined || found === null) {
+      throw new GithubError(`${owner}/${repo} 를 읽지 못했다`, '')
+    }
+    for (const [i, name] of CONFIG_FILENAMES.entries()) {
+      const blob = found[`f${i}`]
+      if (blob === undefined || blob === null) continue
+      if (blob.isTruncated === true || typeof blob.text !== 'string') {
+        throw new GithubError(`${name} 를 온전히 읽지 못했다`, '')
+      }
+      return { name, source: blob.text }
+    }
+    return null
   }
 
   /**

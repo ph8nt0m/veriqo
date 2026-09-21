@@ -73,6 +73,14 @@ export async function findConfigFile(dir: string): Promise<LoadedFile | undefine
 export type LoadOptions = {
   /** 리포 루트. 설정은 **리뷰 중인 브랜치의 워킹 트리**에서 읽는다 (ADR-0006) */
   repoRoot: string
+  /**
+   * 리포 설정을 워킹 트리 대신 이 내용으로 쓴다. `null` 은 "리포에 설정 파일이 없다"다.
+   * 주면 `repoRoot` 에서 읽지 않는다.
+   *
+   * 클론 없이 판정할 때 쓴다 — 문서만 바뀐 PR 을 리뷰 자리를 기다리지 않고 통과시키려면
+   * 그 커밋의 설정이 머지를 막는 체크를 걸었는지 알아야 한다.
+   */
+  repoFile?: { name: string; source: string } | null
   /** 사용자 전역 설정 디렉터리. 기본 `~/.config/veriqo` */
   userConfigDir?: string
   /** central 리포 설정 (조직 공통). 로컬에서는 보통 없다 */
@@ -111,7 +119,18 @@ export async function loadConfig(opts: LoadOptions): Promise<ResolvedConfig> {
     layers.push({ name, value: file.value })
   }
 
-  pushFile(LAYER_NAMES.repo, await findConfigFile(resolve(opts.repoRoot)))
+  pushFile(
+    LAYER_NAMES.repo,
+    opts.repoFile === undefined
+      ? await findConfigFile(resolve(opts.repoRoot))
+      : opts.repoFile === null
+        ? undefined
+        : {
+            path: opts.repoFile.name,
+            source: opts.repoFile.source,
+            value: parseYaml(opts.repoFile.source) ?? {},
+          },
+  )
 
   if (opts.centralConfigPath !== undefined) {
     const source = await readIfExists(opts.centralConfigPath)

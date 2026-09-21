@@ -3,6 +3,9 @@ import { describe, expect, it } from 'vitest'
 import {
   DEFAULT_MAX_PER_CYCLE,
   defaultConcurrentReviews,
+  type EarlyPassDeps,
+  earlyPassReason,
+  passDocsOnlyEarly,
   planCycle,
   prKey,
   seedWatchedHeads,
@@ -103,6 +106,20 @@ describe('회차 계획', () => {
       if (st !== undefined) st.reviewedHead = 'head-1'
     }
     expect(planCycle(prs, s, {}, NOW, 5).review.map((p) => p.number)).toEqual([6, 7])
+  })
+
+  it('한도로 자른 PR 도 차례가 된 목록에는 남는다 — 통과를 먼저 보고할 수 있게', () => {
+    const prs = Array.from({ length: 7 }, (_, i) => pr({ number: i + 1 }))
+    const plan = planCycle(prs, new Map(), {}, NOW, 1)
+    expect(plan.review.map((p) => p.number)).toEqual([1])
+    expect(plan.due.map((p) => p.number)).toEqual([1, 2, 3, 4, 5, 6, 7])
+  })
+
+  it('이미 끝낸 head 는 차례가 된 목록에도 없다', () => {
+    const s = new Map<string, PrState>([
+      [prKey(pr()), { pushTimes: [], lastSeenHead: 'head-1', reviewedHead: 'head-1' }],
+    ])
+    expect(planCycle([pr()], s, {}, NOW, 5).due).toEqual([])
   })
 
   it('건너뛴 이유를 처음 볼 때만 알린다', () => {
@@ -209,5 +226,114 @@ describe('동시에 리뷰할 PR 수', () => {
 
   it('설정이 깨졌으면 보수적인 쪽이다', () => {
     expect(defaultConcurrentReviews({ VERIQO_PROVIDER: 'devin' })).toBe(3)
+  })
+})
+
+describe('문서만 바뀐 PR 의 먼저 통과', () => {
+  const docs = pr({ number: 9, changedPaths: ['README.md', 'docs/a.mdx'] })
+
+  it('리뷰가 건너뛸 PR 만 고른다 — 리뷰와 같은 판정이다', () => {
+    expect(earlyPassReason(docs)).toContain('문서만')
+    expect(earlyPassReason(pr({ changedPaths: ['README.md', 'src/a.ts'] }))).toBeUndefined()
+  })
+
+  it('변경 파일을 전부 모르면 고르지 않는다', () => {
+    expect(earlyPassReason(pr())).toBeUndefined()
+    expect(earlyPassReason(pr({ changedPaths: [] }))).toBeUndefined()
+  })
+
+  /** 기본은 "막을 이유 없음". 테스트마다 하나씩 바꾼다 */
+  const fakeDeps = (over: Partial<EarlyPassDeps> = {}) => {
+    const posted: Array<{ key: string; state: string; description: string }> = []
+    const logs: string[] = []
+    const deps: EarlyPassDeps = {
+      paused: () => undefined,
+      carried: () => false,
+      ourStatus: async () => undefined,
+      configBlocks: async () => false,
+      post: async (p, check) => {
+        posted.push({ key: prKey(p), ...check })
+      },
+      log: (l) => logs.push(l),
+      ...over,
+    }
+    return { deps, posted, logs }
+  }
+
+  it('리뷰가 달 것과 같은 통과를 먼저 단다', async () => {
+    const { deps, posted, logs } = fakeDeps()
+    await passDocsOnlyEarly([docs], deps)
+    expect(posted).toEqual([
+      {
+        key: 'acme/acme-app#9',
+        state: 'success',
+        description: '리뷰 건너뜀 — 문서만 변경되었다',
+      },
+    ])
+    expect(logs.join('\n')).toContain('기다리지 않고')
+  })
+
+  it('코드가 섞이면 손대지 않는다 — 부르지도 않는다', async () => {
+    let asked = false
+    const { deps, posted } = fakeDeps({
+      ourStatus: async () => {
+        asked = true
+        return undefined
+      },
+    })
+    await passDocsOnlyEarly([pr({ changedPaths: ['README.md', 'src/a.ts'] })], deps)
+    expect(posted).toEqual([])
+    expect(asked, '문서 전용이 아니면 API 를 부를 이유가 없다').toBe(false)
+  })
+
+  it('사람이 멈춘 PR 은 건드리지 않는다', async () => {
+    const { deps, posted } = fakeDeps({ paused: () => '`@veriqo pause` 로 멈춰 있다' })
+    await passDocsOnlyEarly([docs], deps)
+    expect(posted).toEqual([])
+  })
+
+  it('이전 지적이 살아 있으면 리뷰 차례에 맡긴다 — 그 지적으로 판정해야 한다', async () => {
+    const { deps, posted, logs } = fakeDeps({ carried: () => true })
+    await passDocsOnlyEarly([docs], deps)
+    expect(posted).toEqual([])
+    expect(logs.join('\n')).toContain('이전 지적')
+  })
+
+  it('우리 상태가 이미 있으면 덮지 않는다', async () => {
+    for (const state of ['success', 'failure', 'pending'] as const) {
+      const { deps, posted } = fakeDeps({ ourStatus: async () => state })
+      await passDocsOnlyEarly([docs], deps)
+      expect(posted, state).toEqual([])
+    }
+  })
+
+  it('머지를 막는 체크가 설정돼 있으면 체크 판정을 기다린다', async () => {
+    const { deps, posted, logs } = fakeDeps({ configBlocks: async () => true })
+    await passDocsOnlyEarly([docs], deps)
+    expect(posted).toEqual([])
+    expect(logs.join('\n')).toContain('머지를 막는 체크')
+  })
+
+  it('설정을 못 읽으면 통과를 달지 않는다 — 모르는 것을 통과로 읽지 않는다', async () => {
+    const { deps, posted, logs } = fakeDeps({
+      configBlocks: async () => {
+        throw new Error('.coderabbit.yaml 를 온전히 읽지 못했다')
+      },
+    })
+    await passDocsOnlyEarly([docs], deps)
+    expect(posted).toEqual([])
+    expect(logs.join('\n')).toContain('리뷰 차례에 단다')
+  })
+
+  it('한 PR 의 실패가 나머지를 막지 않는다', async () => {
+    const other = pr({ number: 10, changedPaths: ['CHANGELOG.md'] })
+    const { deps, posted } = fakeDeps({
+      post: async (p, check) => {
+        if (p.number === 9) throw new Error('HTTP 502')
+        posted.push({ key: prKey(p), ...check })
+      },
+    })
+    await passDocsOnlyEarly([docs, other], deps)
+    expect(posted.map((p) => p.key)).toEqual(['acme/acme-app#10'])
   })
 })

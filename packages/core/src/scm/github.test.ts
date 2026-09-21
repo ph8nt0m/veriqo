@@ -520,3 +520,78 @@ describe('gh 부재 처리', () => {
     await expect(gh.fetchPrMeta(PR)).rejects.toThrow(/설치하고 로그인/)
   })
 })
+
+describe('커밋의 설정 파일', () => {
+  /** GraphQL 응답 하나를 그대로 내는 가짜 `gh` */
+  async function fakeGraphql(response: unknown): Promise<{ exe: string; argsLog: string }> {
+    const dir = await mkdtemp(join(tmpdir(), 'veriqo-fakegql-'))
+    const exe = join(dir, 'gh')
+    const argsLog = join(dir, 'args.txt')
+    await writeFile(
+      exe,
+      [
+        '#!/bin/sh',
+        `printf '%s\\n' "$@" >> ${argsLog}`,
+        `cat <<'J'`,
+        JSON.stringify(response),
+        'J',
+        '',
+      ].join('\n'),
+    )
+    await chmod(exe, 0o755)
+    return { exe, argsLog }
+  }
+
+  const blob = (text: string) => ({ text, isTruncated: false })
+
+  it('워킹 트리에서 찾을 때와 같은 순서로 첫 번째를 고른다', async () => {
+    // `.veriqo.*` 가 없으면 `.coderabbit.yaml` 이다 — `.coderabbit.yml` 보다 먼저다.
+    const { exe, argsLog } = await fakeGraphql({
+      data: {
+        repository: {
+          f0: null,
+          f1: null,
+          f2: blob('reviews:\n  profile: chill\n'),
+          f3: blob('reviews:\n  profile: assertive\n'),
+        },
+      },
+    })
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    const got = await gh.fetchConfigFileAt('acme', 'app', 'abc123')
+    expect(got).toEqual({ name: '.coderabbit.yaml', source: 'reviews:\n  profile: chill\n' })
+    // **그 커밋의** 파일을 묻는다 — 기본 브랜치의 것을 읽으면 PR 이 바꾼 설정을 못 본다.
+    const log = await readLog(argsLog)
+    expect(log).toContain('e0=abc123:.veriqo.yaml')
+    expect(log).toContain('e3=abc123:.coderabbit.yml')
+  })
+
+  it('설정 파일이 없으면 null 이다', async () => {
+    const { exe } = await fakeGraphql({
+      data: { repository: { f0: null, f1: null, f2: null, f3: null } },
+    })
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    expect(await gh.fetchConfigFileAt('acme', 'app', 'abc123')).toBeNull()
+  })
+
+  it('잘린 파일을 "설정 없음"으로 읽지 않는다 — 차단 체크를 못 보고 통과시킨다', async () => {
+    const { exe } = await fakeGraphql({
+      data: { repository: { f0: { text: 'reviews:', isTruncated: true }, f1: null } },
+    })
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    await expect(gh.fetchConfigFileAt('acme', 'app', 'abc123')).rejects.toThrow(/온전히/)
+  })
+
+  it('바이너리(text 가 null)도 모르는 것으로 본다', async () => {
+    const { exe } = await fakeGraphql({
+      data: { repository: { f0: { text: null, isTruncated: false } } },
+    })
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    await expect(gh.fetchConfigFileAt('acme', 'app', 'abc123')).rejects.toThrow(/온전히/)
+  })
+
+  it('리포를 못 읽으면 던진다 — "설정 없음"과 구별한다', async () => {
+    const { exe } = await fakeGraphql({ data: { repository: null } })
+    const gh = new GithubAdapter({ repoRoot: '/tmp', executable: exe })
+    await expect(gh.fetchConfigFileAt('acme', 'app', 'abc123')).rejects.toThrow(/읽지 못했다/)
+  })
+})
