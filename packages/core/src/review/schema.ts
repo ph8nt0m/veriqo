@@ -167,6 +167,43 @@ export type ParsedOutput = {
   candidates: CandidateFinding[]
   /** 스키마를 어긴 것들. 버리지 않고 기록한다 — 정밀도 통계의 입력이다 (ADR-0009) */
   rejected: RejectedCandidate[]
+  /** 글자 수 상한에 맞춰 자른 필드 수. 관측용 — 조용히 자르지 않는다 */
+  clamped: number
+}
+
+/** 스키마가 정한 글자 수 상한 (`필드 → 최대 길이`) */
+const MAX_LENGTHS: ReadonlyArray<[string, number]> = Object.entries(
+  REVIEW_OUTPUT_SCHEMA.properties.findings.items.properties as Record<string, unknown>,
+).flatMap(([field, spec]) => {
+  const max = (spec as { type?: unknown; maxLength?: unknown }).maxLength
+  return typeof max === 'number' ? [[field, max] as [string, number]] : []
+})
+
+/**
+ * 글자 수 상한만 넘긴 문자열을 **잘라서 살린다.**
+ *
+ * 실측 (2026-09-21, acme-infra#132): 모델이 결함 하나를 찾았는데 `shortSummary`
+ * 가 60자를 넘겨서 그 후보가 버려졌고, 후보가 그것뿐이라 리뷰 전체가 실패했다 —
+ * 14.4분을 쓰고 결과를 통째로 버렸다.
+ *
+ * **자르는 것은 판정이 아니다.** severity·confidence 처럼 빠진 판정 필드는 여전히
+ * 채우지 않는다(지어낸 판정이 게이트를 움직인다). 반면 요약 문장의 길이는 표시
+ * 문제이고, 줄인다고 무엇이 결함인지가 달라지지 않는다. 자른 수는 세어 올린다.
+ */
+export function clampToSchema(item: unknown): { value: unknown; clamped: number } {
+  if (item === null || typeof item !== 'object' || Array.isArray(item)) {
+    return { value: item, clamped: 0 }
+  }
+  const o = { ...(item as Record<string, unknown>) }
+  let clamped = 0
+  for (const [field, max] of MAX_LENGTHS) {
+    const v = o[field]
+    if (typeof v !== 'string' || v.length <= max) continue
+    // 잘렸다는 것이 보이게 말줄임표를 넣는다.
+    o[field] = `${v.slice(0, Math.max(1, max - 1)).trimEnd()}…`
+    clamped += 1
+  }
+  return { value: o, clamped }
 }
 
 /**
@@ -176,7 +213,7 @@ export type ParsedOutput = {
  * 통째로 날아가고, 전부 통과시키면 `failureScenario` 게이트가 무의미해진다.
  */
 export function parseReviewOutput(raw: unknown): ParsedOutput {
-  if (validate(raw)) return { candidates: raw.findings, rejected: [] }
+  if (validate(raw)) return { candidates: raw.findings, rejected: [], clamped: 0 }
 
   // 최상위 구조가 깨졌으면 살릴 게 없다.
   const top = raw as { findings?: unknown } | null
@@ -184,15 +221,20 @@ export function parseReviewOutput(raw: unknown): ParsedOutput {
     return {
       candidates: [],
       rejected: [{ reason: ajv.errorsText(validate.errors, { separator: '; ' }), raw }],
+      clamped: 0,
     }
   }
 
   // finding 단위로 다시 검사해 살릴 수 있는 것을 건진다.
   const candidates: CandidateFinding[] = []
   const rejected: RejectedCandidate[] = []
+  let clamped = 0
   for (const item of top.findings) {
-    if (validate({ findings: [item] })) {
-      candidates.push(item as CandidateFinding)
+    // 길이만 넘긴 것은 잘라서 살린다 — 판정이 아니라 다듬기다.
+    const fixed = clampToSchema(item)
+    if (validate({ findings: [fixed.value] })) {
+      candidates.push(fixed.value as CandidateFinding)
+      clamped += fixed.clamped
     } else {
       rejected.push({
         reason: ajv.errorsText(validate.errors, { separator: '; ' }),
@@ -200,7 +242,7 @@ export function parseReviewOutput(raw: unknown): ParsedOutput {
       })
     }
   }
-  return { candidates, rejected }
+  return { candidates, rejected, clamped }
 }
 
 export type FindingContext = {

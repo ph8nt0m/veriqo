@@ -397,7 +397,8 @@ async function post(flags: PostFlags, io: CommandIo): Promise<number> {
             })
         }
         if (e.kind === 'dimension_done') {
-          io.stderr(`${e.dimension} 완료 — finding ${e.findings}개`)
+          const cut = e.clamped !== undefined ? ` · 요약 ${e.clamped}개를 상한에 맞춰 잘랐다` : ''
+          io.stderr(`${e.dimension} 완료 — finding ${e.findings}개${cut}`)
         }
         if (e.kind === 'dimension_reused') {
           io.stderr(`${e.dimension} 이어 돌리기 — 지난 시도의 출력을 쓴다`)

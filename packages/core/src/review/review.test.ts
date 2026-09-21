@@ -63,6 +63,35 @@ describe('출력 파싱', () => {
     expect(parsed.rejected).toEqual([])
   })
 
+  /**
+   * 실측 (2026-09-21, acme-infra#132): 모델이 결함 하나를 찾았는데 `shortSummary` 가
+   * 60자를 넘겨 그 후보가 버려졌고, 후보가 그것뿐이라 리뷰 전체가 실패했다 — 14.4분을
+   * 쓰고 결과를 통째로 버렸다.
+   */
+  it('글자 수만 넘긴 요약은 잘라서 살린다 — 판정이 아니라 다듬기다', () => {
+    const long = '가'.repeat(120)
+    const parsed = parseReviewOutput({ findings: [candidate({ shortSummary: long })] })
+    expect(parsed.candidates).toHaveLength(1)
+    expect(parsed.rejected).toHaveLength(0)
+    expect(parsed.clamped).toBe(1)
+    const cut = parsed.candidates[0]?.shortSummary ?? ''
+    expect(cut.length).toBeLessThanOrEqual(60)
+    // 잘렸다는 것이 보인다.
+    expect(cut.endsWith('…')).toBe(true)
+  })
+
+  it('판정 필드가 빠진 것은 여전히 거부한다 — 지어낸 판정이 게이트를 움직인다', () => {
+    const bad = candidate({ shortSummary: 'x'.repeat(100) })
+    delete (bad as { severity?: string }).severity
+    const parsed = parseReviewOutput({ findings: [bad] })
+    expect(parsed.candidates).toHaveLength(0)
+    expect(parsed.rejected).toHaveLength(1)
+  })
+
+  it('자를 것이 없으면 세지 않는다', () => {
+    expect(parseReviewOutput({ findings: [candidate()] }).clamped).toBe(0)
+  })
+
   it('failureScenario 가 없는 finding 을 거부한다', () => {
     const bad = candidate()
     delete (bad as { failureScenario?: string }).failureScenario
@@ -97,9 +126,12 @@ describe('출력 파싱', () => {
     expect(parseReviewOutput('문자열').rejected).toHaveLength(1)
   })
 
-  it('shortSummary 60자 초과를 거부한다 (대시보드 컴팩트 뷰가 깨진다)', () => {
+  it('shortSummary 60자 초과는 잘라서 60자 안에 맞춘다 (대시보드 컴팩트 뷰가 깨지지 않게)', () => {
+    // 예전에는 거부했다. 그러면 결함 하나를 60자 상한 때문에 잃는다 — 뷰를 지키려고
+    // 리뷰를 버리는 셈이었다. 잘라도 컴팩트 뷰는 지켜진다.
     const parsed = parseReviewOutput({ findings: [candidate({ shortSummary: 'ㄱ'.repeat(61) })] })
-    expect(parsed.candidates).toHaveLength(0)
+    expect(parsed.candidates).toHaveLength(1)
+    expect((parsed.candidates[0]?.shortSummary ?? '').length).toBeLessThanOrEqual(60)
   })
 })
 

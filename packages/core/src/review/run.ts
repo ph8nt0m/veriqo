@@ -349,7 +349,14 @@ export type ProgressEvent =
   /** 끊긴 리뷰를 이어 돌리며 이 차원은 남겨 둔 출력을 썼다 */
   | { kind: 'dimension_reused'; dimension: ReviewPass }
   | { kind: 'tool'; dimension: ReviewPass; name: string }
-  | { kind: 'dimension_done'; dimension: ReviewPass; findings: number; rejected: number }
+  | {
+      kind: 'dimension_done'
+      dimension: ReviewPass
+      findings: number
+      rejected: number
+      /** 글자 수 상한에 맞춰 자른 필드 수. 조용히 자르지 않는다 */
+      clamped?: number
+    }
   | { kind: 'masked'; line: string }
   | { kind: 'skipped'; reason: string }
   | { kind: 'merged'; count: number }
@@ -1268,6 +1275,7 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
       dimension,
       findings: fresh.length,
       rejected: parsed.rejected.length,
+      ...(parsed.clamped > 0 ? { clamped: parsed.clamped } : {}),
     })
 
     // **파이프라이닝**: 이 차원이 끝나는 즉시 검증을 건다. 다른 차원이 아직
