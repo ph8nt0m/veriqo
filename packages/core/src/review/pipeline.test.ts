@@ -199,7 +199,8 @@ describe('리뷰 파이프라인', () => {
     const cached = await run(one, cwd)
     expect(cached.fromCache).toBe(true)
     expect(cached.findings).toHaveLength(1)
-  })
+    // 가짜 프로세스를 여러 번 띄운다 — 전체 병렬 실행의 부하에서 기본 5초를 넘긴다.
+  }, 30_000)
 
   it('같은 id 의 후보를 중복 저장하지 않는다', async () => {
     // 스니펫·파일·category 가 같으면 id 가 같다 (라인 번호를 쓰지 않으므로).

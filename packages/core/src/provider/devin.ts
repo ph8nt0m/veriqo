@@ -148,14 +148,22 @@ export function devinOutputNote(jsonSchema: unknown): string {
  * 안의 동시 실행(`DEFAULT_CONCURRENCY`)만으로는 묶이지 않는다 — 데몬은 PR 을
  * 여러 개 동시에 리뷰한다.
  *
- * ## 6 인 근거 (실측)
+ * ## 8 인 근거 (실측 + 사용자 결정)
  *
- * 4 로 묶어 두자 **자리가 병목이 됐다**: 2026-09-20 23:04 에 4개가 도는 동안 7개가
- * 줄을 섰고, 전날 묶음에서 PR 당 대기가 중앙값 7.7분·최대 15.5분이었다. 같은 묶음의
- * 요청량은 5분당 71회, 그 뒤 큰 PR 구간에서는 51회였다. 걸린 적이 있는 수치는
- * 114~136 회이고 83 회까지는 문제가 없었다. 세션 하나가 분당 1.3~1.7회를 부르므로
- * 6 이면 5분당 60~90 회다 — 여유가 크지는 않아서 **걸리면 스스로 줄인다**
- * (`noteDevinRateLimit`).
+ * 4 → 6 → 7 로 올렸다. 매번 자리가 병목이었기 때문이다.
+ *
+ * - 4 일 때: 2026-09-20 23:04 에 4개가 도는 동안 7개가 줄을 섰다. PR 당 대기 중앙값 7.7분
+ * - 6 일 때: 2026-09-22 00:01 에 6개가 차고 6건이 줄을 섰다. 뒤에 선 PR 들은 47분을
+ *   기다렸고, 그 사이 작성자가 **머지해 버려** 리뷰가 쓸모없어졌다
+ *
+ * 한도는 요청 수로 센다(5분 창). 실측 최대치는 6자리에서 **88회**이고, 걸린 적이 있는
+ * 수치는 114~136 회다. 자리에 대략 비례하므로 8 이면 **117회 안팎** — 걸린 구간에
+ * 들어간다. 그래도 8 로 둔다 (2026-09-22, 사용자 결정): 몰릴 때의 대기가 리뷰를
+ * 쓸모없게 만드는 것이 더 큰 손해이고, 걸렸을 때의 손해는 15분 정지로 한정된다.
+ *
+ * **걸리면 스스로 줄인다**(`noteDevinRateLimit`): 8 → 4 → 2 로 반씩 줄이고 20분마다
+ * 하나씩 되돌린다. 걸린 리뷰는 실패가 아니라 `rate_limited` 로 끝나고 PR 은 통과로
+ * 둔 채 코멘트를 남긴다 — 다음 푸시나 `@veriqo review` 가 다시 본다.
  *
  * `VERIQO_DEVIN_MAX_SESSIONS` 로 바꾼다.
  */
@@ -163,7 +171,7 @@ export const DEVIN_MAX_SESSIONS = parseMaxSessions(process.env.VERIQO_DEVIN_MAX_
 
 export function parseMaxSessions(raw: string | undefined): number {
   const n = Number(raw?.trim())
-  return Number.isInteger(n) && n >= 1 ? n : 6
+  return Number.isInteger(n) && n >= 1 ? n : 8
 }
 
 const DEVIN_SLOTS = new Semaphore(DEVIN_MAX_SESSIONS)

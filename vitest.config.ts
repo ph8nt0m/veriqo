@@ -39,6 +39,18 @@ export default defineConfig({
       'benchmarks/**/*.test.ts',
     ],
     environment: 'node',
+    /**
+     * 기본 5초는 이 스위트에 맞지 않는다.
+     *
+     * 여기 테스트의 상당수는 **실제 프로세스를 띄운다** — 가짜 `claude`·`devin`·`gh`,
+     * git 저장소, 데몬. 전체를 병렬로 돌리면 그 기동이 5초를 넘기고, 기능은 멀쩡한데
+     * 시간 초과로 빨갛게 된다. 실제로 매 실행마다 다른 테스트가 무작위로 떨어졌고,
+     * 그 소음이 **진짜 실패를 가렸다** (2026-09-21~22).
+     *
+     * 테스트가 오래 걸리는 것을 허용하는 것이 아니라, **부하에 흔들리지 않게** 한다.
+     */
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
     coverage: {
       provider: 'v8',
       include: ['packages/*/src/**/*.ts'],

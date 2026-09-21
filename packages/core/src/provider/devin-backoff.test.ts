@@ -56,7 +56,7 @@ describe('한도에 걸리면 자리를 줄인다', () => {
   it('절반으로 줄이고, 최소 2 아래로는 내려가지 않는다', () => {
     expect(devinSlots().limit).toBe(DEVIN_MAX_SESSIONS)
     noteDevinRateLimit()
-    expect(devinSlots().limit).toBe(3)
+    expect(devinSlots().limit).toBe(Math.floor(DEVIN_MAX_SESSIONS / 2))
     noteDevinRateLimit()
     expect(devinSlots().limit).toBe(2)
     // 더 걸려도 0 이 되지 않는다 — 그러면 리뷰가 영영 시작하지 못한다.
@@ -67,9 +67,9 @@ describe('한도에 걸리면 자리를 줄인다', () => {
   it('한 번에 다 되돌리지 않는다 — 같은 자리에서 다시 걸린다', () => {
     restoreDevinSession()
     expect(devinSlots().limit).toBe(3)
-    restoreDevinSession()
-    restoreDevinSession()
-    restoreDevinSession()
+
+    // 하나씩만 올라간다.
+    for (let i = 0; i < DEVIN_MAX_SESSIONS; i++) restoreDevinSession()
     expect(devinSlots().limit).toBe(DEVIN_MAX_SESSIONS)
     // 설정값을 넘지 않는다.
     restoreDevinSession()
@@ -87,7 +87,7 @@ describe('한도에 걸리면 자리를 줄인다', () => {
       await new Promise((r) => setTimeout(r, 10))
     }
     noteDevinRateLimit()
-    expect(devinSlots().limit).toBe(3)
+    expect(devinSlots().limit).toBe(Math.floor(DEVIN_MAX_SESSIONS / 2))
     await Promise.all(all)
     // 여섯 다 끝까지 돌았다.
     expect(await peaks(dir)).toHaveLength(DEVIN_MAX_SESSIONS)
@@ -97,8 +97,10 @@ describe('한도에 걸리면 자리를 줄인다', () => {
   it('줄인 뒤에는 줄어든 수만큼만 띄운다', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'veriqo-devin-backoff-'))
     const exe = await fakeDevin(dir)
-    // 앞 테스트가 3으로 줄여 둔 상태다.
-    expect(devinSlots().limit).toBe(3)
+    // 앞 테스트를 위해 다시 줄인다.
+    noteDevinRateLimit()
+    const limit = devinSlots().limit
+    expect(limit).toBeLessThan(DEVIN_MAX_SESSIONS)
     await Promise.all(
       Array.from({ length: 8 }, () =>
         drain(runDevin('x', { cwd: dir, model: 'm', executable: exe })),
@@ -106,7 +108,7 @@ describe('한도에 걸리면 자리를 줄인다', () => {
     )
     const p = await peaks(dir)
     expect(p).toHaveLength(8)
-    expect(Math.max(...p)).toBeLessThanOrEqual(3)
+    expect(Math.max(...p)).toBeLessThanOrEqual(limit)
     // 되돌려 놓는다 — 뒤 테스트가 영향을 받지 않게.
     for (let i = 0; i < DEVIN_MAX_SESSIONS; i++) restoreDevinSession()
     expect(devinSlots().limit).toBe(DEVIN_MAX_SESSIONS)

@@ -40,8 +40,8 @@ const drain = async (h: ReturnType<typeof runDevin>): Promise<void> => {
 }
 
 describe('Devin 동시 세션 한도', () => {
-  it('기본은 6이다 — 4 는 자리가 병목이었다 (대기 중앙값 7.7분)', () => {
-    expect(DEVIN_MAX_SESSIONS).toBe(6)
+  it('기본은 8이다 — 6 도 병목이었다 (몰릴 때 47분 대기, 그 사이 머지됨)', () => {
+    expect(DEVIN_MAX_SESSIONS).toBe(8)
   })
 
   it('PR 이 몰려도 합쳐서 한도를 넘지 않는다', async () => {
@@ -49,7 +49,7 @@ describe('Devin 동시 세션 한도', () => {
     const exe = await fakeDevin(dir)
 
     // 리뷰 두 개가 각자 동시 실행 6 으로 한꺼번에 부른 것과 같다.
-    const handles = Array.from({ length: 12 }, () =>
+    const handles = Array.from({ length: DEVIN_MAX_SESSIONS * 2 }, () =>
       runDevin('리뷰하라', { cwd: dir, model: 'm', executable: exe }),
     )
     let maxInFlight = 0
@@ -67,9 +67,9 @@ describe('Devin 동시 세션 한도', () => {
       .trim()
       .split('\n')
       .map((l) => Number(l.trim()))
-    expect(peaks).toHaveLength(12)
-    expect(Math.max(...peaks)).toBeLessThanOrEqual(6)
-    expect(maxInFlight).toBe(6)
+    expect(peaks).toHaveLength(DEVIN_MAX_SESSIONS * 2)
+    expect(Math.max(...peaks)).toBeLessThanOrEqual(DEVIN_MAX_SESSIONS)
+    expect(maxInFlight).toBe(DEVIN_MAX_SESSIONS)
     // 넘친 것은 버리지 않고 줄을 세운다.
     expect(maxQueued).toBeGreaterThan(0)
     expect(devinSlots()).toMatchObject({ inFlight: 0, queued: 0 })
@@ -79,7 +79,7 @@ describe('Devin 동시 세션 한도', () => {
     const dir = await mkdtemp(join(tmpdir(), 'veriqo-devin-slots-'))
     const exe = await fakeDevin(dir)
 
-    const running = Array.from({ length: 6 }, () =>
+    const running = Array.from({ length: DEVIN_MAX_SESSIONS }, () =>
       runDevin('x', { cwd: dir, model: 'm', executable: exe }),
     )
     const queued = runDevin('x', { cwd: dir, model: 'm', executable: exe })
@@ -93,7 +93,7 @@ describe('Devin 동시 세션 한도', () => {
     await Promise.all(all)
 
     const peaks = (await readFile(join(dir, 'peaks'), 'utf8')).trim().split('\n')
-    expect(peaks).toHaveLength(6)
+    expect(peaks).toHaveLength(DEVIN_MAX_SESSIONS)
     expect(devinSlots()).toMatchObject({ inFlight: 0, queued: 0 })
   })
 })
@@ -125,11 +125,11 @@ describe('Devin 세션 자리의 줄 순서', () => {
     await chmod(exe, 0o755)
 
     // 자리 4개를 먼저 채운다.
-    const fill = Array.from({ length: 6 }, (_, i) =>
+    const fill = Array.from({ length: DEVIN_MAX_SESSIONS }, (_, i) =>
       runDevin(`fill-${i}`, { cwd: dir, model: 'm', executable: exe }),
     )
     const filling = fill.map(drain)
-    for (let i = 0; i < 100 && devinSlots().inFlight < 6; i++) {
+    for (let i = 0; i < 100 && devinSlots().inFlight < DEVIN_MAX_SESSIONS; i++) {
       await new Promise((r) => setTimeout(r, 10))
     }
 
@@ -150,7 +150,7 @@ describe('Devin 세션 자리의 줄 순서', () => {
 
     const order = (await readFile(join(dir, 'order'), 'utf8')).trim().split('\n')
     // 첫 빈자리는 먼저 줄 선 PR 이 받는다.
-    expect(order.slice(6)).toEqual(['early', 'late'])
+    expect(order.slice(DEVIN_MAX_SESSIONS)).toEqual(['early', 'late'])
   })
 })
 
@@ -159,7 +159,7 @@ describe('한도 설정 읽기', () => {
     expect(parseMaxSessions('8')).toBe(8)
     expect(parseMaxSessions(' 2 ')).toBe(2)
     for (const bad of [undefined, '', '0', '-1', '2.5', 'abc']) {
-      expect(parseMaxSessions(bad), String(bad)).toBe(6)
+      expect(parseMaxSessions(bad), String(bad)).toBe(8)
     }
   })
 })
