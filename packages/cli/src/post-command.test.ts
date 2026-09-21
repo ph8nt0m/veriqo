@@ -1,7 +1,6 @@
 import { readMarker, renderFullWalkthrough, WALKTHROUGH_MARKER } from '@veriqo/core'
 import { describe, expect, it } from 'vitest'
 import {
-  checkCacheKey,
   ownerRepoFrom,
   skippedCheck,
   statusTarget,
@@ -113,45 +112,6 @@ describe('건너뛴 리뷰의 게시', () => {
   })
 })
 
-describe('pre-merge 체크 캐시 키', () => {
-  const input = {
-    config: { title: { mode: 'warning' } },
-    title: 'feat: 로그인',
-    description: '본문',
-    linkedIssues: [{ ref: '#1', title: 'i', body: 'b' }],
-    patchId: 'p1',
-    trusted: false,
-    model: 'devin:swe-2-high',
-  }
-
-  it('입력이 같으면 같다 — 같은 head 를 다시 처리해도 체크 세션을 띄우지 않는다', () => {
-    expect(checkCacheKey(input)).toBe(checkCacheKey({ ...input }))
-  })
-
-  it('판정에 들어가는 것이 하나라도 바뀌면 달라진다', () => {
-    const base = checkCacheKey(input)
-    const variants = [
-      { title: 'feat: 로그인 고침' },
-      { description: '본문 수정' },
-      { linkedIssues: [] },
-      { patchId: 'p2' },
-      { trusted: true },
-      { model: 'devin:swe-2-max' },
-      { config: { title: { mode: 'error' } } },
-    ]
-    for (const v of variants) {
-      expect(checkCacheKey({ ...input, ...v }), JSON.stringify(v)).not.toBe(base)
-    }
-  })
-})
-
-/**
- * 리뷰하지 못했을 때의 상태 체크.
- *
- * 엔진 오류가 예전에는 `failure` 였다. 실측으로 남의 조직 PR 에 빨간 X 가 올라갔고
- * (rocket-console#468: 26분 돌고 두 번 다 JSON 을 내지 않았다), 작성자가 고칠 수 있는
- * 것이 아니었다.
- */
 describe('리뷰하지 못했을 때', () => {
   it('엔진 오류는 통과시키고 코멘트를 보라고 적는다 — 코드의 결함이 아니다', () => {
     const c = unreviewedCheck({ limited: false })

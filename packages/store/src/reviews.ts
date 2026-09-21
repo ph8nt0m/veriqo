@@ -1,7 +1,7 @@
 import { and, desc, eq, inArray, isNotNull, isNull, notExists, sql } from 'drizzle-orm'
 import type { Db } from './db.js'
 import {
-  checkResults,
+  checkVerdicts,
   dimensionResults,
   dismissals,
   findings,
@@ -209,31 +209,24 @@ export function loadDimensionResult(
   return row?.output
 }
 
-/** 저장해 둔 pre-merge 체크 결과. 없으면 undefined */
-export function loadCheckResults(
-  db: Db,
-  cacheKey: string,
-): { results: unknown; configIssues: unknown } | undefined {
+/** 저장해 둔 체크 판정 하나. 없으면 undefined */
+export function loadCheckVerdict(db: Db, cacheKey: string): unknown | undefined {
   return db
-    .select({ results: checkResults.results, configIssues: checkResults.configIssues })
-    .from(checkResults)
-    .where(eq(checkResults.cacheKey, cacheKey))
-    .get()
+    .select({ verdict: checkVerdicts.verdict })
+    .from(checkVerdicts)
+    .where(eq(checkVerdicts.cacheKey, cacheKey))
+    .get()?.verdict
 }
 
-/** 체크 결과를 남긴다. 한 달 넘은 것은 이때 지운다 — 입력이 바뀌면 다시 쓰이지 않는다 */
-export function saveCheckResults(
-  db: Db,
-  cacheKey: string,
-  value: { results: unknown; configIssues: unknown },
-): void {
+/** 판정을 남긴다. 한 달 넘은 것은 이때 지운다 — 입력이 바뀌면 다시 쓰이지 않는다 */
+export function saveCheckVerdict(db: Db, cacheKey: string, verdict: unknown): void {
   const at = Math.floor(Date.now() / 1000)
-  db.insert(checkResults)
-    .values({ cacheKey, ...value, createdAt: at })
-    .onConflictDoUpdate({ target: checkResults.cacheKey, set: { ...value, createdAt: at } })
+  db.insert(checkVerdicts)
+    .values({ cacheKey, verdict, createdAt: at })
+    .onConflictDoUpdate({ target: checkVerdicts.cacheKey, set: { verdict, createdAt: at } })
     .run()
-  db.delete(checkResults)
-    .where(sql`${checkResults.createdAt} < ${at - 30 * 86_400}`)
+  db.delete(checkVerdicts)
+    .where(sql`${checkVerdicts.createdAt} < ${at - 30 * 86_400}`)
     .run()
 }
 

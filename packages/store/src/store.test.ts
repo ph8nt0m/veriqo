@@ -14,18 +14,18 @@ import {
   findReusable,
   finishReview,
   isDismissed,
-  loadCheckResults,
+  loadCheckVerdict,
   type NewFinding,
   precisionStats,
   prune,
   recentReviews,
   repoSummaries,
-  saveCheckResults,
+  saveCheckVerdict,
   saveFindings,
   saveRejected,
   startReview,
 } from './reviews.js'
-import { checkResults, findings, reviews } from './schema.js'
+import { checkVerdicts, findings, reviews } from './schema.js'
 import { getWatchedOrg, upsertWatchedOrg } from './watch.js'
 
 let db: Db
@@ -391,25 +391,25 @@ describe('리뷰 생애주기', () => {
   })
 })
 
-describe('pre-merge 체크 캐시', () => {
+describe('체크 판정 캐시', () => {
   it('같은 키면 저장한 판정을 돌려준다', () => {
-    const value = { results: [{ name: 'title', status: 'passed' }], configIssues: ['x'] }
-    expect(loadCheckResults(db, 'k')).toBeUndefined()
-    saveCheckResults(db, 'k', value)
-    expect(loadCheckResults(db, 'k')).toEqual(value)
+    const verdict = { name: 'title', status: 'passed', explanation: 'ok' }
+    expect(loadCheckVerdict(db, 'k')).toBeUndefined()
+    saveCheckVerdict(db, 'k', verdict)
+    expect(loadCheckVerdict(db, 'k')).toEqual(verdict)
     // 같은 키로 다시 쓰면 덮는다.
-    saveCheckResults(db, 'k', { results: [], configIssues: [] })
-    expect(loadCheckResults(db, 'k')).toEqual({ results: [], configIssues: [] })
+    saveCheckVerdict(db, 'k', { name: 'title', status: 'violated', explanation: 'no' })
+    expect(loadCheckVerdict(db, 'k')).toMatchObject({ status: 'violated' })
   })
 
   it('한 달 넘은 것은 쓸 때 지운다 — 입력이 바뀐 키는 다시 쓰이지 않는다', () => {
-    saveCheckResults(db, 'old', { results: [], configIssues: [] })
-    db.$client.prepare('UPDATE check_results SET created_at = 0').run()
-    saveCheckResults(db, 'new', { results: [], configIssues: [] })
+    saveCheckVerdict(db, 'old', { status: 'passed' })
+    db.$client.prepare('UPDATE check_verdicts SET created_at = 0').run()
+    saveCheckVerdict(db, 'new', { status: 'passed' })
     expect(
       db
         .select()
-        .from(checkResults)
+        .from(checkVerdicts)
         .all()
         .map((r) => r.cacheKey),
     ).toEqual(['new'])

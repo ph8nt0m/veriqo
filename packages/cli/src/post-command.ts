@@ -1,5 +1,6 @@
 import {
   blockingChecks,
+  type CheckCache,
   type CheckResult,
   confirmHead,
   evaluateApproval,
@@ -73,10 +74,10 @@ import {
   dismissalHistory,
   findLastReviewed,
   isTrusted,
-  loadCheckResults,
+  loadCheckVerdict,
   openDb,
   recordUsage,
-  saveCheckResults,
+  saveCheckVerdict,
   upsertRepo,
 } from '@veriqo/store'
 import { renderTouches, simulateMerge, touchesFrom } from '@veriqo/touches'
@@ -295,56 +296,20 @@ async function post(flags: PostFlags, io: CommandIo): Promise<number> {
       ...(flags.model !== undefined ? { model: flags.model } : {}),
       ...(flags.effort !== undefined ? { effort: flags.effort } : {}),
       onProgress: (l: string) => io.stderr(l),
+      /**
+       * **체크마다 따로 캐시한다.** 제목·설명 판정은 diff 와 무관하므로 푸시가 와도
+       * 다시 묻지 않는다. 전부 캐시에 있으면 세션이 아예 뜨지 않는다.
+       */
+      ...(flags.force === true ? {} : { cache: verdictCache(db, io) }),
     }
-    /**
-     * **같은 입력이면 다시 판정하지 않는다.** 같은 head 를 두 번 처리하면 리뷰는
-     * 캐시로 넘어가는데 체크 세션은 다시 떴다. 키는 판정에 들어가는 것 전부다 —
-     * 제목·설명이 바뀌면 키가 바뀐다.
-     */
-    const checkKey = checkCacheKey({
-      config: preMerge,
-      title: meta.title,
-      description: meta.body,
-      linkedIssues: meta.linkedIssues,
-      patchId: patchId(diffForChecks),
-      trusted: checkInput.trusted,
-      model: flags.model ?? modelKey(),
-    })
-    const cachedChecks = flags.force === true ? undefined : loadCheckResults(db, checkKey)
     const checksRun =
       flags.noChecks === true || Object.keys(preMerge).length === 0
         ? undefined
-        : cachedChecks !== undefined
-          ? Promise.resolve({
-              results: cachedChecks.results as CheckResult[],
-              configIssues: cachedChecks.configIssues as string[],
-            }).then((r) => {
-              io.stderr('pre-merge 체크: 같은 입력의 판정을 다시 쓴다')
-              return r
-            })
-          : runPreMergeChecks(checkInput).then(
-              (r) => {
-                // **판정하지 못한 것이 섞이면 남기지 않는다.** 일시적인 실패를 굳히면
-                // 다음 실행이 다시 돌려 볼 기회를 잃는다.
-                if (r.results.every((c) => c.status !== 'inconclusive')) {
-                  try {
-                    saveCheckResults(db, checkKey, {
-                      results: r.results,
-                      configIssues: r.configIssues,
-                    })
-                  } catch {
-                    // 리뷰가 먼저 실패해 DB 가 이미 닫혔다. 여기서 던지면 아무도 받지
-                    // 않는 거부가 되어 데몬이 죽는다 — 캐시를 못 남길 뿐이다.
-                  }
-                }
-                return r
-              },
-              (e: unknown) => {
-                // 리뷰가 먼저 실패해 이 결과를 아무도 기다리지 않을 수 있다 — 새지 않게 받는다.
-                io.stderr(`pre-merge 체크를 돌리지 못했다: ${asMessage(e)}`)
-                return undefined
-              },
-            )
+        : runPreMergeChecks(checkInput).catch((e: unknown) => {
+            // 리뷰가 먼저 실패해 이 결과를 아무도 기다리지 않을 수 있다 — 새지 않게 받는다.
+            io.stderr(`pre-merge 체크를 돌리지 못했다: ${asMessage(e)}`)
+            return undefined
+          })
 
     const result = await runReview(db, {
       cwd: root,
@@ -942,30 +907,27 @@ export function unreviewedCheck(input: {
 }
 
 /**
- * pre-merge 체크 캐시 키 — 판정에 들어가는 것 전부.
+ * 체크 판정 캐시를 DB 에 붙인다.
  *
- * 모델이 바뀌면 판정도 달라질 수 있으므로 넣는다. 설정·diff·신뢰 여부(`allow_build`
- * 가 여기에 달렸다)도 마찬가지다.
+ * **실패가 리뷰를 막지 않는다.** 리뷰가 먼저 실패해 DB 가 닫힌 뒤에 저장이 불릴 수
+ * 있는데, 거기서 던지면 아무도 받지 않는 거부가 되어 데몬이 죽는다 — 캐시를 못 남길 뿐이다.
  */
-export function checkCacheKey(input: {
-  config: unknown
-  title: string
-  description: string
-  linkedIssues: unknown
-  patchId: string
-  trusted: boolean
-  model: string
-}): string {
-  return `checks:v1:${stableHash(input)}`
-}
-
-/** 체크를 돌릴 모델의 이름 — 캐시 키에 쓴다. 설정이 깨졌으면 그대로 실패하게 둔다 */
-function modelKey(): string {
-  try {
-    const p = lightProvider(providerFromEnv(process.env))
-    return p.kind === 'claude' ? 'claude' : `${p.kind}:${p.model}`
-  } catch {
-    return 'unknown'
+function verdictCache(db: ReturnType<typeof openDb>, io: CommandIo): CheckCache {
+  return {
+    load: (key) => {
+      try {
+        return loadCheckVerdict(db, key) as CheckResult | undefined
+      } catch {
+        return undefined
+      }
+    },
+    save: (key, result) => {
+      try {
+        saveCheckVerdict(db, key, result)
+      } catch (e) {
+        io.stderr(`체크 판정을 남기지 못했다: ${asMessage(e)}`)
+      }
+    },
   }
 }
 

@@ -5,6 +5,7 @@ import { BUILD_CHECK_TOOL_POLICY, REVIEW_DISALLOWED, REVIEW_TOOL_POLICY } from '
 import { describe, expect, it } from 'vitest'
 import { parseBatchVerdicts } from './agent.js'
 import { parseVerdict, runPreMergeChecks } from './run.js'
+import type { CheckResult } from './types.js'
 
 /**
  * `runPreMergeChecks` 자체는 `claude` 를 띄우므로 여기서 돌리지 않는다.
@@ -145,6 +146,66 @@ describe('읽기 전용 체크는 한 세션에서 판정한다', () => {
       '템플릿 섹션이 비었다',
       '이슈 범위와 맞다',
     ])
+  })
+
+  it('제목·설명 판정은 diff 가 바뀌어도 다시 묻지 않는다', async () => {
+    /**
+     * 예전에는 체크 묶음 전체를 diff 까지 포함한 한 키로 캐시했다. 그래서 푸시가 한 번
+     * 오면 세 판정이 전부 무효가 됐다 — 제목 판정은 diff 와 무관한데도. 실측으로 PR
+     * 27개 중 12개가 같은 체크를 2~3번 돌렸다.
+     */
+    const store = new Map<string, CheckResult>()
+    const cache = {
+      load: (k: string) => store.get(k),
+      save: (k: string, r: CheckResult) => void store.set(k, r),
+    }
+    const first = await fakeModel({
+      results: [
+        { name: 'title', status: 'passed', explanation: 'ok' },
+        { name: 'description', status: 'passed', explanation: 'ok' },
+        { name: 'issue_assessment', status: 'passed', explanation: 'ok' },
+      ],
+    })
+    await runPreMergeChecks({ cwd: tmpdir(), config, pr, executable: first.exe, cache })
+    expect(store.size, '판정 세 개가 남는다').toBe(3)
+
+    // 코드만 바뀌었다 — 제목·설명은 그대로다.
+    // 남은 기준이 하나면 묶음이 아니라 단일 판정으로 돈다.
+    const second = await fakeModel({ status: 'violated', explanation: '범위를 넘었다' })
+    const lines: string[] = []
+    const r2 = await runPreMergeChecks({
+      cwd: tmpdir(),
+      config,
+      // 코드가 바뀌었다 (diff 지문이 달라진다).
+      pr: {
+        ...pr,
+        files: [{ path: 'src/a.ts', kind: 'modified' as const, binary: false, hunks: [] }],
+      },
+      executable: second.exe,
+      cache,
+      onProgress: (l) => lines.push(l),
+    })
+    const byName = Object.fromEntries(r2.results.map((x) => [x.name, x.status]))
+    expect(byName.title, '제목 판정은 캐시에서 온다').toBe('passed')
+    // 위반은 설정 모드(`warning`)로 내려온다 — 다시 물어 새 판정을 받았다는 뜻이다.
+    expect(byName.issue_assessment, '이슈 판정은 diff 를 보므로 다시 묻는다').toBe('warning')
+    expect(lines.some((l) => l.startsWith('title 체크: 같은 입력의 판정을 다시 쓴다'))).toBe(true)
+  })
+
+  it('판정하지 못한 것은 캐시에 남기지 않는다 — 일시적 실패를 굳히면 안 된다', async () => {
+    const store = new Map<string, CheckResult>()
+    const { exe } = await fakeModel({
+      results: [{ name: 'title', status: 'passed', explanation: 'ok' }],
+    })
+    await runPreMergeChecks({
+      cwd: tmpdir(),
+      config,
+      pr,
+      executable: exe,
+      cache: { load: (k) => store.get(k), save: (k, r) => void store.set(k, r) },
+    })
+    // description·issue_assessment 는 답이 없어 inconclusive 다.
+    expect(store.size).toBe(1)
   })
 
   /**

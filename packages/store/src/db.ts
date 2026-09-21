@@ -478,6 +478,25 @@ const MIGRATIONS: Migration[] = [
       )`,
     ],
   },
+  {
+    version: 17,
+    name: 'check_verdicts',
+    /**
+     * 체크 **하나씩** 캐시한다.
+     *
+     * 16 은 체크 묶음 전체를 diff 까지 포함한 한 키로 캐시했다. 그래서 푸시가 한 번
+     * 오면 세 판정이 **전부** 무효가 됐다 — 제목·설명 판정은 diff 와 무관한데도.
+     * 실측으로 PR 27개 중 12개가 체크를 2~3번 돌렸다.
+     */
+    up: [
+      `CREATE TABLE IF NOT EXISTS check_verdicts (
+        cache_key TEXT PRIMARY KEY,
+        verdict TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      )`,
+      'DROP TABLE IF EXISTS check_results',
+    ],
+  },
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)?.version ?? 0

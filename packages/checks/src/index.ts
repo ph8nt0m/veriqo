@@ -80,6 +80,8 @@ export {
   summarize,
 } from './render.js'
 export {
+  type CheckCache,
+  checkFingerprint,
   parseVerdict,
   type RunChecksOptions,
   type RunChecksResult,

@@ -538,15 +538,17 @@ export const dimensionResults = sqliteTable(
 )
 
 /**
- * pre-merge 체크 결과. 키는 체크 입력 전부(설정·제목·설명·이슈·diff·모델)의 해시다.
+ * pre-merge 체크 판정 **하나**. 키는 그 체크가 보는 입력만의 해시다.
  *
- * 입력이 하나라도 바뀌면 키가 바뀌므로 무효화가 따로 필요 없다. 판정하지 못한
- * 체크가 섞인 결과는 저장하지 않는다 — 일시적인 실패를 굳히면 안 된다.
+ * 체크마다 보는 것이 다르다: 제목 판정은 제목만, 설명 판정은 제목과 본문, 이슈 판정은
+ * 거기에 링크된 이슈와 diff 까지. 묶어서 한 키로 캐시하면 푸시 한 번에 세 판정이 전부
+ * 무효가 된다 — 제목 판정은 diff 와 무관한데도.
+ *
+ * 판정하지 못한 것(`inconclusive`)은 저장하지 않는다 — 일시적인 실패를 굳히면 안 된다.
  */
-export const checkResults = sqliteTable('check_results', {
+export const checkVerdicts = sqliteTable('check_verdicts', {
   cacheKey: text('cache_key').primaryKey(),
-  results: text('results', { mode: 'json' }).notNull(),
-  configIssues: text('config_issues', { mode: 'json' }).notNull(),
+  verdict: text('verdict', { mode: 'json' }).notNull(),
   createdAt: integer('created_at').notNull().$defaultFn(now),
 })
 
@@ -568,5 +570,5 @@ export const schema = {
   prState,
   watchedOrgs,
   dimensionResults,
-  checkResults,
+  checkVerdicts,
 }

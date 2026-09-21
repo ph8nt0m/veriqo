@@ -8,6 +8,7 @@ import {
   REVIEW_TOOL_POLICY,
   type ReviewUsage,
   runModel,
+  stableHash,
 } from '@veriqo/core'
 import {
   type AgentVerdict,
@@ -22,7 +23,13 @@ import {
   validateCustomChecks,
 } from './agent.js'
 import { docstringsCheck } from './docstrings.js'
-import { type CheckResult, type CheckStatus, modeOf, type PreMergeConfig } from './types.js'
+import {
+  type CheckConfig,
+  type CheckResult,
+  type CheckStatus,
+  modeOf,
+  type PreMergeConfig,
+} from './types.js'
 
 /**
  * pre-merge 체크를 실제로 돌린다 (ADR-0017).
@@ -51,7 +58,60 @@ export type RunChecksOptions = {
   trusted?: boolean
   /** 모델 제공자. 기본은 환경 설정이다 */
   provider?: ProviderChoiceLike
+  /**
+   * 판정 캐시 (선택).
+   *
+   * **체크마다 따로 캐시한다.** 체크가 보는 입력이 다르기 때문이다: 제목 판정은 제목만,
+   * 설명 판정은 제목과 본문, 이슈 판정은 거기에 링크된 이슈와 diff 까지 본다. 묶어서
+   * 한 키로 캐시하면 푸시 한 번에 세 판정이 전부 무효가 된다 — 실측으로 PR 27개 중
+   * 12개가 같은 체크를 2~3번 돌렸다.
+   */
+  cache?: CheckCache
   onProgress?: (line: string) => void
+}
+
+export type CheckCache = {
+  load: (key: string) => CheckResult | undefined
+  save: (key: string, result: CheckResult) => void
+}
+
+/**
+ * 이 체크가 **보는 것만** 담은 지문.
+ *
+ * 제목·설명 판정에 diff 를 넣으면 코드를 한 줄 고칠 때마다 제목 판정을 다시 묻는다.
+ * 반대로 이슈 판정은 "이 변경이 그 이슈를 해결하나"이므로 diff 가 들어가야 한다.
+ */
+export function checkFingerprint(
+  name: string,
+  opts: Pick<RunChecksOptions, 'config' | 'pr' | 'trusted'>,
+  model: string,
+): string {
+  const { pr } = opts
+  const base = { name, model, mode: modeOf(configFor(name, opts.config)) }
+  const parts =
+    name === 'title'
+      ? { ...base, title: pr.title, requirements: opts.config.title?.requirements }
+      : name === 'description'
+        ? { ...base, title: pr.title, description: pr.description }
+        : // 이슈 판정과 커스텀 체크는 변경 내용을 본다.
+          {
+            ...base,
+            title: pr.title,
+            description: pr.description,
+            linkedIssues: pr.linkedIssues,
+            diff: stableHash(pr.files),
+            trusted: opts.trusted === true,
+            instructions: opts.config.custom_checks?.find((c) => c.name.trim() === name)
+              ?.instructions,
+          }
+  return `check:v2:${stableHash(parts)}`
+}
+
+function configFor(name: string, config: PreMergeConfig): CheckConfig | undefined {
+  if (name === 'title') return config.title
+  if (name === 'description') return config.description
+  if (name === 'issue_assessment') return config.issue_assessment
+  return config.custom_checks?.find((c) => c.name.trim() === name)
 }
 
 /**
@@ -63,6 +123,17 @@ export type RunChecksOptions = {
  */
 function checkProvider(opts: RunChecksOptions): ProviderChoiceLike {
   return lightProvider(opts.provider ?? providerFromEnv(process.env))
+}
+
+/** 판정에 쓰는 모델 이름. 모델이 바뀌면 판정도 달라질 수 있으므로 캐시 키에 넣는다 */
+function modelKey(opts: RunChecksOptions): string {
+  if (opts.model !== undefined) return opts.model
+  try {
+    const p = checkProvider(opts)
+    return p.kind === 'claude' ? 'claude' : `${p.kind}:${p.model}`
+  } catch {
+    return 'unknown'
+  }
 }
 
 export type RunChecksResult = {
@@ -168,9 +239,26 @@ export async function runPreMergeChecks(opts: RunChecksOptions): Promise<RunChec
    *
    * `allow_build` 체크는 셸이 필요해 툴 정책이 다르므로 따로 돈다.
    */
-  const readOnly = jobs.filter((j) => j.allowBuild !== true)
-  const building = jobs.filter((j) => j.allowBuild === true)
-  const byName = new Map<string, CheckResult>(preset)
+  /**
+   * **이미 판정한 것은 다시 묻지 않는다.** 남은 것만 세션에 싣는다 — 전부 캐시에
+   * 있으면 세션이 아예 뜨지 않는다.
+   */
+  const model = modelKey(opts)
+  const fromCache = new Map<string, CheckResult>()
+  const todo: Job[] = []
+  for (const job of jobs) {
+    const hit = opts.cache?.load(checkFingerprint(job.name, opts, model))
+    if (hit === undefined) {
+      todo.push(job)
+      continue
+    }
+    fromCache.set(job.name, hit)
+    opts.onProgress?.(`${job.name} 체크: 같은 입력의 판정을 다시 쓴다 (${hit.status})`)
+  }
+
+  const readOnly = todo.filter((j) => j.allowBuild !== true)
+  const building = todo.filter((j) => j.allowBuild === true)
+  const byName = new Map<string, CheckResult>([...preset, ...fromCache])
   if (readOnly.length >= 2) {
     for (const r of await runBatch(readOnly, opts, usage)) byName.set(r.name, r)
   } else {
@@ -187,6 +275,15 @@ export async function runPreMergeChecks(opts: RunChecksOptions): Promise<RunChec
   for (const name of order) {
     const r = byName.get(name)
     if (r !== undefined) results.push(r)
+  }
+
+  /**
+   * **판정한 것만 남긴다.** `inconclusive` 는 판정이 아니라 실패다 — 저장하면 일시적인
+   * 모델 오류가 그 입력에 굳어 다음 실행이 다시 시도할 기회를 잃는다.
+   */
+  for (const r of results) {
+    if (r.status === 'inconclusive' || fromCache.has(r.name) || preset.has(r.name)) continue
+    opts.cache?.save(checkFingerprint(r.name, opts, model), r)
   }
 
   return { results, usage, configIssues }
