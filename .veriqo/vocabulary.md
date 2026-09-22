@@ -1,0 +1,105 @@
+<!-- veriqo:vocabulary:v1 -->
+# 프로젝트 용어
+
+리뷰어가 오탈자로 오해하지 않도록 모은 이 리포 고유의 용어다.
+
+- **AI Deep Scan (Map → Investigate → Verify)** — 보안 스캔 3단계. 룰 기반 결과는 후보 신호일 뿐이고 Verify가 인용 코드를 다시 열어 중복·완화됨·추측성·데드코드 후보를 기각한 뒤에만 보고된다.
+  - `packages/security/src/deepscan.ts`, `docs/adr/0021-security-suite.md`
+- **Attack surface lane** — 공격 표면 매핑의 5개 레인: entry_points·trust_boundaries·access_controls·sinks·security_config.
+  - `packages/security/src/deepscan.ts`
+- **Change Stack** — 리뷰 UI의 3계층 구조 — 레이어 > 파일 > **range**. 요약·finding·리뷰 앵커가 파일이 아니라 range에 붙어야 점프와 미해결 판정이 가능하다.
+  - `packages/stack/src/model.ts`, `docs/adr/0020-change-stack-ui.md`
+- **CommandSite** — `@veriqo` 명령이 쓰일 수 있는 자리 4종(pr_comment·pr_description·review_thread_reply·veriqo_comment_reply). 위치를 강제하는 이유는 같은 명령이 자리에 따라 의미가 달라지기 때문이다.
+  - `packages/commands/src/registry.ts`, `packages/commands/src/parse.ts`
+- **ContextPack** — 프롬프트 조립기의 입력 묶음 — diff·파일 전문·룰·참조문서·린터 진단·PR 메타. 캐시 프리픽스의 안정 구간을 만든다.
+  - `packages/core/src/prompt/assemble.ts`
+- **Delivery (commit / stacked_pr)** — Finishing Touches 결과를 전달하는 방식. autofix는 커밋, fix_ci는 스택 PR, docstrings는 별도 PR이 기본 — 관심사가 섞이면 리뷰가 불가능해지기 때문.
+  - `packages/touches/src/actions.ts`, `packages/touches/src/pipeline.ts`
+- **Finishing Touches** — 리뷰 이후 수정 액션 묶음 6종: autofix·fix_ci·docstrings·resolve_merge_conflict·unit_tests·simplify. 읽기 전용 리뷰 세션과 분리된 **별도 쓰기 세션**에서 돈다.
+  - `packages/touches/src/actions.ts`, `packages/touches/src/pipeline.ts`
+- **Issue Planner 6섹션** — `@veriqo plan`이 만드는 플랜의 고정 구성: Summary / Research / Design Choices / Phases / Tasks / Agent Prompt. 모든 버전을 보존한다.
+  - `packages/issues/src/plan.ts`
+- **Layer / dependsOn** — Change Stack의 레이어. 번호는 "누군가 이 변경을 설명할 순서"이며 커밋 순서도 diff 순서도 아니다. **번호로 의존을 추론하지 않고** `dependsOn`에 따로 적는다.
+  - `packages/stack/src/model.ts`
+- **MapSource (scanned / declared / inferred)** — 표면 항목이 어떻게 확인됐는지. 커버리지 %의 의미를 이것이 정한다 — "리뷰된 표면의 100%"가 리포 전체 검증을 뜻하지 않는다.
+  - `packages/security/src/deepscan.ts`
+- **Phase 표기 (P0~P17)** — 실행 계획의 단계 번호. 커밋 메시지와 코드 주석에서 "이 기능은 P15에서 온다" 식으로 참조된다. ADR 번호(ADR-00xx)와는 별개 체계다.
+  - `docs/plan.md`, `packages/core/src/review/gate.ts`
+- **Pre-merge checks / inconclusive** — 머지 전 체크 4종(docstrings·title·description·issue_assessment)과 상태 4종. **`inconclusive`는 `passed`가 아니고 머지를 막지도 않는다** — 판정 실패이지 위반이 아니다.
+  - `packages/checks/src/types.ts`
+- **RunStatus / ViewStatus / producedFindings** — 리뷰 런 결과 5상태(success·skipped·error·rate_limited·cancelled) + 화면 전용 `running`. **`success`만 findings를 생산**하며, 나머지는 "아무것도 말해주지 않았다"이다.
+  - `packages/core/src/triage.ts`, `packages/dashboard/src/vocab.ts`
+- **Security Learnings** — 일반 learnings와 **별도 저장소**. 스코프 3종(auto·current_file·entire_repository)을 가지며, learning을 만든다고 현재 finding이 dismiss되지 않는다.
+  - `packages/security/src/learnings.ts`
+- **StackOrigin (generated / repaired / synthetic)** — Change Stack 생성 경로. `synthetic`은 생성이 누락됐을 때 만든 대체물이라 "finding 없음"이 아니라 **불완전**으로 읽어야 한다.
+  - `packages/stack/src/model.ts`
+- **Stage 1 / Stage 2** — 리뷰 파이프라인 2단계. Stage 1은 차원별 finding 생성, Stage 2는 적대적 검증(반증 시도). 검증자는 리뷰어의 추론을 보지 않는다.
+  - `packages/core/src/review/verify.ts`, `packages/core/src/review/pool.ts`
+- **Veriqo** — 이 프로젝트 이름. 로컬에서 도는 개인용 AI 코드리뷰 엔진 + 웹 대시보드. 추론은 사용자의 `claude` CLI 자격증명으로 하고 코드는 머신을 떠나지 않는다.
+  - `README.md`, `docs/adr/README.md`
+- **`@veriqo summary` 플레이스홀더** — PR 설명에 넣어 두면 그 자리에 요약이 치환되는 표식. `high_level_summary: false`여도 플레이스홀더가 있으면 삽입된다.
+  - `packages/core/src/scm/description.ts`, `docs/adr/0007-finding-schema-and-outputs.md`
+- **auditPrefix / auditable** — 프리픽스에서 **Veriqo가 생성한 부분만** 골라 타임스탬프·UUID·pid·임시 경로 같은 비결정 요소를 잡는 검사. 리뷰 대상 코드까지 검사하면 오탐만 난다.
+  - `packages/core/src/prompt/assemble.ts`
+- **blast-radius** — 리뷰 차원 이름 중 하나 — 변경의 파급 범위를 보는 관점. 오탈자가 아니라 DIMENSIONS의 고정 값이다.
+  - `packages/core/src/prompt/assemble.ts`
+- **codegenInstructions / agentPrompt** — 인라인 코멘트에 심는 기계 판독용 수정 지시문("Prompt for AI Agents" 블록). 에이전트 수정 로직은 이것을 쓰고 없을 때만 `comment`로 폴백한다. 이 블록이 없으면 Autofix가 no-op이 된다.
+  - `docs/adr/0007-finding-schema-and-outputs.md`
+- **didNoWork** — `claude` 결과가 "아무 일도 하지 않았다"인지 판정하는 함수. 프롬프트가 슬래시 커맨드로 시작해 통째로 삼켜지면 num_turns 0·비용 0·model `<synthetic>`인데 exit 0으로 조용히 통과하는 것을 잡는다.
+  - `packages/core/src/provider/events.ts`, `docs/plan.md`
+- **driver / addressed vs superseded** — merge readiness 판정을 움직인 finding들과 그 상태 4종(open·addressed·superseded·not relevant). `addressed`는 푸시가 고쳤다는 뜻, `superseded`는 아무도 조치하지 않았는데 평가가 교체됐다는 뜻이다.
+  - `packages/core/src/triage.ts`
+- **failureScenario** — Finding의 필수 필드. 구체적 입력/상태 → 잘못된 출력/크래시를 적지 못하면 finding 자체가 생성되지 않는다. 정밀도를 스키마로 강제하는 장치.
+  - `docs/adr/0007-finding-schema-and-outputs.md`
+- **holdPlausible / 보류(held)** — PLAUSIBLE finding을 게시하지 않고 보류 목록에 남기는 설정. 적대적 검증이 돌지 않았으면 강제로 false — 검증 없이 보류하면 아무것도 게시되지 않는다.
+  - `packages/core/src/review/gate.ts`, `packages/core/src/triage.ts`
+- **intent-gap** — 리뷰 차원 이름 중 하나 — PR 의도(설명·링크된 이슈)와 실제 변경 사이의 간극을 보는 관점.
+  - `packages/core/src/prompt/assemble.ts`, `packages/core/src/prompt/assemble.test.ts`
+- **learnings / `.veriqo/learned.md`** — 대시보드나 `@veriqo` 명령으로 모은 리포 규약. 정본은 SQLite이고 이 마크다운 파일은 사람이 읽는 **사본**이다 — 파일을 고쳐도 리뷰에 반영되지 않는다.
+  - `packages/learnings/src/learned-file.ts`, `packages/learnings/src/select.ts`
+- **merge readiness** — "머지해야 하는가"에 답하는 판정. 밴드 4종 Ready·Caution·Risky·Blocked. "머지가 성공하겠는가"인 **mergeability와 다르며 서로를 대체하지 않는다**.
+  - `packages/core/src/triage.ts`
+- **patchId** — 정규화된 통합 diff의 sha256. 같은 변경이면 rebase·amend·force-push에도 같은 값이 나와 재리뷰를 막는다. Change Stack의 스냅샷 id로도 쓰인다.
+  - `docs/plan.md`, `packages/stack/src/model.ts`
+- **planning lead** — reachability를 성립시키지 못한 불완전·휴리스틱 증거를 버리지 않고 남기는 자리. 조사할 가치는 있지만 severity를 올리지는 못한다.
+  - `packages/security/src/reachability.ts`
+- **prefixHash** — 조립된 프리픽스의 해시. 모든 차원에서 같아야 하며, 테스트가 이 값으로 캐시 히트 가능성을 검증한다.
+  - `packages/core/src/prompt/assemble.ts`, `packages/core/src/prompt/assemble.test.ts`
+- **provenance** — Finding의 필수 필드. 어느 차원이 찾았는지·어느 룰 파일/린터에서 왔는지를 담아 "왜 이 코멘트가 나왔나"에 항상 답하게 한다.
+  - `docs/adr/0007-finding-schema-and-outputs.md`, `packages/core/src/scm/render.ts`
+- **reachability** — 결함 도달 가능성 4값(external·internal·unreachable·unknown). `external`은 명명된 진입점 → sink까지 **소스에서 확인된 완전한 호출자 체인**이 있어야만 성립한다. `unknown`으로 떨어지는 것이 정상이다.
+  - `packages/security/src/reachability.ts`, `docs/adr/0007-finding-schema-and-outputs.md`
+- **reviewKey** — `repo:patchId:configHash:rulesHash:engineVersion` 형태의 리뷰 식별자. SQLite에서 UNIQUE라 멱등성이 DB 레벨에서 강제된다.
+  - `docs/plan.md`, `packages/core/src/review/run.ts`
+- **triage 섹션 (blockers / highPriority / pending / advisory)** — 대시보드 "Needs your attention"의 4섹션. **severity 순서가 아니라 읽는 순서**다. `pending`은 작업이 아니라 확인 대상 — PLAUSIBLE은 severity와 무관하게 여기로 간다.
+  - `packages/core/src/triage.ts`, `packages/dashboard/src/vocab.ts`
+- **verdict (CONFIRMED / PLAUSIBLE / REJECTED)** — 검증 결과 3값. CONFIRMED=반증 실패 + 실행 경로 확정, PLAUSIBLE=반증 실패했으나 경로 미확정, REJECTED=이미 막혀 있거나 오독 — REJECTED는 게시되지 않는다.
+  - `packages/core/src/review/verify.ts`, `docs/adr/0007-finding-schema-and-outputs.md`
+- **walkthrough** — PR 상단에 다는 단일 요약 코멘트. 11개 섹션 + `poem` + `in_progress_fortune` 토글을 갖는다(poem만 기본 false).
+  - `packages/core/src/scm/walkthrough.test.ts`, `docs/adr/0007-finding-schema-and-outputs.md`
+- **감쇠 (decay)** — 반복 무시된 카테고리의 확신을 깎아 게시 임계 아래로 내리는 장치. finding을 없애지 않고 확신만 낮추며, DECAY_FLOOR 아래로는 내려가지 않아 영구 침묵을 막는다.
+  - `packages/learnings/src/decay.ts`, `packages/core/src/review/gate.ts`
+- **게시 게이트 / strictness** — 노이즈 억제의 4계층. `strictness` 1(관대)·2(기본)·3(엄격)이 minSeverity와 holdPlausible 기본값을 정한다. 게이트는 **버리고**, profile은 **재배치한다** — 둘을 섞지 않는다.
+  - `packages/core/src/review/gate.ts`
+- **미탐지 학습 (missed)** — 오탐 줄이기의 반대 방향 학습 — 사람이 PR에 지적했는데 우리가 못 잡은 것을 센다. 매칭이 휴리스틱이라 **집계 지표로만** 쓰고 개별 룰 생성 근거로는 쓰지 않는다.
+  - `packages/learnings/src/missed.ts`
+- **신뢰 리포 / RISKY_REPO_FILES** — `.claude/settings.json`·`.mcp.json` 등 실행 가능 설정의 존재를 검사하는 것. **리뷰를 거부하지 않고 경고만 한다** — 격리는 `--safe-mode` 등이 실제로 수행한다.
+  - `packages/core/src/trust.ts`
+- **안정 구간 / 캐시 프리픽스 규율** — 프롬프트 앞부분을 바이트 동일하게 유지해 프롬프트 캐시를 히트시키는 조립 규율. 차원별 지시문은 항상 **마지막**에 붙는다 — 캐시는 세션이 아니라 요청 프리픽스 내용으로 키가 잡히기 때문.
+  - `packages/core/src/prompt/assemble.ts`, `docs/adr/README.md`
+- **용어집 생성 / path instruction 제안** — `generate project vocabulary`·`emit path instructions` 명령. 둘 다 제안이지 적용이 아니며 승인 큐를 거친다. 용어집은 최대 50개로 오탈자 오지적을 줄이는 용도다.
+  - `packages/learnings/src/vocabulary.ts`, `packages/commands/src/registry.ts`
+- **적대적 검증** — Stage 2의 방식. 후보 finding을 옹호하지 않고 **틀렸음을 입증하려** 시도해 추측성 지적을 걷어낸다.
+  - `packages/core/src/review/verify.ts`
+- **조용한 화면** — 리뷰가 실패·스킵됐는데 결함 목록이 비어 있어 사용자가 "문제 없음"으로 오독하는 상태. 이 리포가 "리뷰 도구의 가장 위험한 실패 양식"으로 부르는 것.
+  - `packages/core/src/triage.ts`, `packages/checks/src/types.ts`
+- **차분 하네스** — 시드 버그 스위트를 돌려 탐지율·소음 기준선 수치를 만드는 벤치마크(P6). 프롬프트를 바꿀 때마다 회귀를 본다.
+  - `benchmarks/run.ts`, `docs/plan.md`
+- **차원 (Dimension)** — 리뷰 관점 6종: `correctness`·`security`·`data-integrity`·`blast-radius`·`project-rules`·`intent-gap`. 기본으로 전부 활성이며 각각 별도 `claude` 세션으로 팬아웃된다.
+  - `packages/core/src/prompt/assemble.ts`, `docs/adr/README.md`
+- **툴 락 / ToolLockError** — 리뷰 세션의 읽기 전용 툴 집합이 실제로 닫혔는지 `init` 이벤트로 실측 검증하는 장치. 설정을 믿지 않고 보고된 툴 목록·MCP 서버로 검사하며 위반 시 리뷰를 중단한다.
+  - `packages/core/src/provider/claude.ts`, `docs/plan.md`
+- **패리티 (parity)** — CodeRabbit과 동일 동작을 목표로 한다는 핵심 요구사항. 설정 스키마·명령어·산출물·게이팅까지 같아야 하며, 판정이 달라지면 "패리티가 아니다"라고 표현한다.
+  - `docs/adr/README.md`, `packages/checks/src/types.ts`
+- **팬아웃 (fan-out)** — 한 diff를 6개 차원에 각각 던져 병렬로 리뷰하는 Stage 1 구조. 차원 팬아웃과 적대적 검증이 세마포어 하나를 공유한다.
+  - `packages/core/src/review/pool.ts`, `docs/adr/0004-review-pipeline-fanout-verify.md`
