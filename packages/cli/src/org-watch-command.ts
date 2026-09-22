@@ -144,6 +144,16 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
  */
 export const WAIT_LOG_MS = 60_000
 
+/**
+ * PR 별로 **줄에 선 회차 수** — 이 프로세스 전체에서 하나다.
+ *
+ * 데몬은 웹훅 하나마다 회차를 따로 돌린다. 같은 PR 에 웹훅이 여러 번 오면 회차가
+ * 겹쳐 쌓여 전부 PR 락 뒤에 줄을 서는데, 뒤에 선 것들은 아무것도 더 하지 않는다 —
+ * `preparePrWorktree` 가 매번 최신 head 를 fetch 하므로 먼저 선 회차가 새 푸시까지
+ * 본다. 실측으로 acme-chat#124 가 그렇게 32분을 기다렸다 (2026-09-22).
+ */
+const pendingRounds = new Map<string, number>()
+
 /** `owner/repo#number` — 로그와 상태 키에 쓴다 */
 export function prKey(pr: OrgPr): string {
   return `${pr.owner}/${pr.repo}#${pr.number}`
@@ -674,6 +684,44 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
               io.stderr(`${key} 새 푸시 — 낡은 head 를 보던 리뷰 ${killed.join(', ')} 를 끊는다`)
             }
 
+            /**
+             * **한 PR 에 줄 서는 회차는 하나면 된다.**
+             *
+             * 웹훅과 폴링이 같은 PR 을 각각 집어서 회차가 겹쳐 쌓인다. 그것들이
+             * 전부 PR 락 뒤에 줄을 서고, 앞 리뷰가 끝나면 한꺼번에 풀린다. 실측
+             * (2026-09-22, acme-chat#124):
+             *
+             *     22:52  앞 리뷰가 끝나기를 기다린다
+             *     22:53  앞 리뷰가 끝나기를 기다린다
+             *     23:08  앞 리뷰가 끝나기를 기다린다
+             *     23:25  31.9분 기다린 뒤 자리를 받았다
+             *     23:25  17.1분 기다린 뒤 자리를 받았다
+             *
+             * 그 32분 동안 PR 자리는 평균 4.7/8, Devin 은 5.2/8 로 **비어 있었다.**
+             * 자리가 없어서가 아니라 같은 PR 의 회차들이 서로를 기다린 것이다.
+             *
+             * 뒤에 선 회차는 아무것도 더 하지 않는다 — `preparePrWorktree` 가 매번
+             * `pull/N/head` 를 새로 fetch 하므로, **먼저 줄 선 회차가 최신 head 를
+             * 본다.** 그래서 둘째부터는 버린다.
+             *
+             * 하나는 남긴다. 지금 도는 리뷰가 낡은 head 를 보고 있을 때 그 하나가
+             * 새 head 를 이어서 본다 — 버리면 다음 폴링(900초)까지 밀린다.
+             */
+            const waiting = pendingRounds.get(key) ?? 0
+            if (waiting >= 1) {
+              io.stderr(`${key} 이미 줄에 선 회차가 있다 — 이 회차는 버린다`)
+              return
+            }
+            pendingRounds.set(key, waiting + 1)
+            let queueing = true
+            const leaveQueue = (): void => {
+              if (!queueing) return
+              queueing = false
+              const n = (pendingRounds.get(key) ?? 1) - 1
+              if (n <= 0) pendingRounds.delete(key)
+              else pendingRounds.set(key, n)
+            }
+
             // 기다리면 **왜 기다리는지 남긴다.** 이것이 없어서 대기 병목을 DB 추론으로
             // 찾아야 했다 (2026-09-22). 기다리지 않을 때는 아무것도 찍지 않는다.
             if (isLocked(lockKey)) io.stderr(`${key} 앞 리뷰가 끝나기를 기다린다`)
@@ -688,6 +736,8 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
               // 전에** 줄을 선다 — 앞 실행을 기다리는 동안 남의 PR 자리를 막지 않게.
               withRepoLock(lockKey, () =>
                 pool.run(async () => {
+                  // 자리를 받았다 — 이제 줄에 선 회차가 아니다. 다음 푸시는 줄을 설 수 있다.
+                  leaveQueue()
                   // 이미 한도에 걸렸으면 **시작조차 하지 않는다.** 시작하면 그
                   // PR 도 `pending` 으로 표시됐다가 즉시 실패한다.
                   if (limitedUntil !== undefined) return
@@ -698,7 +748,7 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
                   await reviewOne(pr)
                 }, queuedAt),
               ),
-            )
+            ).finally(leaveQueue)
           }),
         )
 

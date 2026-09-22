@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import type { OrgPr } from '@veriqo/core'
 import { describe, expect, it } from 'vitest'
 import {
@@ -377,5 +378,34 @@ describe('웹훅이 가리킨 PR 을 먼저 집는다', () => {
   it('가리킨 PR 이 이미 첫 자리면 그대로다', () => {
     const { review } = planCycle(three, new Map(), {}, NOW, 2, 1)
     expect(review.map((p) => p.number)).toEqual([1, 2])
+  })
+})
+
+/**
+ * 한 PR 에 줄 서는 회차는 하나면 된다.
+ *
+ * 데몬은 웹훅 하나마다 회차를 따로 돌린다. 같은 PR 에 웹훅이 여러 번 오면 회차가
+ * 겹쳐 쌓여 전부 PR 락 뒤에 줄을 섰다. 실측 (2026-09-22, acme-chat#124):
+ *
+ *     22:52  앞 리뷰가 끝나기를 기다린다
+ *     22:53  앞 리뷰가 끝나기를 기다린다
+ *     23:08  앞 리뷰가 끝나기를 기다린다
+ *     23:25  31.9분 기다린 뒤 자리를 받았다
+ *     23:25  17.1분 기다린 뒤 자리를 받았다
+ *
+ * 그 32분 동안 PR 자리는 평균 4.7/8, Devin 은 5.2/8 로 비어 있었다 — 자리가 없어서가
+ * 아니라 같은 PR 의 회차들이 서로를 기다린 것이다.
+ *
+ * 여기서 검증하는 것은 **그 판정이 기대는 성질**이다: 뒤에 선 회차를 버려도 새 푸시가
+ * 리뷰된다는 것은 `preparePrWorktree` 가 매번 `pull/N/head` 를 새로 fetch 하기
+ * 때문이다. 이 성질이 깨지면 버리는 것이 곧 놓치는 것이 된다.
+ */
+describe('중복 회차', () => {
+  it('작업 트리 준비가 최신 head 를 fetch 한다 — 먼저 선 회차가 새 푸시까지 본다', async () => {
+    const src = await readFile(new URL('../../core/src/scm/workspace.ts', import.meta.url), 'utf8')
+    // `pull/<번호>/head` 를 fetch 하고, HEAD 를 다시 읽어 sha 를 정한다.
+    expect(src).toContain('pull/${input.number}/head')
+    expect(src).toContain("'fetch'")
+    expect(src).toMatch(/rev-parse['"],?\s*['"]HEAD/)
   })
 })

@@ -174,13 +174,27 @@ type RawRun = {
   }>
 }
 
-const CONDITIONS: RunConditions = {
-  engine: ENGINE_VERSION,
-  model: REVIEW_MODEL,
-  effort: REVIEW_EFFORT,
-  verify: VERIFY_ON,
-  language: 'ko-KR',
+/**
+ * 실제로 부른 모델을 적는다.
+ *
+ * 예전에는 `REVIEW_MODEL`(= Opus) 을 그대로 찍었다. 프로바이더를 프로덕션과 맞춘 뒤
+ * 그 줄이 **거짓말이 됐다** — Devin SWE-2 로 돌린 결과에 `claude-opus-5 · xhigh` 가
+ * 붙었고 비용이 $0.00 인 것만이 단서였다. 기준선의 조건이 틀리면 다음 실행과 비교할
+ * 수 없다.
+ */
+function conditionsNow(): RunConditions {
+  const p = providerFromEnv(process.env)
+  return {
+    engine: ENGINE_VERSION,
+    model: p.kind === 'claude' ? REVIEW_MODEL : p.model,
+    // effort 는 `claude` 경로의 개념이다 (ADR-0014). 다른 경로에는 없다.
+    effort: p.kind === 'claude' ? REVIEW_EFFORT : `(${p.kind})`,
+    verify: VERIFY_ON,
+    language: 'ko-KR',
+  }
 }
+
+const CONDITIONS: RunConditions = conditionsNow()
 
 function toRaw(results: CaseResult[]): RawRun {
   return {
