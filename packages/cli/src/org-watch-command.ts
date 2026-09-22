@@ -12,6 +12,7 @@ import {
   GithubAdapter,
   gatingFrom,
   isDraining,
+  isLocked,
   listOrgOpenPrs,
   maskCredentials,
   type OrgPr,
@@ -25,6 +26,7 @@ import {
   Semaphore,
   shouldReview,
   skipReason,
+  supersedeReview,
   sweepLeftoversUnder,
   syncMergeQueue,
   validateOrg,
@@ -69,6 +71,8 @@ export type OrgWatchFlags = {
   onlyAuthors?: string[]
   /** 이 리포만 본다. 이름 정확 일치 */
   onlyRepos?: string[]
+  /** 이 PR 을 회차의 첫 자리에 놓는다. 웹훅이 가리킨 PR 이다 */
+  preferPr?: number
   dryRun?: boolean
   failOn?: 'critical' | 'major' | 'minor'
   noCommands?: boolean
@@ -117,6 +121,15 @@ function reviewPool(limit: number): Semaphore {
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+
+/**
+ * 이보다 오래 기다렸으면 로그에 남긴다.
+ *
+ * 매번 찍으면 소음이고, 안 찍으면 **대기 병목이 안 보인다.** 실측으로 푸시부터
+ * 게시까지 p90 이 55분인데 그 대부분이 대기였고, 로그에 단서가 하나도 없어서
+ * DB 를 추론해 찾아야 했다 (2026-09-22).
+ */
+export const WAIT_LOG_MS = 60_000
 
 /** `owner/repo#number` — 로그와 상태 키에 쓴다 */
 export function prKey(pr: OrgPr): string {
@@ -317,6 +330,15 @@ export function planCycle(
   gating: GatingConfig,
   now: number,
   maxPerCycle: number,
+  /**
+   * 이 PR 번호를 **먼저** 집는다. 웹훅이 가리킨 PR 이다.
+   *
+   * 웹훅은 회차 한도 1로 돈다 — 한 번의 푸시가 여러 리뷰를 유발하지 않게 하려는
+   * 것이다. 그런데 같은 리포에 리뷰할 PR 이 여럿이면 **웹훅이 가리킨 PR 이 아닌
+   * 다른 PR** 이 그 한 자리를 가져간다. 그러면 방금 푸시한 PR 은 다음 폴링
+   * (900초)까지 밀린다. 실측으로 오늘 27건이 그렇게 밀렸다 (2026-09-22).
+   */
+  preferPr?: number,
 ): {
   review: OrgPr[]
   /** 리뷰할 차례가 된 PR 전부 — 한 회차 한도로 자르기 전이다 */
@@ -360,6 +382,12 @@ export function planCycle(
       continue
     }
     review.push(pr)
+  }
+
+  // 웹훅이 가리킨 PR 을 앞으로 옮긴다. 나머지 순서는 그대로 둔다.
+  if (preferPr !== undefined) {
+    const at = review.findIndex((pr) => pr.number === preferPr)
+    if (at > 0) review.unshift(...review.splice(at, 1))
   }
 
   // **한 회차 한도를 둔다.** 조직이 크면 첫 회차에 25개가 한꺼번에 돌아
@@ -452,7 +480,7 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
           state,
           (pr) => getPrState(db, `github.com/${pr.owner}/${pr.repo}`, pr.number)?.watchedHeadSha,
         )
-        const plan = planCycle(prs, state, baseGating, Date.now(), maxPerCycle)
+        const plan = planCycle(prs, state, baseGating, Date.now(), maxPerCycle, flags.preferPr)
         for (const s of plan.skipped) {
           io.stderr(`${prKey(s.pr)} 건너뜀: ${s.reason}`)
           if (s.permanent) await reportSkipped(s.pr, s.reason, io, flags.dryRun === true)
@@ -592,14 +620,47 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
           plan.review.map(async (pr) => {
             // 이 PR 이 줄에 선 시각. PR 자리도 모델 세션 자리도 이 순서로 받는다.
             const queuedAt = Date.now()
+            const key = prKey(pr)
+            const lockKey = prLockKey(pr.owner, pr.repo, pr.number)
+
+            /**
+             * **낡은 head 를 보고 있는 리뷰를 끊는다.**
+             *
+             * 아래 PR 락은 앞 리뷰가 끝나기를 기다린다. 그 앞 리뷰가 **이미 폐기된
+             * 커밋**을 보고 있으면 그 기다림은 순전한 손해다 — 실측으로
+             * acme-app#131 이 30분을 그렇게 기다렸고, 기다리는 동안 돌던 리뷰의
+             * 결과는 아무도 볼 커밋이 아니었다.
+             */
+            const killed = supersedeReview(
+              `github.com/${pr.owner}/${pr.repo}`,
+              pr.number,
+              pr.headSha,
+            )
+            if (killed.length > 0) {
+              io.stderr(`${key} 새 푸시 — 낡은 head 를 보던 리뷰 ${killed.join(', ')} 를 끊는다`)
+            }
+
+            // 기다리면 **왜 기다리는지 남긴다.** 이것이 없어서 대기 병목을 DB 추론으로
+            // 찾아야 했다 (2026-09-22). 기다리지 않을 때는 아무것도 찍지 않는다.
+            if (isLocked(lockKey)) io.stderr(`${key} 앞 리뷰가 끝나기를 기다린다`)
+            else if (pool.inFlight >= pool.limit) {
+              io.stderr(
+                `${key} 리뷰 자리를 기다린다 (${pool.inFlight}/${pool.limit} · 줄 ${pool.queued})`,
+              )
+            }
+
             await withQueuePriority(queuedAt, () =>
               // 같은 PR 의 두 실행이 한 작업 트리를 갈아치우지 않게 한다. **자리를 잡기
               // 전에** 줄을 선다 — 앞 실행을 기다리는 동안 남의 PR 자리를 막지 않게.
-              withRepoLock(prLockKey(pr.owner, pr.repo, pr.number), () =>
+              withRepoLock(lockKey, () =>
                 pool.run(async () => {
                   // 이미 한도에 걸렸으면 **시작조차 하지 않는다.** 시작하면 그
                   // PR 도 `pending` 으로 표시됐다가 즉시 실패한다.
                   if (limitedUntil !== undefined) return
+                  const waited = Date.now() - queuedAt
+                  if (waited >= WAIT_LOG_MS) {
+                    io.stderr(`${key} ${(waited / 60000).toFixed(1)}분 기다린 뒤 자리를 받았다`)
+                  }
                   await reviewOne(pr)
                 }, queuedAt),
               ),

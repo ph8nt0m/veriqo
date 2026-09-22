@@ -14,6 +14,10 @@ export type ActiveReview = {
   repoId: string
   /** epoch ms */
   startedAt: number
+  /** 이 리뷰가 보고 있는 PR 번호. 없으면 PR 리뷰가 아니다 */
+  prNumber?: number
+  /** 이 리뷰가 보고 있는 head 커밋. 새 푸시가 왔는지 이것으로 판단한다 */
+  headSha?: string
 }
 
 const active = new Map<number, ActiveReview & { controller: AbortController }>()
@@ -40,8 +44,39 @@ export function trackReview(r: ActiveReview, controller: AbortController): () =>
 /** 지금 돌고 있는 리뷰. 시작 순서대로 */
 export function activeReviews(): ActiveReview[] {
   return [...active.values()]
-    .map(({ id, repoId, startedAt }) => ({ id, repoId, startedAt }))
+    .map(({ id, repoId, startedAt, prNumber, headSha }) => ({
+      id,
+      repoId,
+      startedAt,
+      ...(prNumber !== undefined ? { prNumber } : {}),
+      ...(headSha !== undefined ? { headSha } : {}),
+    }))
     .sort((a, b) => a.startedAt - b.startedAt)
+}
+
+/**
+ * **낡은 head 를 보고 있는 리뷰를 끊는다.** 끊은 리뷰의 id 를 돌려준다.
+ *
+ * 같은 PR 의 리뷰는 한 번에 하나만 돈다(작업 트리가 하나다). 그래서 새 푸시는
+ * 앞 리뷰가 끝나기를 기다렸는데, 그 앞 리뷰는 **이미 폐기된 커밋**을 보고 있다.
+ *
+ * 실측 (2026-09-22, acme-app#131): 18:20 푸시의 리뷰가 40분 상한까지 돌았고,
+ * 19:23 에 온 다음 푸시는 그것이 19:52 에 끝날 때까지 **30분을 기다렸다.** 그
+ * 30분 동안 돌던 리뷰의 결과는 어차피 버릴 것이었다 — 누구도 그 커밋을 보지
+ * 않는다. Devin 자리는 3/8 로 비어 있었다.
+ *
+ * 끊는 대상을 좁게 잡는다: **같은 PR** 이고 **head 가 다른** 것만이다. head 를
+ * 모르는 리뷰는 건드리지 않는다 — 무엇을 보고 있는지 모르면 끊을 근거도 없다.
+ */
+export function supersedeReview(repoId: string, prNumber: number, headSha: string): number[] {
+  const out: number[] = []
+  for (const r of active.values()) {
+    if (r.repoId !== repoId || r.prNumber !== prNumber) continue
+    if (r.headSha === undefined || r.headSha === headSha) continue
+    r.controller.abort()
+    out.push(r.id)
+  }
+  return out
 }
 
 /**

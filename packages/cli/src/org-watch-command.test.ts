@@ -337,3 +337,40 @@ describe('문서만 바뀐 PR 의 먼저 통과', () => {
     expect(posted.map((p) => p.key)).toEqual(['acme/acme-app#10'])
   })
 })
+
+/**
+ * 웹훅이 가리킨 PR 이 그 회차의 한 자리를 받는다.
+ *
+ * 웹훅은 `maxPerCycle: 1` 로 돈다 — 한 번의 푸시가 여러 리뷰를 유발하지 않게
+ * 하려는 것이다. 그런데 같은 리포에 리뷰할 PR 이 여럿이면 그 한 자리를 **다른
+ * PR** 이 가져가고, 방금 푸시한 PR 은 다음 폴링(900초)까지 밀린다. 실측으로
+ * 2026-09-22 하루에 27건이 그렇게 밀렸다.
+ */
+describe('웹훅이 가리킨 PR 을 먼저 집는다', () => {
+  const three = [pr({ number: 1 }), pr({ number: 2 }), pr({ number: 3 })]
+
+  it('한 자리뿐이면 가리킨 PR 이 받는다', () => {
+    const { review } = planCycle(three, new Map(), {}, NOW, 1, 3)
+    expect(review.map((p) => p.number)).toEqual([3])
+  })
+
+  it('안 가리키면 예전대로 앞에서부터다', () => {
+    const { review } = planCycle(three, new Map(), {}, NOW, 1)
+    expect(review.map((p) => p.number)).toEqual([1])
+  })
+
+  it('나머지 순서는 흐트러뜨리지 않는다', () => {
+    const { review } = planCycle(three, new Map(), {}, NOW, 3, 2)
+    expect(review.map((p) => p.number)).toEqual([2, 1, 3])
+  })
+
+  it('가리킨 PR 이 리뷰 대상이 아니면 아무것도 바꾸지 않는다', () => {
+    const { review } = planCycle(three, new Map(), {}, NOW, 1, 99)
+    expect(review.map((p) => p.number)).toEqual([1])
+  })
+
+  it('가리킨 PR 이 이미 첫 자리면 그대로다', () => {
+    const { review } = planCycle(three, new Map(), {}, NOW, 2, 1)
+    expect(review.map((p) => p.number)).toEqual([1, 2])
+  })
+})

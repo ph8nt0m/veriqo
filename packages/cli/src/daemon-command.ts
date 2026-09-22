@@ -190,6 +190,9 @@ export async function daemonCommand(flags: DaemonFlags, rawIo: CommandIo): Promi
           // 웹훅은 PR 하나를 가리킨다. 같은 리포의 다른 PR 까지 한꺼번에
           // 돌리면 한 번의 푸시가 여러 리뷰를 유발한다.
           maxPerCycle: 1,
+          // **그 한 자리는 웹훅이 가리킨 PR 이 받는다.** 안 적으면 같은 리포의
+          // 다른 PR 이 가져가고, 방금 푸시한 PR 은 다음 폴링까지 밀린다.
+          ...(action.kind === 'merge-queue' ? {} : { preferPr: action.number }),
           // 폴링과 **같은 게이트**를 건다.
           ...(cfg.commands ? {} : { noCommands: true }),
           ...(cfg.failOn !== undefined ? { failOn: cfg.failOn } : {}),

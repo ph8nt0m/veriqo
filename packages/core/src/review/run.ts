@@ -916,7 +916,14 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
    */
   const controller = new AbortController()
   const untrackReview = trackReview(
-    { id: review.id, repoId: req.repoId, startedAt: Date.now() },
+    {
+      id: review.id,
+      repoId: req.repoId,
+      startedAt: Date.now(),
+      // PR 과 head 를 남긴다 — 새 푸시가 왔을 때 낡은 head 의 리뷰를 끊는 근거다.
+      ...(req.prNumber !== undefined ? { prNumber: req.prNumber } : {}),
+      ...(sha !== undefined ? { headSha: sha } : {}),
+    },
     controller,
   )
   const cancelledError = (label: string): ReviewError =>

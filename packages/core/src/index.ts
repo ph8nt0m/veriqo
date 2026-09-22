@@ -218,6 +218,7 @@ export {
   cancelReview,
   isDraining,
   pendingWork,
+  supersedeReview,
   trackReview,
   trackWork,
   waitForReviews,
