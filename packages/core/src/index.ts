@@ -309,7 +309,9 @@ export {
   parseReviewOutput,
   REVIEW_OUTPUT_SCHEMA,
   type RejectedCandidate,
+  type RepairContext,
   type ReviewOutput,
+  repairCandidate,
   toFinding,
 } from './review/schema.js'
 export {

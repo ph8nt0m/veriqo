@@ -115,8 +115,10 @@ describe('출력 파싱', () => {
     expect(parsed.candidates).toHaveLength(0)
   })
 
-  it('타입을 강제 변환하지 않는다 (문자열 "8" 은 숫자가 아니다)', () => {
-    const parsed = parseReviewOutput({ findings: [candidate({ lineStart: '10' as never })] })
+  it('판정 필드는 강제 변환하지 않는다 (문자열 "0.8" 은 확신이 아니다)', () => {
+    // 라인 번호는 고친다(`repair.test.ts`) — diff 에 답이 있고 판정이 아니다.
+    // 반면 확신·심각도는 모델이 내린 판정이라, 읽지 못했으면 읽지 못한 것이다.
+    const parsed = parseReviewOutput({ findings: [candidate({ confidence: '0.8' as never })] })
     expect(parsed.candidates).toHaveLength(0)
   })
 

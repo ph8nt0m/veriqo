@@ -261,11 +261,54 @@ export const DEVIN_RETRY_NOTE = [
   '결론을 내서 반드시 마지막에 JSON 을 낸다. 확인하지 못한 부분은 지어내지 말고 확신을 낮춘다.',
 ].join('\n')
 
+/**
+ * 답(JSON) 없이 끝난 세션의 **말을 옮겨 적게** 할 때 쓰는 프롬프트.
+ *
+ * 실측 (2026-09-22): 하루 실패 7건 중 2건이 이것이었다. 세션은 19.3분·5.2분을
+ * 들여 탐색을 다 해 놓고 마지막에 JSON 없이 말로 끝냈고 ("브로커 언급의 나머지
+ * 부분을 확인한다"), 우리는 **그 세션을 통째로 다시 돌렸다** — 두 번째도 같은
+ * 식으로 끝나 결국 리뷰가 실패했다.
+ *
+ * 조사는 이미 끝났다. 모자란 것은 형식뿐이므로 형식만 시킨다.
+ */
+export function salvagePrompt(text: string): string {
+  return [
+    '# 앞선 세션의 말을 JSON 으로 옮긴다',
+    '',
+    '아래는 코드 리뷰 세션이 남긴 말이다. 그 세션은 조사를 마쳤지만 마지막에 JSON 을',
+    '내지 않고 끝났다. **너의 일은 조사가 아니라 옮겨 적기다.**',
+    '',
+    '- 도구를 쓰지 마라. 파일을 읽지 말고, 명령을 실행하지 마라.',
+    '- 아래 글에 **적혀 있는 결론만** 옮긴다. 없는 것을 채우지 마라.',
+    '- 확정된 결함으로 읽히지 않는 것(확인 중·추측·다음에 볼 것)은 **빼라.**',
+    '- 결함이 하나도 적혀 있지 않으면 빈 배열을 낸다. 억지로 만들지 마라.',
+    '',
+    '---',
+    '',
+    text,
+  ].join('\n')
+}
+
+/**
+ * 옮겨 적기의 상한. 조사가 없으니 짧다 — 여기서 오래 걸리면 시키지 않은 일을
+ * 하고 있는 것이고, 그럴 바에는 세션을 다시 돌리는 편이 낫다.
+ */
+export const SALVAGE_TIMEOUT_MS = 6 * 60 * 1000
+
+/** 이보다 짧은 말에는 건질 결론이 없다. 빈 출력을 옮겨 적게 시키지 않는다 */
+export const SALVAGE_MIN_CHARS = 200
+
 export type DevinOptions = {
   /** 리뷰 대상 리포 */
   cwd: string
   /** 예: `swe-2-max` */
   model: string
+  /**
+   * 답 없이 끝났을 때 그 말을 JSON 으로 옮길 **가벼운** 모델. 예: `swe-2-high`.
+   *
+   * 비우면 옮기지 않고 곧장 세션을 다시 돌린다 — 예전 동작이다.
+   */
+  salvageModel?: string
   /**
    * 출력이 따라야 할 스키마. 프롬프트 끝에 그대로 싣는다.
    *
@@ -610,16 +653,17 @@ async function* iterate(
 
   /** 프롬프트 파일을 둘 임시 디렉터리. 세션이 끝나면 지운다 */
   let promptDir: string | undefined
-  const promptFile = async (extra: string): Promise<string> => {
+  const writePrompt = async (name: string, text: string): Promise<string> => {
     promptDir ??= await mkdtemp(join(tmpdir(), 'veriqo-devin-prompt-'))
-    const file = join(promptDir, 'prompt.md')
-    await writeFile(file, promptText(extra), 'utf8')
+    const file = join(promptDir, name)
+    await writeFile(file, text, 'utf8')
     return file
   }
+  const promptFile = (extra: string): Promise<string> => writePrompt('prompt.md', promptText(extra))
 
-  const argsFor = (file: string): string[] => [
+  const argsFor = (file: string, model: string = opts.model): string[] => [
     '--model',
-    opts.model,
+    model,
     // CI 스크립트용. 대화형 신뢰 확인을 건너뛴다.
     '--respect-workspace-trust',
     'false',
@@ -632,6 +676,7 @@ async function* iterate(
   /** 세션 한 번. 취소됐으면 undefined */
   const attempt = async (
     args: string[],
+    limitMs?: number,
   ): Promise<{ exitCode: number | null; stdout: string; stderr: string } | undefined> => {
     // 계정 전체의 동시 세션 한도. 자리가 날 때까지 줄을 선다 — 상한 시간은 뜬 뒤부터 잰다.
     const release = await holdSlot(DEVIN_SLOTS, queuePriority())
@@ -692,7 +737,7 @@ async function* iterate(
       stderr += d
     })
 
-    const timeoutMs = opts.timeoutMs ?? DEVIN_TIMEOUT_MS
+    const timeoutMs = limitMs ?? opts.timeoutMs ?? DEVIN_TIMEOUT_MS
     const exitCode = await new Promise<number | null>((resolve, reject) => {
       const timer = setTimeout(() => {
         try {
@@ -727,6 +772,28 @@ async function* iterate(
   let outcome: { exitCode: number | null; stdout: string; stderr: string } | undefined
   let noAnswer: string | undefined
   let tries = 0
+  let salvaged = false
+
+  /**
+   * 세션이 남긴 **말을 JSON 으로 옮긴다.** 옮기지 못하면 undefined.
+   *
+   * 조사는 이미 끝났다 — 모델이 형식만 지키지 않았을 뿐이다. 그 25분을 버리고
+   * 세션을 통째로 다시 돌리는 대신, 가벼운 모델에게 **옮겨 적기만** 시킨다.
+   * 새로 조사하지 못하게 툴을 쓰지 말라고 못 박고, 상한도 짧게 준다.
+   */
+  const salvage = async (text: string): Promise<string | undefined> => {
+    const model = opts.salvageModel
+    if (model === undefined || opts.jsonSchema === undefined) return undefined
+    if (text.trim().length < SALVAGE_MIN_CHARS) return undefined
+    const file = await writePrompt(
+      'salvage.md',
+      sanitizeArg(salvagePrompt(text) + devinOutputNote(opts.jsonSchema)),
+    )
+    const r = await attempt(argsFor(file, model), SALVAGE_TIMEOUT_MS).catch(() => undefined)
+    if (r === undefined || r.exitCode !== 0) return undefined
+    return extractJson(r.stdout) === undefined ? undefined : r.stdout
+  }
+
   try {
     for (let n = 1; n <= 2; n++) {
       tries = n
@@ -740,6 +807,16 @@ async function* iterate(
             ? `출력에서 JSON 을 찾지 못했다: ${outcome.stdout.slice(0, 200)}`
             : undefined
       if (noAnswer === undefined || isShuttingDown()) break
+
+      // 말은 했는데 JSON 이 없다. 세션을 통째로 다시 돌리기 전에 그 말을 옮겨 본다.
+      const text = await salvage(outcome.stdout)
+      if (hooks.isCancelled()) return
+      if (text !== undefined) {
+        outcome = { ...outcome, stdout: text }
+        noAnswer = undefined
+        salvaged = true
+        break
+      }
     }
   } finally {
     // 프롬프트에는 리뷰 대상 코드가 들어 있다. 세션이 끝나면 남기지 않는다.
@@ -776,6 +853,8 @@ async function* iterate(
   if (noAnswer !== undefined) {
     throw new DevinError(`${noAnswer} (${tries}번 물었다)`, stderr)
   }
+  // 조용히 건지지 않는다 — 옮겨 적은 답은 세션이 직접 낸 답과 신뢰도가 다르다.
+  if (salvaged) yield { type: 'text', text: '앞선 세션이 남긴 말을 JSON 으로 옮겨 건졌다' }
   const parsed = extractJson(stdout)
 
   yield {

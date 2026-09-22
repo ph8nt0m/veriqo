@@ -1,4 +1,5 @@
 import { Ajv } from 'ajv'
+import type { FileDiff } from '../diff/parse.js'
 import {
   adjustSeverity,
   CATEGORIES,
@@ -169,6 +170,8 @@ export type ParsedOutput = {
   rejected: RejectedCandidate[]
   /** 글자 수 상한에 맞춰 자른 필드 수. 관측용 — 조용히 자르지 않는다 */
   clamped: number
+  /** 모양만 고쳐서 살린 필드 수. 관측용 — 프롬프트가 안 먹힌 만큼이 여기 쌓인다 */
+  repaired: number
 }
 
 /** 스키마가 정한 글자 수 상한 (`필드 → 최대 길이`) */
@@ -206,22 +209,339 @@ export function clampToSchema(item: unknown): { value: unknown; clamped: number 
   return { value: o, clamped }
 }
 
+/** 스키마가 아는 필드 이름. 여기 없는 것은 버린다 */
+const KNOWN_FIELDS: ReadonlySet<string> = new Set(
+  Object.keys(REVIEW_OUTPUT_SCHEMA.properties.findings.items.properties),
+)
+
+/** 값이 틀렸으면 **빼는** enum 필드. 없어도 finding 이 성립한다 */
+const OPTIONAL_ENUMS: ReadonlyArray<[string, readonly string[]]> = [
+  ['reachability', REACHABILITY],
+  ['exploitability', EXPLOITABILITY],
+]
+
+/** 값이 틀렸으면 **가까운 값으로 옮기는** enum 필드. 빠지면 finding 이 성립하지 않는다 */
+const REQUIRED_ENUMS: ReadonlyArray<[string, readonly string[]]> = [
+  ['type', FINDING_TYPES],
+  ['severity', SEVERITIES],
+  ['category', CATEGORIES],
+]
+
+/** 값이 문자열이 아니면 빼는 선택 필드 */
+const OPTIONAL_STRINGS = ['ruleSource', 'linterSource', 'suggestedPatch', 'comment'] as const
+
+/** 라인 번호를 담고 있을 수 있는 다른 이름들. 실측: `lineRange: "781-799"` */
+const LINE_ALIASES = ['lineRange', 'lines', 'line', 'lineNumbers', 'line_range'] as const
+
+export type RepairContext = {
+  /**
+   * 이 리뷰의 diff. 빠진 `snippet` 과 라인 번호를 여기서 되찾는다.
+   *
+   * diff 에서 읽은 값은 모델이 적은 값보다 **더 정확하다** — 모델은 라인 번호를
+   * 자주 어림한다.
+   */
+  files?: readonly FileDiff[]
+}
+
+const norm = (s: string): string[] =>
+  s
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter((w) => w !== '' && w !== 'and')
+
+/**
+ * enum 밖의 값을 가장 가까운 값으로 옮긴다. 못 찾으면 undefined.
+ *
+ * 실측된 어긋남은 **표기 차이**다: `"maintainability"`,
+ * `"maintainability/code quality"` → `maintainability and code quality`.
+ * 그래서 낱말 집합의 포함 관계로 찾는다 — 낱말이 하나도 겹치지 않으면 옮기지
+ * 않는다. 억지로 붙이면 분류가 조용히 틀어진다.
+ */
+function nearestEnum(value: string, allowed: readonly string[]): string | undefined {
+  const want = norm(value)
+  if (want.length === 0) return undefined
+  let best: { v: string; extra: number } | undefined
+  for (const a of allowed) {
+    const have = norm(a)
+    const covered = want.every((w) => have.includes(w)) || have.every((w) => want.includes(w))
+    if (!covered) continue
+    const extra = Math.abs(have.length - want.length)
+    if (best === undefined || extra < best.extra) best = { v: a, extra }
+  }
+  return best?.v
+}
+
+/** `"low"`·`"trivial"` 같은 한 낱말을 2×2 매트릭스의 축 값으로 옮긴다 */
+function effortWord(value: string): 'low' | 'high' | undefined {
+  const w = norm(value)[0]
+  if (w === undefined) return undefined
+  if (['low', 'trivial', 'small', 'minor', 'easy', 'quick', 'cheap'].includes(w)) return 'low'
+  if (['high', 'large', 'big', 'major', 'hard', 'expensive', 'medium'].includes(w)) return 'high'
+  return undefined
+}
+
+/** 정수로 읽을 수 있으면 읽는다. `"781"`·`781.0` 도 라인 번호다 */
+function asLine(v: unknown): number | undefined {
+  const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v.trim()) : Number.NaN
+  return Number.isFinite(n) && n >= 1 ? Math.round(n) : undefined
+}
+
+/** `"781-799"`·`"781"`·`781` 에서 시작·끝 라인을 읽는다. 하이픈은 en dash 도 받는다 */
+function asRange(v: unknown): { start: number; end: number } | undefined {
+  if (typeof v === 'number') {
+    const n = asLine(v)
+    return n === undefined ? undefined : { start: n, end: n }
+  }
+  if (typeof v !== 'string') return undefined
+  const m = /^\s*(\d+)\s*(?:[-–~]\s*(\d+))?\s*$/.exec(v)
+  if (m === null) return undefined
+  const start = asLine(m[1])
+  if (start === undefined) return undefined
+  return { start, end: asLine(m[2]) ?? start }
+}
+
+/** diff 에서 파일을 찾는다. 모델이 접두 경로를 빼먹는 일이 있어 꼬리도 맞춰 본다 */
+function fileOf(files: readonly FileDiff[], path: string): FileDiff | undefined {
+  return (
+    files.find((f) => f.path === path) ??
+    files.find((f) => f.path.endsWith(`/${path}`) || path.endsWith(`/${f.path}`))
+  )
+}
+
+/** 그 파일의 `start..end` 줄을 diff 에서 읽어 온다 */
+function snippetAt(
+  files: readonly FileDiff[],
+  path: string,
+  start: number,
+  end: number,
+): string | undefined {
+  const f = fileOf(files, path)
+  if (f === undefined) return undefined
+  const out: string[] = []
+  for (const h of f.hunks) {
+    for (const l of h.lines) {
+      const n = l.newLine ?? l.oldLine
+      if (n !== undefined && n >= start && n <= end) out.push(l.text)
+    }
+  }
+  const text = out.join('\n').trim()
+  return text === '' ? undefined : text
+}
+
+/** 그 스니펫이 diff 의 어느 줄인지 찾는다. 모델이 적은 라인 번호보다 믿을 만하다 */
+function locate(
+  files: readonly FileDiff[],
+  path: string,
+  snippet: string,
+): { start: number; end: number } | undefined {
+  const f = fileOf(files, path)
+  if (f === undefined) return undefined
+  const head = snippet
+    .split('\n')
+    .map((l) => l.trim())
+    .find((l) => l !== '')
+  if (head === undefined) return undefined
+  const height = snippet.split('\n').filter((l) => l.trim() !== '').length
+  for (const h of f.hunks) {
+    for (const l of h.lines) {
+      const n = l.newLine ?? l.oldLine
+      if (n === undefined) continue
+      const t = l.text.trim()
+      if (t === head || (head.length >= 8 && t.includes(head))) {
+        return { start: n, end: n + Math.max(0, height - 1) }
+      }
+    }
+  }
+  return undefined
+}
+
+/** 스니펫을 담은 파일이 **하나뿐**이면 그 파일이다. 둘 이상이면 고르지 않는다 */
+function fileFor(files: readonly FileDiff[], snippet: string): string | undefined {
+  const head = snippet
+    .split('\n')
+    .map((l) => l.trim())
+    .find((l) => l.trim().length >= 8)
+  if (head === undefined) return undefined
+  const hit = files.filter((f) => f.hunks.some((h) => h.lines.some((l) => l.text.includes(head))))
+  return hit.length === 1 ? hit[0]?.path : undefined
+}
+
+/**
+ * 모양만 어긋난 후보를 **고쳐서 살린다.**
+ *
+ * Devin 의 `-p` 모드에는 제약 디코딩이 없다 — 스키마는 프롬프트로 부탁하는 것일
+ * 뿐이라 모델이 비슷한 모양으로 흘러내린다. 실측 (2026-09-22, 실패 7건 중 3건이
+ * 이것 때문이었다):
+ *
+ * | 모델이 낸 것 | 스키마 | 건수 |
+ * |---|---|---|
+ * | `"lineRange": "781-799"` | `lineStart`·`lineEnd` | 5 |
+ * | `"effort": "low"` | `{effort, reward}` | 4 |
+ * | `snippet` 없음 | 필수 | 4 |
+ * | enum 밖의 `category` 표기 | 정해진 값 | 4 |
+ * | 스키마에 없는 필드 | 금지 | 10 |
+ *
+ * **고치는 것과 지어내는 것을 가른다.** 이름·표기·감싸는 모양은 고친다 — 무엇이
+ * 결함인지가 달라지지 않는다. `severity`·`confidence`·`failureScenario` 처럼
+ * 빠진 **판정**은 채우지 않는다: 지어낸 판정은 머지 게이트를 움직인다. 라인
+ * 번호와 스니펫은 diff 에 답이 있으므로 읽어 온다(추측이 아니다).
+ */
+export function repairCandidate(
+  item: unknown,
+  ctx: RepairContext = {},
+): { value: unknown; repaired: number } {
+  if (item === null || typeof item !== 'object' || Array.isArray(item)) {
+    return { value: item, repaired: 0 }
+  }
+  const o = { ...(item as Record<string, unknown>) }
+  let repaired = 0
+
+  // 1. 라인 번호 — 다른 이름으로 왔거나 문자열로 왔다.
+  let start = asLine(o.lineStart)
+  let end = asLine(o.lineEnd)
+  if (start === undefined || end === undefined) {
+    for (const k of LINE_ALIASES) {
+      const r = asRange(o[k])
+      if (r === undefined) continue
+      start ??= r.start
+      end ??= r.end
+      break
+    }
+    start ??= asLine(o.startLine)
+    end ??= asLine(o.endLine)
+  }
+
+  // 2. 파일·스니펫·라인은 서로를 채운다. diff 가 있으면 diff 가 정답이다.
+  const files = ctx.files
+  const snippet = typeof o.snippet === 'string' && o.snippet !== '' ? o.snippet : undefined
+  if (files !== undefined && files.length > 0) {
+    if (typeof o.file !== 'string' && snippet !== undefined) {
+      const f = fileFor(files, snippet)
+      if (f !== undefined) {
+        o.file = f
+        repaired += 1
+      }
+    }
+    if (typeof o.file === 'string') {
+      if ((start === undefined || end === undefined) && snippet !== undefined) {
+        const at = locate(files, o.file, snippet)
+        if (at !== undefined) {
+          start ??= at.start
+          end ??= at.end
+          repaired += 1
+        }
+      }
+      if (snippet === undefined && start !== undefined && end !== undefined) {
+        const s = snippetAt(files, o.file, start, end)
+        if (s !== undefined) {
+          o.snippet = s
+          repaired += 1
+        }
+      }
+    }
+  }
+  if (start !== undefined && o.lineStart !== start) {
+    o.lineStart = start
+    repaired += 1
+  }
+  if (end !== undefined && o.lineEnd !== end) {
+    o.lineEnd = Math.max(start ?? end, end)
+    repaired += 1
+  }
+
+  // 3. effort — 낱말 하나로 온다. 비용은 그 말에서 읽고, 이득은 severity 에서 옮긴다.
+  const fixedEffort = repairEffort(o.effort, o.severity)
+  if (fixedEffort !== undefined) {
+    o.effort = fixedEffort
+    repaired += 1
+  }
+
+  // 4. enum 표기 차이.
+  for (const [field, allowed] of REQUIRED_ENUMS) {
+    const v = o[field]
+    if (typeof v !== 'string' || allowed.includes(v)) continue
+    const near = nearestEnum(v, allowed)
+    if (near === undefined) continue
+    o[field] = near
+    repaired += 1
+  }
+  // 선택 enum 은 못 옮기면 **뺀다** — `reachability` 를 빼면 `unknown` 과 같고,
+  // severity 를 깎지 않는 쪽이라 안전하다 (ADR-0021).
+  for (const [field, allowed] of OPTIONAL_ENUMS) {
+    const v = o[field]
+    if (v === undefined) continue
+    if (typeof v === 'string' && allowed.includes(v)) continue
+    const near = typeof v === 'string' ? nearestEnum(v, allowed) : undefined
+    if (near !== undefined) o[field] = near
+    else delete o[field]
+    repaired += 1
+  }
+  for (const field of OPTIONAL_STRINGS) {
+    if (o[field] === undefined || typeof o[field] === 'string') continue
+    delete o[field]
+    repaired += 1
+  }
+  if (o.estimatedReviewMinutes !== undefined && typeof o.estimatedReviewMinutes !== 'number') {
+    delete o.estimatedReviewMinutes
+    repaired += 1
+  }
+
+  // 5. 스키마에 없는 필드는 버린다. `additionalProperties: false` 라 하나만 있어도
+  //    후보 전체가 버려지는데, 남는 정보가 아니라 이름만 다른 중복인 경우가 많다.
+  for (const k of Object.keys(o)) {
+    if (KNOWN_FIELDS.has(k)) continue
+    delete o[k]
+    repaired += 1
+  }
+  return { value: o, repaired }
+}
+
+/**
+ * `effort` 를 2×2 매트릭스로 되돌린다. 이미 맞으면 undefined.
+ *
+ * `reward` 를 **severity 에서 옮기는** 것은 지어내는 것이 아니다: 모델이 이미
+ * "이것은 major 다"라고 판정했고, 고쳐서 얻는 이득은 그 판정에 실려 있다.
+ * critical·major 는 고칠 값이 크고(high), 나머지는 작다(low).
+ */
+function repairEffort(value: unknown, severity: unknown): Effort | undefined {
+  const rewardFrom = (s: unknown): 'low' | 'high' =>
+    s === 'critical' || s === 'major' ? 'high' : 'low'
+
+  if (typeof value === 'string') {
+    const effort = effortWord(value)
+    return effort === undefined ? undefined : { effort, reward: rewardFrom(severity) }
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const o = value as Record<string, unknown>
+  const effort = typeof o.effort === 'string' ? effortWord(o.effort) : undefined
+  const reward = typeof o.reward === 'string' ? effortWord(o.reward) : undefined
+  if (effort === undefined) return undefined
+  if (effort === o.effort && reward !== undefined && reward === o.reward) return undefined
+  return { effort, reward: reward ?? rewardFrom(severity) }
+}
+
 /**
  * `result.structured_output` 을 검증해 후보와 거부 목록으로 나눈다.
  *
  * finding **하나가** 스키마를 어겨도 나머지는 살린다. 전부 버리면 리뷰 한 번이
  * 통째로 날아가고, 전부 통과시키면 `failureScenario` 게이트가 무의미해진다.
+ *
+ * `ctx.files` 를 주면 빠진 `snippet`·라인 번호를 diff 에서 되찾는다
+ * (`repairCandidate`).
  */
-export function parseReviewOutput(raw: unknown): ParsedOutput {
-  if (validate(raw)) return { candidates: raw.findings, rejected: [], clamped: 0 }
+export function parseReviewOutput(raw: unknown, ctx: RepairContext = {}): ParsedOutput {
+  if (validate(raw)) return { candidates: raw.findings, rejected: [], clamped: 0, repaired: 0 }
 
+  const list = findingsOf(raw)
   // 최상위 구조가 깨졌으면 살릴 게 없다.
-  const top = raw as { findings?: unknown } | null
-  if (typeof top !== 'object' || top === null || !Array.isArray(top.findings)) {
+  if (list === undefined) {
     return {
       candidates: [],
       rejected: [{ reason: ajv.errorsText(validate.errors, { separator: '; ' }), raw }],
       clamped: 0,
+      repaired: 0,
     }
   }
 
@@ -229,12 +549,15 @@ export function parseReviewOutput(raw: unknown): ParsedOutput {
   const candidates: CandidateFinding[] = []
   const rejected: RejectedCandidate[] = []
   let clamped = 0
-  for (const item of top.findings) {
-    // 길이만 넘긴 것은 잘라서 살린다 — 판정이 아니라 다듬기다.
-    const fixed = clampToSchema(item)
+  let repaired = 0
+  for (const item of list) {
+    // 모양이 어긋난 것은 고치고, 길이만 넘긴 것은 잘라서 살린다 — 판정이 아니라 다듬기다.
+    const shaped = repairCandidate(item, ctx)
+    const fixed = clampToSchema(shaped.value)
     if (validate({ findings: [fixed.value] })) {
       candidates.push(fixed.value as CandidateFinding)
       clamped += fixed.clamped
+      repaired += shaped.repaired
     } else {
       rejected.push({
         reason: ajv.errorsText(validate.errors, { separator: '; ' }),
@@ -242,7 +565,21 @@ export function parseReviewOutput(raw: unknown): ParsedOutput {
       })
     }
   }
-  return { candidates, rejected, clamped }
+  return { candidates, rejected, clamped, repaired }
+}
+
+/**
+ * 후보 배열을 꺼낸다. `{findings: [...]}` 가 정본이지만 배열 하나만 내거나
+ * finding 하나를 그대로 내는 경우도 받아 준다 — 감싸는 모양이 틀린 것으로 리뷰
+ * 전체를 버릴 이유가 없다.
+ */
+function findingsOf(raw: unknown): unknown[] | undefined {
+  if (Array.isArray(raw)) return raw
+  if (typeof raw !== 'object' || raw === null) return undefined
+  const f = (raw as { findings?: unknown }).findings
+  if (Array.isArray(f)) return f
+  if (typeof f === 'object' && f !== null) return [f]
+  return undefined
 }
 
 export type FindingContext = {

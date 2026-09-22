@@ -385,6 +385,8 @@ export type ProgressEvent =
       rejected: number
       /** 글자 수 상한에 맞춰 자른 필드 수. 조용히 자르지 않는다 */
       clamped?: number
+      /** 모양을 고쳐서 살린 필드 수. 조용히 고치지 않는다 */
+      repaired?: number
     }
   | { kind: 'masked'; line: string }
   | { kind: 'skipped'; reason: string }
@@ -979,6 +981,9 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
               // **스키마를 넘긴다.** 다른 두 경로는 런타임이 스키마를 강제하지만
               // Devin 은 프롬프트로만 안다 — 빠뜨리면 모델이 형식을 지어낸다.
               jsonSchema,
+              // 답 없이 끝나면 그 말을 가벼운 모델로 옮겨 건진다. 세션을 통째로
+              // 다시 돌리는 것보다 20분 가까이 싸다.
+              ...(choice.lightModel !== undefined ? { salvageModel: choice.lightModel } : {}),
               ...(choice.timeoutMs !== undefined ? { timeoutMs: choice.timeoutMs } : {}),
               ...(choice.executable !== undefined ? { executable: choice.executable } : {}),
             })
@@ -1287,7 +1292,8 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
       typeof structured === 'object'
         ? { findings: (structured as { findings?: unknown }).findings }
         : structured
-    const parsed = parseReviewOutput(reviewPart)
+    // diff 를 같이 넘긴다 — 빠진 스니펫·라인 번호를 여기서 되찾는다.
+    const parsed = parseReviewOutput(reviewPart, { files })
     schemaRejected += parsed.rejected.length
     if (parsed.rejected.length > 0) {
       // 버리지 않고 기록한다 — 스키마 위반율이 프롬프트 품질의 지표다 (ADR-0009).
@@ -1338,6 +1344,7 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
       findings: fresh.length,
       rejected: parsed.rejected.length,
       ...(parsed.clamped > 0 ? { clamped: parsed.clamped } : {}),
+      ...(parsed.repaired > 0 ? { repaired: parsed.repaired } : {}),
     })
 
     // **파이프라이닝**: 이 차원이 끝나는 즉시 검증을 건다. 다른 차원이 아직

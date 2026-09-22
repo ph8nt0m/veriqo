@@ -31,6 +31,8 @@ export function runModel(
       cwd: opts.cwd,
       model: provider.model,
       ...(opts.jsonSchema !== undefined ? { jsonSchema: opts.jsonSchema } : {}),
+      // 답 없이 끝나면 그 말을 옮겨 건진다 — 같은 모델이면 옮기기만 시키는 값이다.
+      ...(provider.lightModel !== undefined ? { salvageModel: provider.lightModel } : {}),
       ...(provider.timeoutMs !== undefined ? { timeoutMs: provider.timeoutMs } : {}),
     })
   }
