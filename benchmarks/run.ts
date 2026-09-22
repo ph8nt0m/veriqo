@@ -6,6 +6,7 @@ import {
   ENGINE_VERSION,
   type Finding,
   git,
+  providerFromEnv,
   REVIEW_EFFORT,
   REVIEW_MODEL,
   runReview,
@@ -105,6 +106,16 @@ async function runCase(c: SeedCase, executable?: string): Promise<CaseResult> {
         config,
         dimensions: [c.dimension],
         verify: VERIFY_ON,
+        /**
+         * **프로덕션과 같은 프로바이더로 돈다.**
+         *
+         * 예전에는 프로바이더를 주지 않아 언제나 `claude`(Opus) 로 돌았다. 그런데
+         * 실제 리뷰는 Devin SWE-2 가 한다 — 다른 모델을 재면 기준선이 프로덕션의
+         * 품질을 말해 주지 않고, 52 케이스를 Opus 로 돌리는 값도 크다.
+         *
+         * `executable` 을 준 테스트는 그대로 `claude` 경로다 (가짜 CLI 통로).
+         */
+        ...(executable === undefined ? { provider: providerFromEnv(process.env) } : {}),
         ...(executable !== undefined ? { executable } : {}),
       })
       const score = scoreCase(r.findings, c.expect)

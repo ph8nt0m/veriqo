@@ -46,7 +46,12 @@ export type CandidateFinding = {
   summary: string
   /** 필수. 이걸 못 쓰면 finding 자체가 생성되지 않는다 */
   failureScenario: string
-  agentPrompt: string
+  /**
+   * Autofix 가 읽는 기계 판독 지시문 (ADR-0018 Part 1). **선택이다.**
+   *
+   * 없으면 Autofix 가 그 finding 을 건너뛰고 그렇게 보고한다 — 조용히 깨지지 않는다.
+   */
+  agentPrompt?: string
   suggestedPatch?: string
   comment?: string
   estimatedReviewMinutes?: number
@@ -88,7 +93,6 @@ export const REVIEW_OUTPUT_SCHEMA = {
           'shortSummary',
           'summary',
           'failureScenario',
-          'agentPrompt',
         ],
         properties: {
           file: { type: 'string', description: '리포 루트 기준 상대 경로' },
@@ -124,7 +128,9 @@ export const REVIEW_OUTPUT_SCHEMA = {
           agentPrompt: {
             type: 'string',
             minLength: 1,
-            description: '수정을 수행할 에이전트에게 주는 지시문',
+            description:
+              '**생략해도 된다.** Autofix(체크박스)를 누른 PR 에서만 쓰이고, 실측으로 누른 적이 0회다. ' +
+              '쓸 말이 바로 떠오를 때만 한 줄 적고, 아니면 이 필드를 빼라.',
           },
           suggestedPatch: { type: 'string', description: '통합 diff. 확실할 때만' },
           comment: { type: 'string' },
@@ -626,7 +632,8 @@ export function toFinding(c: CandidateFinding, ctx: FindingContext): Finding {
     shortSummary: c.shortSummary,
     summary: c.summary,
     failureScenario: c.failureScenario,
-    agentPrompt: c.agentPrompt,
+    // 없으면 빈 문자열이다. 렌더는 빈 값이면 블록을 싣지 않고, Autofix 는 건너뛴다.
+    agentPrompt: c.agentPrompt ?? '',
     provenance,
   }
   if (c.suggestedPatch !== undefined) out.suggestedPatch = c.suggestedPatch

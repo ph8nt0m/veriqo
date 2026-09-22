@@ -41,7 +41,31 @@ describe('구조화 출력 스키마', () => {
     const required = REVIEW_OUTPUT_SCHEMA.properties.findings.items.required
     expect(required).toContain('failureScenario')
     expect(required).toContain('snippet')
-    expect(required).toContain('agentPrompt')
+  })
+
+  /**
+   * `agentPrompt` 는 **선택이다.**
+   *
+   * Autofix 가 읽는 지시문인데(ADR-0018 Part 1), Autofix 는 사람이 워크스루의
+   * 체크박스를 눌러야 돈다. 실측으로 finding 989개가 쌓이는 동안 누른 적이 **0회**이고
+   * (`accepted_ai_fix` 0건, 프로덕션 로그에 흔적 0건), 그 사이 finding 마다 지시문을
+   * 쓰느라 출력이 늘었다 — 출력 토큰이 곧 리뷰 시간이다 (약 37 tok/s).
+   *
+   * 없으면 Autofix 가 그 finding 을 건너뛰고 그렇게 보고한다 (`noopReport`) — 조용히
+   * 깨지지 않는다. 쓰는 사람이 생기면 그때 되돌리면 된다.
+   */
+  it('agentPrompt 는 필수가 아니다 — 쓰지 않는 기능의 값을 리뷰마다 내지 않는다', () => {
+    const required = REVIEW_OUTPUT_SCHEMA.properties.findings.items.required
+    expect(required).not.toContain('agentPrompt')
+    const bad = candidate()
+    delete (bad as { agentPrompt?: string }).agentPrompt
+    const parsed = parseReviewOutput({ findings: [bad] })
+    expect(parsed.candidates).toHaveLength(1)
+    // 빈 문자열로 승격된다. 렌더는 빈 값이면 블록을 싣지 않는다.
+    expect(
+      toFinding(parsed.candidates[0] as CandidateFinding, { patchId: 'p', dimension: 'd' })
+        .agentPrompt,
+    ).toBe('')
   })
 
   it('추가 필드를 금지한다', () => {
