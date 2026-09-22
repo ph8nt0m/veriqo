@@ -94,14 +94,27 @@ export const DEFAULT_MAX_PER_CYCLE = 5
  * `claude` 는 3 이다. **돈과 기계** 때문이다 — 리뷰 하나가 10분에 $10 쯤이고 각
  * 리뷰가 내부적으로 `claude` 를 여러 개 띄운다.
  *
- * Devin 은 6 이다. 무료라 돈이 아니라 **계정의 세션 자리**가 한도인데, 그것은
+ * Devin 은 8 이다. 무료라 돈이 아니라 **계정의 세션 자리**가 한도인데, 그것은
  * `DEVIN_SLOTS` 가 따로 묶는다. PR 을 더 들여도 세션 자리는 먼저 줄 선 PR 이 먼저
  * 받으므로(`withQueuePriority`) 앞 PR 이 늦어지지 않고, 뒤 PR 은 그동안 작업 트리
  * 준비·정적분석처럼 모델이 필요 없는 일을 먼저 끝내 둔다.
+ *
+ * ## 6 → 8 인 근거 (실측, 2026-09-22 21:50~22:14 · 30초 간격 표본 49개)
+ *
+ * - PR 자리가 6/6 으로 찬 시간: **53%**
+ * - 그중 **Devin 자리는 남아 있던 시간: 37%** — PR 상한만 막고 모델은 놀았다
+ * - Devin 대기열: 평균 0.0 · 최대 1 — 세션 자리는 병목이 아니었다
+ * - 리뷰 한 건이 쓰는 Devin 세션: **1.18개** → 8자리는 PR 6.8건을 감당한다
+ *
+ * 그 24분 동안 1분 넘게 기다린 15건의 중앙값이 14.5분·최대 27.1분이었고, 전부
+ * **PR 자리** 때문이었다 (앞 리뷰 대기는 3건뿐).
+ *
+ * **요청량은 늘지 않는다.** 모델을 부르는 수는 `DEVIN_SLOTS`(8)가 그대로 막는다.
+ * 늘어나는 것은 모델을 기다리는 동안 준비를 마쳐 두는 PR 수뿐이다.
  */
 export function defaultConcurrentReviews(env: Record<string, string | undefined>): number {
   try {
-    return providerFromEnv(env).kind === 'devin' ? 6 : 3
+    return providerFromEnv(env).kind === 'devin' ? 8 : 3
   } catch {
     // 설정이 깨졌으면 리뷰가 어차피 실패한다. 상한은 보수적인 쪽으로 둔다.
     return 3

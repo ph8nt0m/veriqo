@@ -218,10 +218,15 @@ describe('동시에 리뷰할 PR 수', () => {
     expect(defaultConcurrentReviews({})).toBe(3)
   })
 
-  it('Devin 은 6 이다 — 세션 자리는 따로 묶이고 먼저 온 PR 이 먼저 받는다', () => {
+  /**
+   * 6 일 때 실측 (2026-09-22, 표본 49개): PR 자리가 찬 시간이 53% 였고 그중 37% 는
+   * **Devin 자리가 남아 있었다** — PR 상한만 막고 모델은 놀았다. 리뷰 한 건이 쓰는
+   * 세션은 1.18개라 8자리는 PR 6.8건을 감당한다.
+   */
+  it('Devin 은 8 이다 — 세션 자리는 따로 묶이고 먼저 온 PR 이 먼저 받는다', () => {
     expect(
       defaultConcurrentReviews({ VERIQO_PROVIDER: 'devin', VERIQO_DEVIN_MODEL: 'swe-2-max' }),
-    ).toBe(6)
+    ).toBe(8)
   })
 
   it('설정이 깨졌으면 보수적인 쪽이다', () => {
