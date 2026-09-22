@@ -722,10 +722,22 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
               else pendingRounds.set(key, n)
             }
 
-            // 기다리면 **왜 기다리는지 남긴다.** 이것이 없어서 대기 병목을 DB 추론으로
-            // 찾아야 했다 (2026-09-22). 기다리지 않을 때는 아무것도 찍지 않는다.
-            if (isLocked(lockKey)) io.stderr(`${key} 앞 리뷰가 끝나기를 기다린다`)
-            else if (pool.inFlight >= pool.limit) {
+            /**
+             * 기다리면 **왜 기다리는지 남긴다.** 이것이 없어서 대기 병목을 DB 추론으로
+             * 찾아야 했다 (2026-09-22). 기다리지 않을 때는 아무것도 찍지 않는다.
+             *
+             * **두 대기를 구별해서 적는다.** 처방이 정반대다: 자리 대기는 용량을
+             * 늘려야 하고, 앞 리뷰 대기는 아무것도 하지 않아도 된다(같은 PR 을 동시에
+             * 두 개 리뷰할 수는 없다). 실측으로 `acme-chat#124` 의 25.4분이 앞
+             * 리뷰 대기였는데 끝 줄이 `자리를 받았다` 여서 내가 자리 부족으로 오진했다.
+             */
+            const waitKind = isLocked(lockKey)
+              ? '앞 리뷰'
+              : pool.inFlight >= pool.limit
+                ? '자리'
+                : undefined
+            if (waitKind === '앞 리뷰') io.stderr(`${key} 앞 리뷰가 끝나기를 기다린다`)
+            else if (waitKind === '자리') {
               io.stderr(
                 `${key} 리뷰 자리를 기다린다 (${pool.inFlight}/${pool.limit} · 줄 ${pool.queued})`,
               )
@@ -743,7 +755,9 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
                   if (limitedUntil !== undefined) return
                   const waited = Date.now() - queuedAt
                   if (waited >= WAIT_LOG_MS) {
-                    io.stderr(`${key} ${(waited / 60000).toFixed(1)}분 기다린 뒤 자리를 받았다`)
+                    // 무엇을 기다렸는지 함께 적는다 — 이 줄만 보고 판단하는 일이 많다.
+                    const why = waitKind === undefined ? '' : `${waitKind} 대기로 `
+                    io.stderr(`${key} ${why}${(waited / 60000).toFixed(1)}분 기다린 뒤 시작한다`)
                   }
                   await reviewOne(pr)
                 }, queuedAt),

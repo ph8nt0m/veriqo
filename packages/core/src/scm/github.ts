@@ -91,6 +91,54 @@ export const VERIQO_CHECK_CONTEXT = 'veriqo/review'
 /** `gh pr checks` 의 state 중 실패로 보는 것 */
 const FAILED_STATES = new Set(['failure', 'error', 'timed_out', 'cancelled', 'action_required'])
 
+/** `gh` 호출을 몇 번까지 부르나 (첫 시도 포함) */
+export const GH_RETRIES = 3
+/** 재시도 간격의 시작. 3배씩 늘린다 — 1초 · 3초 */
+export const GH_RETRY_BASE_MS = 1000
+
+/**
+ * 이 실패는 **다시 부르면 될 수도 있나.**
+ *
+ * 네트워크와 서버 5xx 만 그렇다. 4xx·인증·없는 리소스는 다시 불러도 같은 답이고,
+ * 재시도는 지연만 늘린다. `gh` 는 오류를 stderr 문자열로만 주므로 문자열을 본다 —
+ * 실측된 문구를 그대로 적어 두고, 모르는 문구는 **재시도하지 않는다** (모르는 것을
+ * 일시적이라고 가정하면 영구 실패를 세 번씩 두드린다).
+ */
+export function isTransient(e: unknown): boolean {
+  const text = `${(e as { stderr?: string }).stderr ?? ''} ${(e as { message?: string }).message ?? ''}`
+  /**
+   * 4xx 는 다시 불러도 같다. 단 429(한도)는 기다리면 풀린다.
+   *
+   * **`HTTP` 라는 말이 붙은 숫자만 상태 코드로 읽는다.** 맨 숫자를 찾으면 주소의
+   * 포트를 상태 코드로 오인한다 — `dial tcp 20.200.245.245:443: i/o timeout` 의
+   * `443` 이 그것이고, 그러면 가장 흔한 네트워크 오류가 "영구 실패"로 분류돼
+   * 재시도가 통째로 죽는다 (테스트가 이것을 잡았다).
+   */
+  const status = /HTTP\s*(4\d\d)/.exec(text)?.[1]
+  if (status !== undefined && status !== '429') return false
+  return [
+    'i/o timeout',
+    'TLS handshake timeout',
+    'fetch failed',
+    'EAI_AGAIN',
+    'ECONNRESET',
+    'ETIMEDOUT',
+    'ENOTFOUND',
+    'socket hang up',
+    'connection reset',
+    'server error',
+    'Bad gateway',
+    'bad gateway',
+    'Service Unavailable',
+    'rate limit',
+    '429',
+    '500',
+    '502',
+    '503',
+    '504',
+  ].some((m) => text.includes(m))
+}
+
 /** 체크 로그 하나에서 남길 글자 수. 실패 여러 개면 프롬프트가 금방 넘친다 */
 const CHECK_LOG_BUDGET = 8000
 
@@ -103,7 +151,39 @@ export class GithubAdapter implements ScmAdapter {
     return this.opts.executable ?? 'gh'
   }
 
+  /**
+   * `gh` 를 한 번 부른다. **일시적 실패는 다시 부른다.**
+   *
+   * 실측 (2026-09-23 03시대): GitHub 로 가는 호출이 30분 사이에 7번 죽었다
+   * (`i/o timeout` · `TLS handshake timeout` · `fetch failed`). 그중 두 번은
+   * **리뷰 전체를 실패로 만들었다** — acme-handbook#277 은 5분을 돌아
+   * `description violated` 까지 판정해 놓고 워크스루 코멘트를 올리다 죽어서 그
+   * 판정이 통째로 사라졌다 (DB 에 리뷰 행조차 남지 않았다).
+   *
+   * 큰 PR 은 25분을 돈다. 그 끝에서 코멘트 POST 하나가 실패하면 25분이 사라진다.
+   *
+   * **네트워크와 5xx 만 다시 부른다.** 4xx 는 다시 불러도 같다 — 권한이 없거나
+   * 없는 리소스이고, 재시도는 지연만 늘린다.
+   */
   private async run(args: readonly string[]): Promise<string> {
+    let last: unknown
+    for (let attempt = 1; attempt <= GH_RETRIES; attempt += 1) {
+      try {
+        return await this.once(args)
+      } catch (e) {
+        last = e
+        if (attempt === GH_RETRIES || !isTransient(e)) break
+        const waitMs = GH_RETRY_BASE_MS * 3 ** (attempt - 1)
+        this.opts.onLog?.(
+          `gh ${args[0] ?? ''} 일시적 실패 — ${waitMs / 1000}초 뒤 다시 부른다 (${attempt}/${GH_RETRIES})`,
+        )
+        await new Promise((r) => setTimeout(r, waitMs))
+      }
+    }
+    throw last
+  }
+
+  private async once(args: readonly string[]): Promise<string> {
     try {
       const token = await this.opts.appToken?.()
       const { stdout } = await exec(this.gh, [...args], {
