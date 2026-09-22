@@ -268,7 +268,12 @@ export {
   type UsageScan,
 } from './review/linked-usage.js'
 export { mapPool, Semaphore } from './review/pool.js'
-export { queuePriority, withQueuePriority } from './review/priority.js'
+export {
+  MAX_SIZE_PENALTY_MS,
+  queuePriority,
+  sizePenaltyMs,
+  withQueuePriority,
+} from './review/priority.js'
 export {
   type RenderOptions,
   renderJson,

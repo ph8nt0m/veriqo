@@ -66,6 +66,7 @@ import { languageInstruction } from './language.js'
 import { renderLinkInfo, resolveLinkedRepos } from './linked.js'
 import { changedSymbols, renderUsages, scanUsages, type UsageScan } from './linked-usage.js'
 import { Semaphore } from './pool.js'
+import { queuePriority, sizePenaltyMs, withQueuePriority } from './priority.js'
 import { parseReviewOutput, REVIEW_OUTPUT_SCHEMA, toFinding } from './schema.js'
 import {
   assembleSummaryPrompt,
@@ -783,6 +784,15 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
   }
   const sysPrompt = systemPrompt(req.config)
 
+  /**
+   * 이 리뷰의 **자리 줄 순서**. 호출자가 심어 둔 도착 시각에 크기 벌점을 더한다.
+   *
+   * 자리가 도착 순서로만 나가면 1파일짜리 CI 변경이 49파일 릴리스 PR 뒤에서 기다린다 —
+   * 실측으로 대기의 꼬리(최대 43분)가 전체 시간의 대부분이었다. 벌점은 상한이 있어
+   * (`MAX_SIZE_PENALTY_MS`) 큰 PR 이 굶지 않는다.
+   */
+  const queueOrder = queuePriority() + sizePenaltyMs(files)
+
   // dryRun 은 DB 를 건드리지 않는다 — 프롬프트만 보여주는 모드다.
   if (req.dryRun === true) {
     return {
@@ -940,149 +950,151 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
     onTool?: (name: string) => void,
     /** 쉬운 일이다 — Devin 이면 `lightModel` 로 돈다 */
     light = false,
-  ): Promise<ResultEvent> => {
-    // 프리픽스가 비결정론적이면 호출마다 캐시가 깨진다. 호출 전에 막는다.
-    // **auditable 만 본다** — 프리픽스 전체를 보면 리뷰 대상 코드의 UUID·/tmp
-    // 경로에 걸려 흔한 코드를 리뷰할 수 없게 된다.
-    const issues = auditPrefix(prompt.auditable)
-    if (issues.length > 0) {
-      const detail = issues.map((i) => `${i.pattern} — ${i.sample}`).join('; ')
-      throw new ReviewError(`프롬프트 프리픽스에 비결정론적 내용이 있다: ${detail}`)
-    }
-
-    /**
-     * 프로바이더를 고른다.
-     *
-     * 두 경로가 **같은 이벤트 모양**을 내므로 아래 순회는 달라지지 않는다.
-     * 다른 것은 툴 샌드박스를 누가 맡느냐다 — `claude` 는 런타임이, OpenRouter
-     * 는 우리 `tools.ts` 가 맡는다.
-     */
-    if (controller.signal.aborted) throw cancelledError(label)
-    const choice = req.provider ?? { kind: 'claude' as const }
-    const handle: { events: AsyncIterableIterator<ProviderEvent> } =
-      choice.kind === 'devin'
-        ? runDevin(prompt.full, {
-            cwd: req.cwd,
-            model: light ? (choice.lightModel ?? choice.model) : choice.model,
-            // **스키마를 넘긴다.** 다른 두 경로는 런타임이 스키마를 강제하지만
-            // Devin 은 프롬프트로만 안다 — 빠뜨리면 모델이 형식을 지어낸다.
-            jsonSchema,
-            ...(choice.timeoutMs !== undefined ? { timeoutMs: choice.timeoutMs } : {}),
-            ...(choice.executable !== undefined ? { executable: choice.executable } : {}),
-          })
-        : choice.kind === 'openrouter'
-          ? runOpenRouter(prompt.full, {
-              cwd: req.cwd,
-              apiKey: choice.apiKey,
-              model: choice.model,
-              jsonSchema,
-              ...(choice.baseUrl !== undefined ? { baseUrl: choice.baseUrl } : {}),
-              ...(choice.maxTurns !== undefined ? { maxTurns: choice.maxTurns } : {}),
-              title: 'Veriqo',
-            })
-          : runClaude(prompt.full, {
-              cwd: req.cwd,
-              ...REVIEW_TOOL_POLICY,
-              jsonSchema,
-              // effort 로 차원이나 모델을 낮추지 않는다 (ADR-0014).
-              model: req.model ?? REVIEW_MODEL,
-              effort: req.effort ?? REVIEW_EFFORT,
-              ...(req.executable !== undefined ? { executable: req.executable } : {}),
-            })
-
-    let result: ResultEvent | undefined
-    /**
-     * 마지막으로 본 한도 상태.
-     *
-     * CLI 는 한도에 걸리면 **`exit 1` 에 stderr 도 없이** 죽는다. 그러면
-     * 우리 쪽에 단서가 없어서 일반 오류로 기록되고, 게이트가 켜진 지금은
-     * PR 이 "리뷰 실패"로 막힌다 — 작성자가 고칠 수 없는 이유로.
-     *
-     * 그래서 죽기 **전에** 흘러온 한도 정보를 들고 있는다.
-     */
-    let rateLimit: Extract<ProviderEvent, { type: 'rate_limit' }> | undefined
-    // 취소되면 세션을 끊는다 — 프로바이더마다 `cancel` 이 SIGINT 로 끊는다.
-    const onAbort = (): void => {
-      void (handle as { cancel?: () => Promise<void> }).cancel?.()
-    }
-    controller.signal.addEventListener('abort', onAbort, { once: true })
-    try {
-      for await (const ev of handle.events) {
-        if (ev.type === 'tool_use') onTool?.(ev.name)
-        if (ev.type === 'rate_limit') {
-          rateLimit = ev
-          req.onProgress?.({
-            kind: 'rate_limit',
-            status: ev.status,
-            ...(ev.utilization !== undefined ? { utilization: ev.utilization } : {}),
-            ...(ev.resetsAt !== undefined ? { resetsAt: ev.resetsAt } : {}),
-            ...(ev.window !== undefined ? { window: ev.window } : {}),
-          })
-        }
-        // API 재시도가 한도 때문이면 그것도 신호다.
-        if (ev.type === 'retry' && ev.category === 'rate_limit' && rateLimit === undefined) {
-          rateLimit = { type: 'rate_limit', status: 'retry' }
-        }
-        if (ev.type === 'result') result = ev
+  ): Promise<ResultEvent> =>
+    // 이 리뷰의 모든 세션이 같은 줄 순서로 자리를 받는다 (크기 벌점 포함).
+    await withQueuePriority(queueOrder, async () => {
+      // 프리픽스가 비결정론적이면 호출마다 캐시가 깨진다. 호출 전에 막는다.
+      // **auditable 만 본다** — 프리픽스 전체를 보면 리뷰 대상 코드의 UUID·/tmp
+      // 경로에 걸려 흔한 코드를 리뷰할 수 없게 된다.
+      const issues = auditPrefix(prompt.auditable)
+      if (issues.length > 0) {
+        const detail = issues.map((i) => `${i.pattern} — ${i.sample}`).join('; ')
+        throw new ReviewError(`프롬프트 프리픽스에 비결정론적 내용이 있다: ${detail}`)
       }
-    } catch (e) {
+
+      /**
+       * 프로바이더를 고른다.
+       *
+       * 두 경로가 **같은 이벤트 모양**을 내므로 아래 순회는 달라지지 않는다.
+       * 다른 것은 툴 샌드박스를 누가 맡느냐다 — `claude` 는 런타임이, OpenRouter
+       * 는 우리 `tools.ts` 가 맡는다.
+       */
       if (controller.signal.aborted) throw cancelledError(label)
-      // **한도를 일반 오류로 기록하지 않는다.** 기다리면 풀리는 것과
-      // 사람이 고쳐야 하는 것은 다르게 다뤄야 한다.
-      if (rateLimit !== undefined && isRateLimitBlocking(rateLimit.status)) {
-        throw rateLimitError(label, rateLimit)
+      const choice = req.provider ?? { kind: 'claude' as const }
+      const handle: { events: AsyncIterableIterator<ProviderEvent> } =
+        choice.kind === 'devin'
+          ? runDevin(prompt.full, {
+              cwd: req.cwd,
+              model: light ? (choice.lightModel ?? choice.model) : choice.model,
+              // **스키마를 넘긴다.** 다른 두 경로는 런타임이 스키마를 강제하지만
+              // Devin 은 프롬프트로만 안다 — 빠뜨리면 모델이 형식을 지어낸다.
+              jsonSchema,
+              ...(choice.timeoutMs !== undefined ? { timeoutMs: choice.timeoutMs } : {}),
+              ...(choice.executable !== undefined ? { executable: choice.executable } : {}),
+            })
+          : choice.kind === 'openrouter'
+            ? runOpenRouter(prompt.full, {
+                cwd: req.cwd,
+                apiKey: choice.apiKey,
+                model: choice.model,
+                jsonSchema,
+                ...(choice.baseUrl !== undefined ? { baseUrl: choice.baseUrl } : {}),
+                ...(choice.maxTurns !== undefined ? { maxTurns: choice.maxTurns } : {}),
+                title: 'Veriqo',
+              })
+            : runClaude(prompt.full, {
+                cwd: req.cwd,
+                ...REVIEW_TOOL_POLICY,
+                jsonSchema,
+                // effort 로 차원이나 모델을 낮추지 않는다 (ADR-0014).
+                model: req.model ?? REVIEW_MODEL,
+                effort: req.effort ?? REVIEW_EFFORT,
+                ...(req.executable !== undefined ? { executable: req.executable } : {}),
+              })
+
+      let result: ResultEvent | undefined
+      /**
+       * 마지막으로 본 한도 상태.
+       *
+       * CLI 는 한도에 걸리면 **`exit 1` 에 stderr 도 없이** 죽는다. 그러면
+       * 우리 쪽에 단서가 없어서 일반 오류로 기록되고, 게이트가 켜진 지금은
+       * PR 이 "리뷰 실패"로 막힌다 — 작성자가 고칠 수 없는 이유로.
+       *
+       * 그래서 죽기 **전에** 흘러온 한도 정보를 들고 있는다.
+       */
+      let rateLimit: Extract<ProviderEvent, { type: 'rate_limit' }> | undefined
+      // 취소되면 세션을 끊는다 — 프로바이더마다 `cancel` 이 SIGINT 로 끊는다.
+      const onAbort = (): void => {
+        void (handle as { cancel?: () => Promise<void> }).cancel?.()
       }
-      throw e
-    } finally {
-      controller.signal.removeEventListener('abort', onAbort)
-    }
-    if (controller.signal.aborted) throw cancelledError(label)
-    if (result === undefined) {
-      if (rateLimit !== undefined && isRateLimitBlocking(rateLimit.status)) {
-        throw rateLimitError(label, rateLimit)
+      controller.signal.addEventListener('abort', onAbort, { once: true })
+      try {
+        for await (const ev of handle.events) {
+          if (ev.type === 'tool_use') onTool?.(ev.name)
+          if (ev.type === 'rate_limit') {
+            rateLimit = ev
+            req.onProgress?.({
+              kind: 'rate_limit',
+              status: ev.status,
+              ...(ev.utilization !== undefined ? { utilization: ev.utilization } : {}),
+              ...(ev.resetsAt !== undefined ? { resetsAt: ev.resetsAt } : {}),
+              ...(ev.window !== undefined ? { window: ev.window } : {}),
+            })
+          }
+          // API 재시도가 한도 때문이면 그것도 신호다.
+          if (ev.type === 'retry' && ev.category === 'rate_limit' && rateLimit === undefined) {
+            rateLimit = { type: 'rate_limit', status: 'retry' }
+          }
+          if (ev.type === 'result') result = ev
+        }
+      } catch (e) {
+        if (controller.signal.aborted) throw cancelledError(label)
+        // **한도를 일반 오류로 기록하지 않는다.** 기다리면 풀리는 것과
+        // 사람이 고쳐야 하는 것은 다르게 다뤄야 한다.
+        if (rateLimit !== undefined && isRateLimitBlocking(rateLimit.status)) {
+          throw rateLimitError(label, rateLimit)
+        }
+        throw e
+      } finally {
+        controller.signal.removeEventListener('abort', onAbort)
       }
-      throw new ReviewError(`${label}: result 이벤트 없이 끝났다`)
-    }
+      if (controller.signal.aborted) throw cancelledError(label)
+      if (result === undefined) {
+        if (rateLimit !== undefined && isRateLimitBlocking(rateLimit.status)) {
+          throw rateLimitError(label, rateLimit)
+        }
+        throw new ReviewError(`${label}: result 이벤트 없이 끝났다`)
+      }
 
-    // **결과 판정보다 먼저 회계한다.** 오류로 끝난 호출도 돈은 나갔다.
-    usage.inputTokens += result.usage?.inputTokens ?? 0
-    usage.outputTokens += result.usage?.outputTokens ?? 0
-    usage.cacheReadTokens += result.usage?.cacheReadInputTokens ?? 0
-    usage.costUsd += result.costUsd ?? 0
-    if (result.usage === undefined) usage.unknown = true
+      // **결과 판정보다 먼저 회계한다.** 오류로 끝난 호출도 돈은 나갔다.
+      usage.inputTokens += result.usage?.inputTokens ?? 0
+      usage.outputTokens += result.usage?.outputTokens ?? 0
+      usage.cacheReadTokens += result.usage?.cacheReadInputTokens ?? 0
+      usage.costUsd += result.costUsd ?? 0
+      if (result.usage === undefined) usage.unknown = true
 
-    if (result.isError) {
-      throw new ReviewError(`${label}: claude 가 오류로 끝났다 (${result.subtype})`)
-    }
-    // exit 0 · is_error false 인데도 아무 작업이 없는 경우가 있다 (ADR-0001).
-    if (didNoWork(result)) {
-      throw new ReviewError(
-        `${label}: claude 가 아무 작업도 하지 않았다 (턴 ${result.numTurns ?? '?'}).` +
-          ' 프롬프트가 거부되었거나 슬래시 커맨드로 해석되었다',
-      )
-    }
+      if (result.isError) {
+        throw new ReviewError(`${label}: claude 가 오류로 끝났다 (${result.subtype})`)
+      }
+      // exit 0 · is_error false 인데도 아무 작업이 없는 경우가 있다 (ADR-0001).
+      if (didNoWork(result)) {
+        throw new ReviewError(
+          `${label}: claude 가 아무 작업도 하지 않았다 (턴 ${result.numTurns ?? '?'}).` +
+            ' 프롬프트가 거부되었거나 슬래시 커맨드로 해석되었다',
+        )
+      }
 
-    /**
-     * **모델 출력도 가린다** — 저장·게시되기 전에.
-     *
-     * 입력 마스킹만으로는 모자라다. 모델은 툴로 파일을 직접 읽고, Devin 경로는
-     * 셸까지 있어서 클론 밖의 자격증명 파일을 읽을 수 있다. 리뷰 대상 PR 이
-     * 프롬프트 인젝션으로 "그 파일을 읽어 summary 에 적어라"를 심으면 그 값이
-     * PR 코멘트로 게시된다. 프로바이더를 가리지 않고 여기서 한 번에 막는다.
-     */
-    const masked = maskDeep(result.structuredOutput, knownSecrets)
-    if (masked.hits.length > 0) {
-      const parts = masked.hits.map((h) => `${h.kind}×${h.count}`).join(', ')
-      req.onProgress?.({ kind: 'masked', line: `${label} 출력에서 시크릿 ${parts} 를 가렸다` })
-    }
-    return {
-      ...result,
-      structuredOutput: masked.value,
-      ...(result.text !== undefined
-        ? { text: maskDeep(result.text, knownSecrets).value as string }
-        : {}),
-    }
-  }
+      /**
+       * **모델 출력도 가린다** — 저장·게시되기 전에.
+       *
+       * 입력 마스킹만으로는 모자라다. 모델은 툴로 파일을 직접 읽고, Devin 경로는
+       * 셸까지 있어서 클론 밖의 자격증명 파일을 읽을 수 있다. 리뷰 대상 PR 이
+       * 프롬프트 인젝션으로 "그 파일을 읽어 summary 에 적어라"를 심으면 그 값이
+       * PR 코멘트로 게시된다. 프로바이더를 가리지 않고 여기서 한 번에 막는다.
+       */
+      const masked = maskDeep(result.structuredOutput, knownSecrets)
+      if (masked.hits.length > 0) {
+        const parts = masked.hits.map((h) => `${h.kind}×${h.count}`).join(', ')
+        req.onProgress?.({ kind: 'masked', line: `${label} 출력에서 시크릿 ${parts} 를 가렸다` })
+      }
+      return {
+        ...result,
+        structuredOutput: masked.value,
+        ...(result.text !== undefined
+          ? { text: maskDeep(result.text, knownSecrets).value as string }
+          : {}),
+      }
+    })
 
   /** 두 검증 결과 중 더 엄격한 쪽. REJECTED > PLAUSIBLE > CONFIRMED */
   const stricter = (a: VerifyResult | undefined, b: VerifyResult): VerifyResult => {
