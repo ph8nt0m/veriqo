@@ -286,6 +286,13 @@ export type ReviewRequest = {
    * 보인다. 실측으로 그 차이가 9.2분 대 18분이었다.
    */
   headPushedAt?: number
+  /**
+   * 감시 루프가 이 PR 을 **리뷰 대상으로 판단한 시각**(epoch ms).
+   *
+   * `headPushedAt` 과 다르다: 그쪽은 커밋 시각이라 draft 로 있던 시간·데몬이 꺼져
+   * 있던 시간이 섞인다. 우리 대기만 재려면 이 값이 필요하다.
+   */
+  queuedAt?: number
   /** 무엇이 이 리뷰를 시작했나. 기본은 `cli` */
   trigger?: TriggerKind
 }
@@ -898,6 +905,8 @@ export async function runReview(db: Db | undefined, req: ReviewRequest): Promise
       providerKey(req.provider) === 'claude' ? 'local-claude-code' : providerKey(req.provider),
     ...(sha !== undefined ? { headSha: sha } : {}),
     ...(req.headPushedAt !== undefined ? { headPushedAt: req.headPushedAt } : {}),
+    // ms → 초. `startedAt` 과 같은 단위여야 뺄 수 있다.
+    ...(req.queuedAt !== undefined ? { queuedAt: Math.floor(req.queuedAt / 1000) } : {}),
     // **무엇과 비교했는지 기록한다.** 이것이 없으면 나중에 "이 리뷰가 본
     // 코드를 보여 달라"에 답할 수 없다 — 대시보드가 diff 를 못 그린 이유다.
     ...(baseRev !== undefined ? { baseSha: baseRev } : {}),

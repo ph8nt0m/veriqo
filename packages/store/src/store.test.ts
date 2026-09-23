@@ -403,6 +403,37 @@ describe('푸시 시각', () => {
     const row = db.select().from(reviews).where(eq(reviews.id, r.id)).get()
     expect(row?.headPushedAt).toBeNull()
   })
+
+  /**
+   * **두 기준점을 따로 남긴다.**
+   *
+   * 커밋 시각으로 대기를 재면 우리가 기다린 것이 아닌 시간이 섞인다 — draft 로 있던
+   * 시간, 데몬이 꺼져 있던 시간, 라벨이 붙기 전 시간. 실측 (2026-09-23): draft 였다가
+   * 해제된 acme-infra#186 이 **521분 대기**로 계산됐고 그 수치를 보고 자리 부족을
+   * 의심했다. 같은 착오를 하루에 세 번 했다.
+   */
+  it('리뷰 대상이 된 시각을 따로 남긴다 — 커밋 시각과 섞으면 대기를 못 잰다', () => {
+    const { review: r } = startReview(
+      db,
+      review({
+        reviewKey: 'k-queued',
+        patchId: 'p-queued',
+        headPushedAt: 1_790_000_000,
+        queuedAt: 1_790_030_000,
+      }),
+    )
+    const row = db.select().from(reviews).where(eq(reviews.id, r.id)).get()
+    expect(row?.headPushedAt).toBe(1_790_000_000)
+    expect(row?.queuedAt).toBe(1_790_030_000)
+    // 두 값이 다르다는 것이 요점이다 — 같으면 나눠 볼 이유가 없다.
+    expect(row?.queuedAt).not.toBe(row?.headPushedAt)
+  })
+
+  it('감시가 시작한 것이 아니면 비운다 — CLI 단발 실행에는 줄이 없다', () => {
+    const { review: r } = startReview(db, review({ reviewKey: 'k-noq', patchId: 'p-noq' }))
+    const row = db.select().from(reviews).where(eq(reviews.id, r.id)).get()
+    expect(row?.queuedAt).toBeNull()
+  })
 })
 
 describe('체크 판정 캐시', () => {

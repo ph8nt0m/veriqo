@@ -130,6 +130,8 @@ export type PostFlags = {
    * 닫힌 뒤 대시보드가 diff 를 못 그린다 — 관리 클론 경로를 넘긴다.
    */
   repoPath?: string
+  /** 감시 루프가 이 PR 을 리뷰 대상으로 판단한 시각(epoch ms). 우리 대기만 재는 기준점 */
+  queuedAt?: number
 }
 
 /** `owner/repo` 를 리포 식별자에서 뽑는다. `github.com/owner/repo` 형태다 */
@@ -373,6 +375,7 @@ async function post(flags: PostFlags, io: CommandIo): Promise<number> {
       prNumber: pr.number,
       // 사용자가 겪는 지연의 기준점 — 푸시 시각이다 (리뷰 행이 생긴 시각이 아니다).
       ...(meta.headPushedAt !== undefined ? { headPushedAt: meta.headPushedAt } : {}),
+      ...(flags.queuedAt !== undefined ? { queuedAt: flags.queuedAt } : {}),
       // **호출자가 정한다.** `veriqo pr` 은 사람이 친 것이고 조직 감시는
       // 폴링이다. 둘을 같은 값으로 적으면 나중에 "자동 리뷰가 얼마나 돌았나"를
       // 물을 수 없다.

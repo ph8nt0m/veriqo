@@ -66,6 +66,13 @@ export const reviews = sqliteTable(
     headSha: text('head_sha'),
     /** head 커밋 시각(epoch 초). 푸시부터 게시까지를 재는 기준점 */
     headPushedAt: integer('head_pushed_at'),
+    /**
+     * 감시 루프가 이 PR 을 리뷰 대상으로 판단한 시각(epoch 초).
+     *
+     * **우리 대기만 재는 기준점이다.** `headPushedAt` 으로 재면 draft 로 있던 시간처럼
+     * 우리가 기다린 것이 아닌 시간이 섞인다.
+     */
+    queuedAt: integer('queued_at'),
     baseSha: text('base_sha'),
     /** PR 번호. 로컬 리뷰면 null */
     prNumber: integer('pr_number'),

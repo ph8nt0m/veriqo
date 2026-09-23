@@ -27,6 +27,8 @@ export type NewReview = {
   headSha?: string
   /** head 커밋 시각(epoch 초). 푸시부터 게시까지를 재는 기준점 */
   headPushedAt?: number
+  /** 감시 루프가 리뷰 대상으로 판단한 시각(epoch 초). 우리 대기만 재는 기준점 */
+  queuedAt?: number
   baseSha?: string
   prNumber?: number
 }
@@ -56,6 +58,7 @@ export function startReview(db: Db, input: NewReview): { review: ReviewRow; crea
       status: 'running',
       ...(input.headSha !== undefined ? { headSha: input.headSha } : {}),
       ...(input.headPushedAt !== undefined ? { headPushedAt: input.headPushedAt } : {}),
+      ...(input.queuedAt !== undefined ? { queuedAt: input.queuedAt } : {}),
       ...(input.baseSha !== undefined ? { baseSha: input.baseSha } : {}),
       ...(input.prNumber !== undefined ? { prNumber: input.prNumber } : {}),
     })

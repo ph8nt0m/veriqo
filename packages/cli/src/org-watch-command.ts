@@ -524,7 +524,7 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
          *
          * 상한(`concurrentReviews`)은 프로세스 전체에서 하나다.
          */
-        const reviewOne = async (pr: OrgPr): Promise<void> => {
+        const reviewOne = async (pr: OrgPr, queuedAt: number): Promise<void> => {
           const key = prKey(pr)
           /**
            * **이 PR 의 로그 줄에는 PR 을 붙인다.** 여러 PR 이 동시에 돌면 줄이
@@ -598,6 +598,12 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
                 // 폴링이 시작한 리뷰다. 사람이 친 `veriqo pr` 과 구별해야
                 // 나중에 "자동 리뷰가 얼마나 돌았나"를 물을 수 있다.
                 trigger: 'watch',
+                /**
+                 * **우리 대기만 재는 기준점.** 커밋 시각으로 재면 draft 로 있던
+                 * 시간까지 대기로 세어, 실측으로 draft 였던 PR 이 521분 대기로
+                 * 찍혔다 (2026-09-23, acme-infra#186).
+                 */
+                queuedAt,
                 ...(flags.dryRun === true ? { dryRun: true } : {}),
                 ...(flags.failOn !== undefined ? { failOn: flags.failOn } : {}),
               },
@@ -759,7 +765,7 @@ export async function orgWatchCommand(flags: OrgWatchFlags, io: CommandIo): Prom
                     const why = waitKind === undefined ? '' : `${waitKind} 대기로 `
                     io.stderr(`${key} ${why}${(waited / 60000).toFixed(1)}분 기다린 뒤 시작한다`)
                   }
-                  await reviewOne(pr)
+                  await reviewOne(pr, queuedAt)
                 }, queuedAt),
               ),
             ).finally(leaveQueue)

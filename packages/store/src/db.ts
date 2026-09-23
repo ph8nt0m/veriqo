@@ -510,6 +510,26 @@ const MIGRATIONS: Migration[] = [
      */
     up: ['ALTER TABLE reviews ADD COLUMN head_pushed_at INTEGER'],
   },
+  {
+    version: 19,
+    name: 'reviews_queued_at',
+    /**
+     * 이 PR 이 **리뷰 대상이 된 시각** — 우리 대기만 따로 재는 기준점.
+     *
+     * `head_pushed_at`(커밋 시각)으로 대기를 재면 우리가 기다린 것이 아닌 시간이
+     * 섞인다: draft 로 있던 시간, 데몬이 꺼져 있던 시간, 라벨이 붙기 전 시간.
+     * 실측 (2026-09-23): draft 였다가 해제된 acme-infra#186 이 **521분 대기**로
+     * 계산됐고, 그 수치를 보고 자리 부족을 의심했다 — 실제로는 그 시간 내내 리뷰
+     * 대상이 아니었다. 같은 착오를 하루에 세 번 했다.
+     *
+     * 이 값은 감시 루프가 이미 계산한다(`queuedAt`) — 줄 순서를 정하는 데 쓰고
+     * 버렸을 뿐이다. 저장하면 두 숫자를 나눠 볼 수 있다:
+     *
+     *     순수 대기 = started_at - queued_at    (우리 책임)
+     *     전체 지연 = finished_at - head_pushed_at  (작성자가 겪는 것)
+     */
+    up: ['ALTER TABLE reviews ADD COLUMN queued_at INTEGER'],
+  },
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)?.version ?? 0
