@@ -1,5 +1,9 @@
 # Veriqo
 
+> **A self-hosted AI code review engine with a web dashboard.** Runs on your own machine with your own Claude Code credentials — your code never leaves it.
+> Reviews pull requests across a whole GitHub organization from a daemon: multi-stage review (fan-out → verify), inline comments, CI-style checks, security deep scan, and follow-up fix actions.
+> Drop-in compatible with CodeRabbit's configuration schema. TypeScript monorepo, 3,000+ tests, 21 architecture decision records.
+
 로컬에서 실행되는 개인용 AI 코드리뷰 엔진 + 웹 대시보드.
 추론은 내 Claude Code 자격증명으로, 코드는 내 머신을 떠나지 않는다.
 
