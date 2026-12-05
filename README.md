@@ -2,7 +2,7 @@
 
 > **A self-hosted AI code review engine with a web dashboard.** Runs on your own machine with your own Claude Code credentials — your code never leaves it.
 > Reviews pull requests across a whole GitHub organization from a daemon: multi-stage review (fan-out → verify), inline comments, CI-style checks, security deep scan, and follow-up fix actions.
-> Drop-in compatible with CodeRabbit's configuration schema. TypeScript monorepo, 3,000+ tests, 21 architecture decision records.
+> Drop-in compatible with CodeRabbit's configuration schema. TypeScript monorepo, ~2,900 tests, 21 architecture decision records.
 
 로컬에서 실행되는 개인용 AI 코드리뷰 엔진 + 웹 대시보드.
 추론은 내 Claude Code 자격증명으로, 코드는 내 머신을 떠나지 않는다.
@@ -31,5 +31,8 @@ pnpm test:watch
 
 ## 현재 상태
 
-**P0 완료** — 리포 골격. 13 패키지 스텁 + CI.
-다음: **P1 설정** (`packages/config`) — 공식 스키마 소비 + 8단계 계층 병합.
+팀 PR에 매일 붙여 쓰는 단계예요. 실행 계획(`docs/plan.md`) 기준:
+
+- **P0–P10 완료** — 설정, 리뷰 엔진(6차원 팬아웃 + 검증), 정적분석, GitHub 게시, Walkthrough
+- **P11–P17 진행·부분 완료** — 데몬·대시보드, 명령어, 게이팅, 자동 수정, 학습, Change Stack, Issues·Security
+- 15 패키지, 테스트 약 2,900개, ADR 21건
